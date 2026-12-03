@@ -24,6 +24,7 @@ import type {
   AssessmentComponent,
   AttendanceRecord,
   AuditLog,
+  BillingCycle,
   BoardingHouse,
   BookIssue,
   ChartAccount,
@@ -40,6 +41,7 @@ import type {
   LearningMaterial,
   LibraryBook,
   ModuleKey,
+  PatronageLead,
   PaymentRecord,
   PayrollRun,
   PlatformPricingRules,
@@ -48,11 +50,13 @@ import type {
   RolePermission,
   School,
   SchoolMember,
+  SchoolType,
   SmsLog,
   Student,
   StudentMark,
   Subject,
   SubscriptionPlanConfig,
+  SubscriptionPlanId,
   SupportTicket,
   Term,
   TimetableSlot,
@@ -348,60 +352,91 @@ export async function savePlatformConfig(payload: {
   }
 }
 
+const userSyncInFlight = new Map<string, Promise<UserProfile>>();
+
 export async function syncUserProfile(params: {
   uid: string;
   email: string;
   displayName: string;
 }): Promise<UserProfile> {
-  const path = `users/${params.uid}`;
-  try {
-    const userRef = doc(db, 'users', params.uid);
-    const snap = await getDoc(userRef);
-    const isAdminEmail = params.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-    if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
-      return {
-        ...existing,
-        createdAt: toIsoString(existing.createdAt),
-        updatedAt: toIsoString(existing.updatedAt),
-      };
-    }
+  const inFlight = userSyncInFlight.get(params.uid);
+  if (inFlight) {
+    return inFlight;
+  }
 
-    const newProfile: Record<string, unknown> = {
-      uid: params.uid,
-      email: params.email,
-      displayName: params.displayName || params.email.split('@')[0],
-      role: isAdminEmail ? 'Platform Super Admin' : 'Unassigned',
-      schoolId: isAdminEmail ? 'platform' : '',
-      status: 'active',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(userRef, newProfile);
-    if (isAdminEmail) {
-      await setDoc(doc(db, 'admins', params.uid), {
+  const syncTask = (async (): Promise<UserProfile> => {
+    const path = `users/${params.uid}`;
+    try {
+      const userRef = doc(db, 'users', params.uid);
+      const snap = await getDoc(userRef);
+      const isAdminEmail = params.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        return {
+          ...existing,
+          createdAt: toIsoString(existing.createdAt),
+          updatedAt: toIsoString(existing.updatedAt),
+        };
+      }
+
+      const newProfile: Record<string, unknown> = {
         uid: params.uid,
         email: params.email,
-        displayName: params.displayName || 'Platform Super Admin',
-        role: 'Platform Super Admin',
-        schoolId: 'platform',
+        displayName: params.displayName || params.email.split('@')[0] || 'EDUGAP User',
+        role: isAdminEmail ? 'Platform Super Admin' : 'Unassigned',
+        schoolId: isAdminEmail ? 'platform' : '',
         status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      try {
+        await setDoc(userRef, newProfile);
+      } catch (writeErr) {
+        // If a concurrent listener/tab created the user document just before setDoc, return it cleanly
+        const retrySnap = await getDoc(userRef).catch(() => null);
+        if (retrySnap?.exists()) {
+          const existing = retrySnap.data() as UserProfile;
+          return {
+            ...existing,
+            createdAt: toIsoString(existing.createdAt),
+            updatedAt: toIsoString(existing.updatedAt),
+          };
+        }
+        throw writeErr;
+      }
+
+      if (isAdminEmail) {
+        await setDoc(doc(db, 'admins', params.uid), {
+          uid: params.uid,
+          email: params.email,
+          displayName: params.displayName || 'Platform Super Admin',
+          role: 'Platform Super Admin',
+          schoolId: 'platform',
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        uid: params.uid,
+        email: params.email,
+        displayName: String(newProfile.displayName),
+        role: String(newProfile.role),
+        schoolId: String(newProfile.schoolId),
+        status: 'active',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
     }
-    return {
-      uid: params.uid,
-      email: params.email,
-      displayName: String(newProfile.displayName),
-      role: String(newProfile.role),
-      schoolId: String(newProfile.schoolId),
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  })();
+
+  userSyncInFlight.set(params.uid, syncTask);
+  try {
+    return await syncTask;
+  } finally {
+    userSyncInFlight.delete(params.uid);
   }
 }
 
@@ -1912,6 +1947,117 @@ export async function populateSampleTenantRecords(
   });
 }
 
+// ============================================================
+// PLATFORM SUPER ADMIN: SIGNED-UP USERS & PATRONAGE LEADS
+// ============================================================
+
+export async function listAllUsersForAdmin(): Promise<UserProfile[]> {
+  try {
+    const snap = await getDocs(collection(db, 'users'));
+    return snap.docs
+      .map((d) => normalizeDoc<UserProfile>(d.id, d.data()))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function updateUserStatusByAdmin(
+  uid: string,
+  status: 'active' | 'pending' | 'suspended'
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function submitPatronageLead(params: {
+  schoolName: string;
+  schoolType: SchoolType;
+  contactName: string;
+  contactRole?: string;
+  email: string;
+  phone: string;
+  country?: string;
+  town?: string;
+  estimatedStudents: number;
+  preferredPlan: SubscriptionPlanId;
+  billingCycle: BillingCycle;
+  requestedModules: ModuleKey[];
+  estimatedQuoteGhs: number;
+  notes?: string;
+  submittedByUid?: string;
+}): Promise<PatronageLead> {
+  const leadId = generateId('lead');
+  const path = `patronageLeads/${leadId}`;
+  const cleanPayload: Record<string, unknown> = {
+    id: leadId,
+    schoolName: params.schoolName.trim().slice(0, 180),
+    schoolType: params.schoolType.slice(0, 80),
+    contactName: params.contactName.trim().slice(0, 160),
+    contactRole: (params.contactRole || 'Proprietor / Administrator').trim().slice(0, 80),
+    email: params.email.trim().slice(0, 200),
+    phone: params.phone.trim().slice(0, 40),
+    country: (params.country || 'Ghana').trim().slice(0, 80),
+    town: (params.town || '').trim().slice(0, 100),
+    estimatedStudents: Math.max(0, Math.min(100000, Math.round(Number(params.estimatedStudents) || 0))),
+    preferredPlan: params.preferredPlan,
+    billingCycle: params.billingCycle,
+    requestedModules: (params.requestedModules || []).slice(0, 20),
+    estimatedQuoteGhs: Math.max(0, Number(params.estimatedQuoteGhs) || 0),
+    status: 'new',
+    createdAt: serverTimestamp(),
+  };
+  if (params.notes?.trim()) {
+    cleanPayload.notes = params.notes.trim().slice(0, 2000);
+  }
+  if (params.submittedByUid?.trim()) {
+    cleanPayload.submittedByUid = params.submittedByUid.trim().slice(0, 128);
+  }
+
+  try {
+    await setDoc(doc(db, 'patronageLeads', leadId), cleanPayload);
+    return {
+      ...(cleanPayload as unknown as PatronageLead),
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listPatronageLeadsForAdmin(): Promise<PatronageLead[]> {
+  try {
+    const snap = await getDocs(collection(db, 'patronageLeads'));
+    return snap.docs
+      .map((d) => normalizeDoc<PatronageLead>(d.id, d.data()))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'patronageLeads');
+  }
+}
+
+export async function updatePatronageLeadStatus(
+  leadId: string,
+  status: PatronageLead['status']
+): Promise<void> {
+  const path = `patronageLeads/${leadId}`;
+  try {
+    await updateDoc(doc(db, 'patronageLeads', leadId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // Re-export types so callers stay clean
 export type {
   AcademicYear,
@@ -1932,6 +2078,7 @@ export type {
   JournalEntry,
   LearningMaterial,
   LibraryBook,
+  PatronageLead,
   PaymentRecord,
   PayrollRun,
   PortalInvite,

@@ -14,10 +14,21 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
-import type { BillingCycle, ModuleKey, PlatformPricingRules, SubscriptionPlanConfig } from '../types/edugap';
+import type {
+  BillingCycle,
+  ModuleKey,
+  PlatformPricingRules,
+  SchoolType,
+  SubscriptionPlanConfig,
+  SubscriptionPlanId,
+} from '../types/edugap';
 import type { PortalLoginRole } from './PortalAuthModal';
-import { ALL_MODULES, calculateSchoolSubscriptionQuote } from '../services/edugapService';
-import { Button, Card, Input, PWAInstallButton } from './ui/Primitives';
+import {
+  ALL_MODULES,
+  calculateSchoolSubscriptionQuote,
+  submitPatronageLead,
+} from '../services/edugapService';
+import { Button, Card, Input, Modal, PWAInstallButton, Select, Textarea } from './ui/Primitives';
 import { formatMoney } from '../lib/utils';
 
 interface LandingPageProps {
@@ -25,8 +36,10 @@ interface LandingPageProps {
   pricingRules: PlatformPricingRules;
   isSignedIn: boolean;
   userEmail?: string | null;
+  userUid?: string | null;
   pendingInviteId?: string;
   darkMode: boolean;
+  patronageModalTrigger?: number;
   onToggleDark: () => void;
   onSignIn: (role?: PortalLoginRole) => void;
   onEnterWorkspace: () => void;
@@ -40,8 +53,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   plans,
   pricingRules,
   isSignedIn,
+  userEmail,
+  userUid,
   pendingInviteId,
   darkMode,
+  patronageModalTrigger = 0,
   onToggleDark,
   onSignIn,
   onEnterWorkspace,
@@ -52,6 +68,105 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [calcModules, setCalcModules] = useState<ModuleKey[]>([
     'dashboard', 'students', 'parents', 'academics', 'examinations', 'fees', 'sms', 'attendance', 'reports', 'settings',
   ]);
+  const [inquiryOpen, setInquiryOpen] = useState(false);
+  const [inquirySubmitting, setInquirySubmitting] = useState(false);
+  const [inquirySuccess, setInquirySuccess] = useState('');
+  const [inquiryError, setInquiryError] = useState('');
+  const [inquiryForm, setInquiryForm] = useState<{
+    schoolName: string;
+    schoolType: SchoolType;
+    contactName: string;
+    contactRole: string;
+    email: string;
+    phone: string;
+    country: string;
+    town: string;
+    preferredPlan: SubscriptionPlanId;
+    notes: string;
+  }>({
+    schoolName: '',
+    schoolType: 'Primary School',
+    contactName: '',
+    contactRole: 'Proprietor / Headteacher',
+    email: userEmail || '',
+    phone: '',
+    country: 'Ghana',
+    town: '',
+    preferredPlan: 'STANDARD',
+    notes: '',
+  });
+
+  React.useEffect(() => {
+    if (patronageModalTrigger > 0) {
+      setInquirySuccess('');
+      setInquiryError('');
+      setInquiryOpen(true);
+    }
+  }, [patronageModalTrigger]);
+
+  React.useEffect(() => {
+    if (userEmail && !inquiryForm.email) {
+      setInquiryForm((prev) => ({ ...prev, email: userEmail }));
+    }
+  }, [userEmail]);
+
+  const openInquiryWithPlan = (planId: SubscriptionPlanId = 'CUSTOM') => {
+    setInquirySuccess('');
+    setInquiryError('');
+    setInquiryForm((prev) => ({ ...prev, preferredPlan: planId }));
+    setInquiryOpen(true);
+  };
+
+  const handleSubmitInquiry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInquiryError('');
+    setInquirySuccess('');
+    if (inquiryForm.schoolName.trim().length < 2 || inquiryForm.contactName.trim().length < 2) {
+      setInquiryError('Please enter your school name and contact person name.');
+      return;
+    }
+    if (!inquiryForm.email.trim().includes('@') || inquiryForm.phone.trim().length < 6) {
+      setInquiryError('Please provide a valid email address and phone/WhatsApp number.');
+      return;
+    }
+    setInquirySubmitting(true);
+    try {
+      const selectedQuote = calculateSchoolSubscriptionQuote({
+        plans,
+        pricingRules,
+        planId: inquiryForm.preferredPlan,
+        billingCycle,
+        studentCount: calcStudents,
+        enabledModules: calcModules,
+        pricingModelOverride: inquiryForm.preferredPlan === 'CUSTOM' ? 'per_student' : undefined,
+      });
+      await submitPatronageLead({
+        schoolName: inquiryForm.schoolName,
+        schoolType: inquiryForm.schoolType,
+        contactName: inquiryForm.contactName,
+        contactRole: inquiryForm.contactRole,
+        email: inquiryForm.email,
+        phone: inquiryForm.phone,
+        country: inquiryForm.country,
+        town: inquiryForm.town,
+        estimatedStudents: calcStudents,
+        preferredPlan: inquiryForm.preferredPlan,
+        billingCycle,
+        requestedModules: calcModules,
+        estimatedQuoteGhs: selectedQuote.finalTotal,
+        notes: inquiryForm.notes,
+        submittedByUid: userUid || undefined,
+      });
+      setInquirySuccess(
+        `Thank you! Your school patronage request for "${inquiryForm.schoolName.trim()}" has been sent directly to G’GAP Business Enterprise. Our system owner will reach out via ${inquiryForm.phone.trim()} / ${inquiryForm.email.trim()}.`
+      );
+      setInquiryForm((prev) => ({ ...prev, schoolName: '', contactName: '', phone: '', town: '', notes: '' }));
+    } catch (err) {
+      setInquiryError(err instanceof Error ? err.message : 'Unable to submit inquiry. Please try again.');
+    } finally {
+      setInquirySubmitting(false);
+    }
+  };
 
   const customQuote = calculateSchoolSubscriptionQuote({
     plans,
@@ -143,6 +258,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 {isSignedIn ? 'Register Your School' : 'Sign In & Register School'}
                 <ArrowRight className="h-4 w-4" />
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => openInquiryWithPlan('STANDARD')}
+              >
+                Request School Setup / Patronize EDUGAP
               </Button>
               <Button
                 size="lg"
@@ -462,15 +584,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Estimated Total: {formatMoney(customQuote.finalTotal, pricingRules.currency)} / {billingCycle}
                 </div>
               </div>
-              <Button
-                onClick={() =>
-                  isSignedIn
-                    ? onStartRegistration('CUSTOM', { modules: calcModules, studentCount: calcStudents })
-                    : onSignIn()
-                }
-              >
-                Register With Selected Features <ArrowRight className="h-4 w-4" />
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" onClick={() => openInquiryWithPlan('CUSTOM')}>
+                  Request Onboarding Quote
+                </Button>
+                <Button
+                  onClick={() =>
+                    isSignedIn
+                      ? onStartRegistration('CUSTOM', { modules: calcModules, studentCount: calcStudents })
+                      : onSignIn('School Administrator')
+                  }
+                >
+                  Register With Selected Features <ArrowRight className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
           </Card>
         </div>
@@ -487,6 +614,134 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div>© {new Date().getFullYear()} G’GAP BUSINESS ENTERPRISE</div>
         </div>
       </footer>
+
+      <Modal
+        open={inquiryOpen}
+        onClose={() => setInquiryOpen(false)}
+        title="Patronize EDUGAP — School Onboarding Inquiry"
+        subtitle="Send your school requirements directly to G’GAP Business Enterprise for fast onboarding and pricing setup."
+        maxWidth="max-w-xl"
+        compact
+      >
+        <form onSubmit={handleSubmitInquiry} className="space-y-3 text-xs">
+          {inquirySuccess && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+              {inquirySuccess}
+            </div>
+          )}
+          {inquiryError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+              {inquiryError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-medium mb-1">School Name *</label>
+              <Input
+                required
+                className="h-9 text-xs"
+                placeholder="e.g. St. Peter’s Model School"
+                value={inquiryForm.schoolName}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, schoolName: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">School Type *</label>
+              <Select
+                className="h-9 text-xs"
+                value={inquiryForm.schoolType}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, schoolType: e.target.value as SchoolType })}
+              >
+                <option value="Nursery and Kindergarten">Nursery and Kindergarten</option>
+                <option value="Primary School">Primary School</option>
+                <option value="Junior High School">Junior High School</option>
+                <option value="Senior High School">Senior High School</option>
+                <option value="Technical and Vocational">Technical and Vocational</option>
+                <option value="College and University">College and University</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Your Full Name *</label>
+              <Input
+                required
+                className="h-9 text-xs"
+                placeholder="e.g. Kwame Mensah"
+                value={inquiryForm.contactName}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Role at School</label>
+              <Input
+                className="h-9 text-xs"
+                placeholder="Proprietor / Headteacher / Admin"
+                value={inquiryForm.contactRole}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, contactRole: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Phone / WhatsApp Number *</label>
+              <Input
+                required
+                className="h-9 text-xs"
+                placeholder="+233 24 000 0000"
+                value={inquiryForm.phone}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, phone: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Email Address *</label>
+              <Input
+                required
+                type="email"
+                className="h-9 text-xs"
+                placeholder="headteacher@school.edu.gh"
+                value={inquiryForm.email}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, email: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Town / City</label>
+              <Input
+                className="h-9 text-xs"
+                placeholder="Accra / Kumasi / Takoradi"
+                value={inquiryForm.town}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, town: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Preferred Plan ({calcStudents} students)</label>
+              <Select
+                className="h-9 text-xs"
+                value={inquiryForm.preferredPlan}
+                onChange={(e) => setInquiryForm({ ...inquiryForm, preferredPlan: e.target.value as SubscriptionPlanId })}
+              >
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+                <option value="CUSTOM">CUSTOM ({calcModules.length} selected modules)</option>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <label className="block font-medium mb-1">What your school wants EDUGAP to handle</label>
+            <Textarea
+              className="min-h-[68px] text-xs"
+              placeholder="Mention student count, SMS Sender ID preference, fees/accounting, or boarding needs..."
+              value={inquiryForm.notes}
+              onChange={(e) => setInquiryForm({ ...inquiryForm, notes: e.target.value })}
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button type="button" variant="outline" size="sm" onClick={() => setInquiryOpen(false)}>
+              Close
+            </Button>
+            <Button type="submit" size="sm" disabled={inquirySubmitting}>
+              {inquirySubmitting ? 'Submitting...' : 'Submit School Inquiry'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

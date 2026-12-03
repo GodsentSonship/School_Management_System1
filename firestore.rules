@@ -195,12 +195,57 @@ service cloud.firestore {
         data.createdByUid == request.auth.uid;
     }
 
+    function isValidPatronageLead(data, leadId) {
+      return data.keys().hasAll(['id', 'schoolName', 'schoolType', 'contactName', 'email', 'phone', 'estimatedStudents', 'preferredPlan', 'billingCycle', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'schoolName', 'schoolType', 'contactName', 'contactRole',
+          'email', 'phone', 'country', 'town', 'estimatedStudents',
+          'preferredPlan', 'billingCycle', 'requestedModules',
+          'estimatedQuoteGhs', 'notes', 'status', 'submittedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == leadId &&
+        data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 180 &&
+        data.schoolType is string && data.schoolType.size() >= 2 && data.schoolType.size() <= 80 &&
+        data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 160 &&
+        (!('contactRole' in data) || (data.contactRole is string && data.contactRole.size() <= 80)) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 40 &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('town' in data) || (data.town is string && data.town.size() <= 100)) &&
+        data.estimatedStudents is number && data.estimatedStudents >= 0 && data.estimatedStudents <= 100000 &&
+        data.preferredPlan in ['STARTER', 'STANDARD', 'PROFESSIONAL', 'ENTERPRISE', 'CUSTOM'] &&
+        data.billingCycle in ['monthly', 'quarterly', 'annual'] &&
+        (!('requestedModules' in data) || (data.requestedModules is list && data.requestedModules.size() <= 20 && (data.requestedModules.size() == 0 || data.requestedModules[0] is string))) &&
+        (!('estimatedQuoteGhs' in data) || (data.estimatedQuoteGhs is number && data.estimatedQuoteGhs >= 0)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        data.status in ['new', 'contacted', 'demo_scheduled', 'onboarded', 'archived'] &&
+        (!('submittedByUid' in data) || (data.submittedByUid is string && data.submittedByUid.size() <= 128));
+    }
+
     // 4. Platform Config & Super Admin Registry
     match /platformConfig/{configId} {
       allow get: if isValidId(configId);
       allow list: if isSignedIn();
       allow create, update: if isSuperAdmin() && isValidId(configId) && isValidPlatformConfig(incoming());
       allow delete: if false;
+    }
+
+    // 6a. Prospective School Patronage Inquiries (Super Admin Only Read/Manage)
+    match /patronageLeads/{leadId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(leadId) &&
+        isValidPatronageLead(incoming(), leadId) &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        (!('submittedByUid' in incoming()) || (isSignedIn() && incoming().submittedByUid == request.auth.uid));
+      allow update: if isSuperAdmin() &&
+        isValidId(leadId) &&
+        isValidPatronageLead(incoming(), leadId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(leadId);
     }
 
     match /admins/{uid} {

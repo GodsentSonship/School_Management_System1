@@ -129,6 +129,32 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["schoolId", "schoolName", "subject", "message", "priority", "status", "createdByUid", "createdAt"]
+    },
+    "PatronageLead": {
+      "title": "PatronageLead",
+      "description": "Prospective school patronage, onboarding, or custom pricing inquiry visible exclusively to Platform Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 180 },
+        "schoolType": { "type": "string", "maxLength": 80 },
+        "contactName": { "type": "string", "maxLength": 160 },
+        "contactRole": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "country": { "type": "string", "maxLength": 80 },
+        "town": { "type": "string", "maxLength": 100 },
+        "estimatedStudents": { "type": "number" },
+        "preferredPlan": { "type": "string", "enum": ["STARTER", "STANDARD", "PROFESSIONAL", "ENTERPRISE", "CUSTOM"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "quarterly", "annual"] },
+        "requestedModules": { "type": "array" },
+        "estimatedQuoteGhs": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "contacted", "demo_scheduled", "onboarded", "archived"] },
+        "submittedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolName", "schoolType", "contactName", "email", "phone", "estimatedStudents", "preferredPlan", "billingCycle", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -283,6 +309,10 @@
     "/portalInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/PortalInvite" },
       "description": "Portal signup invitations for Administrators, Teachers, Parents, and Students."
+    },
+    "/patronageLeads/{leadId}": {
+      "schema": { "$ref": "#/entities/PatronageLead" },
+      "description": "Prospective school patronage inquiries and onboarding requests managed by Platform Super Admin."
     }
   }
 }

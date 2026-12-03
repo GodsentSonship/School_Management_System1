@@ -676,3 +676,25 @@ export interface ChatMessage {
   text: string;
   createdAt: string;
 }
+
+export interface PatronageLead {
+  id: string;
+  schoolName: string;
+  schoolType: SchoolType;
+  contactName: string;
+  contactRole: string;
+  email: string;
+  phone: string;
+  country: string;
+  town: string;
+  estimatedStudents: number;
+  preferredPlan: SubscriptionPlanId;
+  billingCycle: BillingCycle;
+  requestedModules: ModuleKey[];
+  estimatedQuoteGhs: number;
+  notes?: string;
+  status: 'new' | 'contacted' | 'demo_scheduled' | 'onboarded' | 'archived';
+  submittedByUid?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
