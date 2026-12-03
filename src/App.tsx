@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   claimPortalInvite,
@@ -28,7 +38,11 @@ import { LandingPage } from './components/LandingPage';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { SuperAdminPortal } from './components/SuperAdminPortal';
 import { SchoolWorkspace } from './components/SchoolWorkspace';
-import { PortalAuthModal, type PortalLoginRole } from './components/PortalAuthModal';
+import {
+  PortalAuthModal,
+  type PortalAuthSubmitOpts,
+  type PortalLoginRole,
+} from './components/PortalAuthModal';
 
 type AppView = 'landing' | 'onboarding' | 'super_admin' | 'school_workspace';
 
@@ -58,6 +72,12 @@ export default function App() {
   const [authModalRole, setAuthModalRole] = useState<PortalLoginRole>('Parent');
   const [authModalLoading, setAuthModalLoading] = useState(false);
   const [authModalError, setAuthModalError] = useState('');
+  const [authModalNotice, setAuthModalNotice] = useState('');
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [pendingPostVerifyOpts, setPendingPostVerifyOpts] = useState<Pick<
+    PortalAuthSubmitOpts,
+    'selectedRole' | 'inviteCode' | 'intent'
+  > | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -145,17 +165,26 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
-      if (fbUser) {
+      if (fbUser && fbUser.emailVerified) {
+        setNeedsEmailVerification(false);
         try {
           await hydrateUserSession(fbUser);
         } catch (err) {
           console.error(err);
         }
+      } else if (fbUser && !fbUser.emailVerified) {
+        setProfile(null);
+        setActiveMember(null);
+        setAccessibleSchools([]);
+        setActiveSchool(null);
+        setNeedsEmailVerification(true);
+        setView('landing');
       } else {
         setProfile(null);
         setActiveMember(null);
         setAccessibleSchools([]);
         setActiveSchool(null);
+        setNeedsEmailVerification(false);
         setView('landing');
       }
       setAuthReady(true);
@@ -180,6 +209,7 @@ export default function App() {
   const handleOpenAuthModal = (role?: PortalLoginRole) => {
     setAuthError('');
     setAuthModalError('');
+    setAuthModalNotice('');
     if (role) {
       setAuthModalRole(role);
     } else if (profile?.role === 'Teacher' || profile?.role === 'Class Teacher') {
@@ -194,89 +224,237 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
-  const handlePortalAuthenticate = async (opts: {
-    selectedRole: PortalLoginRole;
-    inviteCode?: string;
-    intent: 'signin' | 'claim_invite' | 'register_school';
-  }) => {
+  const formatFirebaseAuthError = (err: unknown): string => {
+    const code = (err as { code?: string })?.code || '';
+    const rawMsg = err instanceof Error ? err.message : 'Sign-in or invite verification failed.';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+      return `Google Sign-In is not authorized for "${host || 'this domain'}" yet. Use the Email & Password tab above to sign in immediately, or add "vercel.app" (or "${host || 'your domain'}") under Firebase Console → Authentication → Settings → Authorized domains (Project: gen-lang-client-0768924667).`;
+    }
+    if (code === 'auth/popup-blocked' || rawMsg.includes('auth/popup-blocked')) {
+      return 'Your browser blocked the Google sign-in popup window. Allow popups for this site or switch to Email & Password above.';
+    }
+    if (code === 'auth/popup-closed-by-user' || rawMsg.includes('auth/popup-closed-by-user')) {
+      return 'Sign-in popup was closed before completing Google verification. Try again or use Email & Password.';
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return 'Incorrect email or password. Use "Create Account" if you are new, or "Set / Reset Password" if you previously signed in with Google.';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'An account with this email already exists. Switch to "Sign In" or use "Set / Reset Password".';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password must be at least 6 characters long.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid email address.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many attempts detected. Please wait a minute before trying again.';
+    }
+    return rawMsg;
+  };
+
+  const completeVerifiedPortalEntry = async (
+    fbUser: User,
+    opts: Pick<PortalAuthSubmitOpts, 'selectedRole' | 'inviteCode' | 'intent'>
+  ) => {
+    if (opts.intent === 'register_school') {
+      await hydrateUserSession(fbUser);
+      setAuthModalOpen(false);
+      setView('onboarding');
+      return;
+    }
+
+    if (opts.intent === 'claim_invite' && opts.inviteCode) {
+      const cleanCode = extractInviteCode(opts.inviteCode);
+      await syncUserProfile({
+        uid: fbUser.uid,
+        email: fbUser.email || '',
+        displayName: fbUser.displayName || '',
+      });
+      const claimed = await claimPortalInvite({
+        inviteId: cleanCode,
+        uid: fbUser.uid,
+        email: fbUser.email || '',
+        displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Portal User',
+      });
+
+      setPendingInviteId('');
+      if (typeof window !== 'undefined' && window.location.search.includes('invite=')) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+
+      await hydrateUserSession(fbUser, claimed.invite.schoolId);
+      if (claimed.school) {
+        setActiveSchool(claimed.school);
+      }
+      setActiveMember(claimed.member);
+      setAuthModalOpen(false);
+      setView('school_workspace');
+      return;
+    }
+
+    const session = await hydrateUserSession(fbUser);
+    if (session.isSuper && opts.selectedRole === 'School Administrator') {
+      setAuthModalOpen(false);
+      setView(session.schoolsList.length > 0 && session.chosenSchool ? 'school_workspace' : 'super_admin');
+      return;
+    }
+
+    if (session.schoolsList.length > 0 && session.chosenSchool) {
+      setActiveSchool(session.chosenSchool);
+      setAuthModalOpen(false);
+      setView('school_workspace');
+      return;
+    }
+
+    if (opts.selectedRole === 'School Administrator') {
+      setAuthModalOpen(false);
+      setView('onboarding');
+      return;
+    }
+
+    setAuthModalError(
+      `No active ${opts.selectedRole} portal membership was found for ${fbUser.email}. Ask your School Administrator to issue your portal sign-up link or paste your invite code above (Parents automatically receive an SMS sign-up link upon student registration).`
+    );
+  };
+
+  const handlePortalAuthenticate = async (opts: PortalAuthSubmitOpts) => {
     setAuthModalError('');
+    setAuthModalNotice('');
     setAuthError('');
     setAuthModalLoading(true);
     try {
       let fbUser = auth.currentUser;
-      if (!fbUser) {
+
+      if (fbUser && fbUser.emailVerified) {
+        await completeVerifiedPortalEntry(fbUser, opts);
+        return;
+      }
+
+      if (opts.authMethod === 'email') {
+        const cleanEmail = (opts.email || '').trim();
+        if (!cleanEmail) {
+          setAuthModalError('Please enter your email address.');
+          return;
+        }
+        if (opts.emailMode === 'reset') {
+          await sendPasswordResetEmail(auth, cleanEmail);
+          setAuthModalNotice(
+            `Password setup/reset email sent to ${cleanEmail}. Check your inbox (and Spam), set your password, then sign in.`
+          );
+          return;
+        }
+        if (!opts.password || opts.password.length < 6) {
+          setAuthModalError('Please enter a password of at least 6 characters.');
+          return;
+        }
+
+        if (opts.emailMode === 'signup') {
+          const cred = await createUserWithEmailAndPassword(auth, cleanEmail, opts.password);
+          if (opts.fullName?.trim()) {
+            await updateProfile(cred.user, { displayName: opts.fullName.trim() });
+          }
+          await sendEmailVerification(cred.user);
+          setPendingPostVerifyOpts({
+            selectedRole: opts.selectedRole,
+            inviteCode: opts.inviteCode,
+            intent: opts.intent,
+          });
+          setNeedsEmailVerification(true);
+          setAuthModalNotice(`Verification email sent to ${cleanEmail}.`);
+          return;
+        }
+
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, opts.password);
+        fbUser = cred.user;
+        if (!fbUser.emailVerified) {
+          await sendEmailVerification(fbUser);
+          setPendingPostVerifyOpts({
+            selectedRole: opts.selectedRole,
+            inviteCode: opts.inviteCode,
+            intent: opts.intent,
+          });
+          setNeedsEmailVerification(true);
+          setAuthModalNotice(`Verification link re-sent to ${cleanEmail}. Please verify before continuing.`);
+          return;
+        }
+      } else {
         const cred = await signInWithPopup(auth, googleProvider);
         fbUser = cred.user;
       }
 
-      if (opts.intent === 'register_school') {
-        await hydrateUserSession(fbUser);
-        setAuthModalOpen(false);
-        setView('onboarding');
-        return;
+      if (fbUser) {
+        await completeVerifiedPortalEntry(fbUser, opts);
       }
-
-      if (opts.intent === 'claim_invite' && opts.inviteCode) {
-        const cleanCode = extractInviteCode(opts.inviteCode);
-        await syncUserProfile({
-          uid: fbUser.uid,
-          email: fbUser.email || '',
-          displayName: fbUser.displayName || '',
-        });
-        const claimed = await claimPortalInvite({
-          inviteId: cleanCode,
-          uid: fbUser.uid,
-          email: fbUser.email || '',
-          displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Portal User',
-        });
-
-        setPendingInviteId('');
-        if (typeof window !== 'undefined' && window.location.search.includes('invite=')) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
-
-        await hydrateUserSession(fbUser, claimed.invite.schoolId);
-        if (claimed.school) {
-          setActiveSchool(claimed.school);
-        }
-        setActiveMember(claimed.member);
-        setAuthModalOpen(false);
-        setView('school_workspace');
-        return;
-      }
-
-      const session = await hydrateUserSession(fbUser);
-      if (session.isSuper && opts.selectedRole === 'School Administrator') {
-        setAuthModalOpen(false);
-        setView(session.schoolsList.length > 0 && session.chosenSchool ? 'school_workspace' : 'super_admin');
-        return;
-      }
-
-      if (session.schoolsList.length > 0 && session.chosenSchool) {
-        setActiveSchool(session.chosenSchool);
-        setAuthModalOpen(false);
-        setView('school_workspace');
-        return;
-      }
-
-      if (opts.selectedRole === 'School Administrator') {
-        setAuthModalOpen(false);
-        setView('onboarding');
-        return;
-      }
-
-      setAuthModalError(
-        `No active ${opts.selectedRole} portal membership was found for ${fbUser.email}. Ask your School Administrator to issue your portal sign-up link or paste your invite code above (Parents automatically receive an SMS sign-up link upon student registration).`
-      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in or invite verification failed.';
-      setAuthModalError(msg);
+      setAuthModalError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthModalLoading(false);
+    }
+  };
+
+  const handleCheckEmailVerification = async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      setNeedsEmailVerification(false);
+      return;
+    }
+    setAuthModalError('');
+    setAuthModalNotice('');
+    setAuthModalLoading(true);
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+      const refreshed = auth.currentUser;
+      setUser(refreshed);
+      if (!refreshed?.emailVerified) {
+        setAuthModalError(
+          'Your email is not verified yet. Please click the verification link in your inbox (check Spam if needed), then click "I Have Verified — Continue".'
+        );
+        return;
+      }
+      setNeedsEmailVerification(false);
+      const targetOpts = pendingPostVerifyOpts || {
+        selectedRole: authModalRole,
+        inviteCode: pendingInviteId || undefined,
+        intent: pendingInviteId ? 'claim_invite' : 'signin',
+      };
+      setPendingPostVerifyOpts(null);
+      await completeVerifiedPortalEntry(refreshed, targetOpts);
+    } catch (err) {
+      setAuthModalError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthModalLoading(false);
+    }
+  };
+
+  const handleResendEmailVerification = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    setAuthModalError('');
+    setAuthModalNotice('');
+    setAuthModalLoading(true);
+    try {
+      await sendEmailVerification(current);
+      setAuthModalNotice(`Verification link re-sent to ${current.email}.`);
+    } catch (err) {
+      setAuthModalError(formatFirebaseAuthError(err));
     } finally {
       setAuthModalLoading(false);
     }
   };
 
   const handleEnterWorkspace = () => {
+    if (!user || !user.emailVerified) {
+      handleOpenAuthModal();
+      return;
+    }
     const isSuper =
       (user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
       profile?.role === 'Platform Super Admin';
@@ -292,11 +470,13 @@ export default function App() {
   const handleSignOut = async () => {
     await signOut(auth);
     setActiveMember(null);
+    setNeedsEmailVerification(false);
+    setPendingPostVerifyOpts(null);
     setView('landing');
   };
 
   const isSuperAdmin =
-    Boolean(user) &&
+    Boolean(user && user.emailVerified) &&
     ((user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
       profile?.role === 'Platform Super Admin');
 
@@ -332,7 +512,7 @@ export default function App() {
         <LandingPage
           plans={plans}
           pricingRules={pricingRules}
-          isSignedIn={Boolean(user)}
+          isSignedIn={Boolean(user && user.emailVerified)}
           userEmail={user?.email}
           pendingInviteId={pendingInviteId}
           darkMode={darkMode}
@@ -343,7 +523,7 @@ export default function App() {
             if (plan) setPreselectedPlan(plan);
             setPreselectedModules(opts?.modules);
             setPreselectedStudents(opts?.studentCount);
-            if (user) {
+            if (user && user.emailVerified) {
               setView('onboarding');
             } else {
               handleOpenAuthModal('School Administrator');
@@ -454,10 +634,20 @@ export default function App() {
         initialRole={authModalRole}
         pendingInviteId={pendingInviteId}
         isSignedIn={Boolean(user)}
+        isEmailVerified={Boolean(user?.emailVerified)}
         signedInEmail={user?.email}
         authError={authModalError}
+        authNotice={authModalNotice}
+        needsEmailVerification={needsEmailVerification}
         loading={authModalLoading}
         onAuthenticate={handlePortalAuthenticate}
+        onCheckVerification={handleCheckEmailVerification}
+        onResendVerification={handleResendEmailVerification}
+        onSwitchAccount={async () => {
+          setAuthModalError('');
+          setAuthModalNotice('');
+          await handleSignOut();
+        }}
       />
 
       <OfflineIndicator />

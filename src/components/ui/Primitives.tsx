@@ -83,20 +83,26 @@ export const Modal: React.FC<{
   title: string;
   subtitle?: string;
   maxWidth?: string;
+  compact?: boolean;
   children: React.ReactNode;
-}> = ({ open, onClose, title, subtitle, maxWidth = 'max-w-2xl', children }) => {
+}> = ({ open, onClose, title, subtitle, maxWidth = 'max-w-2xl', compact = false, children }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 overflow-y-auto">
       <div
         className={cn(
-          'w-full rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-h-[90vh] flex flex-col',
+          'w-full rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-h-[92vh] flex flex-col',
           maxWidth
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+        <div
+          className={cn(
+            'flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 shrink-0',
+            compact ? 'px-5 py-3' : 'px-6 py-4'
+          )}
+        >
           <div>
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
+            <h3 className={cn('font-semibold text-slate-900 dark:text-slate-100', compact ? 'text-base' : 'text-lg')}>{title}</h3>
             {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
           </div>
           <button
@@ -108,7 +114,7 @@ export const Modal: React.FC<{
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto px-6 py-5">{children}</div>
+        <div className={cn('overflow-y-auto', compact ? 'px-5 py-3.5' : 'px-6 py-5')}>{children}</div>
       </div>
     </div>
   );

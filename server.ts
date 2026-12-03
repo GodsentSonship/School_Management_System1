@@ -289,7 +289,12 @@ app.post('/api/payments/webhook', (req, res) => {
   }
   const signature = req.headers['x-paystack-signature'];
   const hash = crypto.createHmac('sha512', secret).update(JSON.stringify(req.body)).digest('hex');
-  if (typeof signature !== 'string' || signature !== hash) {
+  if (typeof signature !== 'string') {
+    return res.status(401).json({ error: 'Invalid webhook signature.' });
+  }
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const hashBuf = Buffer.from(hash, 'utf8');
+  if (sigBuf.length !== hashBuf.length || !crypto.timingSafeEqual(sigBuf, hashBuf)) {
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
   return res.json({ received: true });
@@ -339,4 +344,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export { app };
+export default app;
