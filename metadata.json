@@ -1,0 +1,8 @@
+{
+  "name": "EDUGAP – Complete School Management System",
+  "description": "Multi-tenant commercial school management SaaS platform by G’GAP BUSINESS ENTERPRISE for Ghana and international schools: academics, exams, double-entry accounting, fees, bulk SMS, HR/payroll, library, inventory, transport, boarding, and parent/student portals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

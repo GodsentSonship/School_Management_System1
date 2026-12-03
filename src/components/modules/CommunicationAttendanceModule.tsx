@@ -1,0 +1,643 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { CalendarCheck, MessageSquare, QrCode, Send } from 'lucide-react';
+import type {
+  AttendanceRecord,
+  ClassRoom,
+  Employee,
+  Invoice,
+  School,
+  SmsLog,
+  Student,
+} from '../../types/edugap';
+import { createTenantRecord, sendSchoolSmsDispatch, updateSchoolProfile } from '../../services/edugapService';
+import { formatChildrenSummary, formatDate, getInitials, normalizePhoneKey } from '../../lib/utils';
+import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
+
+interface CommunicationAttendanceModuleProps {
+  mode: 'sms' | 'attendance';
+  school: School;
+  students: Student[];
+  employees: Employee[];
+  classes: ClassRoom[];
+  invoices: Invoice[];
+  attendance: AttendanceRecord[];
+  smsLogs: SmsLog[];
+}
+
+const SMS_TEMPLATES = [
+  { id: 'fee_reminder', label: 'Outstanding Fee Reminder', text: 'Dear Parent, kindly settle your ward {student_name} outstanding school fees balance before Friday. Thank you - {school_name}.' },
+  { id: 'absence', label: 'Absence Notification', text: 'Dear Parent, {student_name} was marked absent from class today. Please contact the school office if needed. - {school_name}.' },
+  { id: 'results', label: 'Published Results Notice', text: 'Dear Parent, end-of-term results for {student_name} are now published on the EDUGAP Parent Portal. - {school_name}.' },
+  { id: 'reopening', label: 'School Reopening Announcement', text: 'Notice from {school_name}: School reopens on {reopening_date}. Please ensure fees are settled prior to reporting.' },
+  { id: 'pta', label: 'Parent & Staff Meeting Notice', text: 'Notice from {school_name}: You are invited to our general stakeholder meeting this Saturday at 9:00 AM.' },
+];
+
+export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModuleProps> = ({
+  mode,
+  school,
+  students,
+  employees,
+  classes,
+  invoices,
+  attendance,
+  smsLogs,
+}) => {
+  const [tab, setTab] = useState<'sms' | 'student_att' | 'staff_att' | 'qr'>(
+    mode === 'sms' ? 'sms' : 'student_att'
+  );
+  const [notice, setNotice] = useState('');
+
+  // SMS State
+  const [audience, setAudience] = useState<'all_parents' | 'teachers' | 'staff' | 'debtors' | 'class' | 'others'>('all_parents');
+  const [targetClassId, setTargetClassId] = useState(classes[0]?.id || '');
+  const [senderId, setSenderId] = useState(school.smsSenderId || 'EDUGAP');
+  const [savingSenderId, setSavingSenderId] = useState(false);
+  const [customPhonesText, setCustomPhonesText] = useState('');
+  const [smsBody, setSmsBody] = useState(SMS_TEMPLATES[0].text);
+  const [confirmSmsModal, setConfirmSmsModal] = useState(false);
+  const [sendingSms, setSendingSms] = useState(false);
+  const [includeAllChildrenDetails, setIncludeAllChildrenDetails] = useState(true);
+
+  useEffect(() => {
+    if (school.smsSenderId) {
+      setSenderId(school.smsSenderId);
+    }
+  }, [school.smsSenderId]);
+
+  // Attendance State
+  const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
+  const [attClassId, setAttClassId] = useState(classes[0]?.id || '');
+  const [attSession, setAttSession] = useState<'Morning' | 'Afternoon'>('Morning');
+
+  const classNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    classes.forEach((c) => m.set(c.id, c.name));
+    return m;
+  }, [classes]);
+
+  const teachersWithPhone = useMemo(
+    () =>
+      employees.filter(
+        (e) =>
+          (e.category === 'Teaching' || e.roleTitle.toLowerCase().includes('teacher')) &&
+          Boolean(e.phone?.trim())
+      ),
+    [employees]
+  );
+
+  const isParentAudience = audience === 'all_parents' || audience === 'debtors' || audience === 'class';
+
+  const { recipients, rawMatchCount, multiChildParentCount } = useMemo(() => {
+    if (audience === 'teachers') {
+      const seen = new Set<string>();
+      const list: { phone: string; name: string; message: string; childCount: number }[] = [];
+      teachersWithPhone.forEach((e) => {
+        const key = normalizePhoneKey(e.phone) || e.phone;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const msg = smsBody
+          .replaceAll('{school_name}', school.name)
+          .replaceAll('{reopening_date}', school.reopeningDate || 'Next Term')
+          .replaceAll('{student_name}', e.fullName)
+          .replaceAll('{parent_name}', e.fullName);
+        list.push({ name: e.fullName, phone: e.phone, message: msg, childCount: 0 });
+      });
+      return { recipients: list, rawMatchCount: list.length, multiChildParentCount: 0 };
+    }
+    if (audience === 'staff') {
+      const seen = new Set<string>();
+      const list: { phone: string; name: string; message: string; childCount: number }[] = [];
+      employees.filter((e) => e.phone).forEach((e) => {
+        const key = normalizePhoneKey(e.phone) || e.phone;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const msg = smsBody
+          .replaceAll('{school_name}', school.name)
+          .replaceAll('{reopening_date}', school.reopeningDate || 'Next Term')
+          .replaceAll('{student_name}', e.fullName)
+          .replaceAll('{parent_name}', e.fullName);
+        list.push({ name: e.fullName, phone: e.phone, message: msg, childCount: 0 });
+      });
+      return { recipients: list, rawMatchCount: list.length, multiChildParentCount: 0 };
+    }
+    if (audience === 'others') {
+      const seen = new Set<string>();
+      const list: { phone: string; name: string; message: string; childCount: number }[] = [];
+      customPhonesText
+        .split(/[\n,;]+/)
+        .map((raw) => raw.trim())
+        .filter((p) => p.replace(/[^0-9]/g, '').length >= 9)
+        .forEach((phone, idx) => {
+          const key = normalizePhoneKey(phone) || phone;
+          if (seen.has(key)) return;
+          seen.add(key);
+          const msg = smsBody
+            .replaceAll('{school_name}', school.name)
+            .replaceAll('{reopening_date}', school.reopeningDate || 'Next Term')
+            .replaceAll('{student_name}', 'your ward')
+            .replaceAll('{parent_name}', 'Stakeholder');
+          list.push({ name: `Contact ${idx + 1}`, phone, message: msg, childCount: 0 });
+        });
+      return { recipients: list, rawMatchCount: list.length, multiChildParentCount: 0 };
+    }
+
+    // Parent-targeted audiences: deduplicate by normalized guardianPhone and combine all children names & classes
+    let matchedStudents: Student[] = [];
+    if (audience === 'debtors') {
+      const debtorStudentIds = new Set(invoices.filter((i) => i.balance > 0).map((i) => i.studentId));
+      matchedStudents = students.filter((s) => debtorStudentIds.has(s.id) && s.guardianPhone?.trim());
+    } else if (audience === 'class') {
+      matchedStudents = students.filter((s) => s.classId === targetClassId && s.guardianPhone?.trim());
+    } else {
+      matchedStudents = students.filter((s) => s.guardianPhone?.trim());
+    }
+
+    const grouped = new Map<
+      string,
+      { phone: string; guardianName: string; children: { name: string; className: string }[] }
+    >();
+
+    matchedStudents.forEach((s) => {
+      const key = normalizePhoneKey(s.guardianPhone) || s.guardianPhone.trim();
+      const childEntry = {
+        name: `${s.firstName} ${s.lastName}`,
+        className: classNameMap.get(s.classId) || 'Assigned Class',
+      };
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.children.push(childEntry);
+      } else {
+        grouped.set(key, {
+          phone: s.guardianPhone.trim(),
+          guardianName: s.guardianName || 'Parent',
+          children: [childEntry],
+        });
+      }
+    });
+
+    let multiCount = 0;
+    const dedupedList: { phone: string; name: string; message: string; childCount: number }[] = [];
+    grouped.forEach((entry) => {
+      if (entry.children.length > 1) multiCount += 1;
+      const childrenSummary = formatChildrenSummary(entry.children);
+      let msg = smsBody
+        .replaceAll('{school_name}', school.name)
+        .replaceAll('{reopening_date}', school.reopeningDate || 'Next Term')
+        .replaceAll('{student_name}', childrenSummary)
+        .replaceAll('{children}', childrenSummary)
+        .replaceAll('{parent_name}', entry.guardianName);
+
+      if (
+        includeAllChildrenDetails &&
+        !smsBody.includes('{student_name}') &&
+        !smsBody.includes('{children}')
+      ) {
+        msg = `${msg} (Children: ${childrenSummary})`;
+      }
+
+      dedupedList.push({
+        phone: entry.phone,
+        name: `${entry.guardianName} (${childrenSummary})`,
+        message: msg,
+        childCount: entry.children.length,
+      });
+    });
+
+    return {
+      recipients: dedupedList,
+      rawMatchCount: matchedStudents.length,
+      multiChildParentCount: multiCount,
+    };
+  }, [
+    audience,
+    targetClassId,
+    students,
+    employees,
+    teachersWithPhone,
+    invoices,
+    customPhonesText,
+    classNameMap,
+    smsBody,
+    school.name,
+    school.reopeningDate,
+    includeAllChildrenDetails,
+  ]);
+
+  const sampleMultiChildPreview = useMemo(() => {
+    const multi = recipients.find((r) => r.childCount > 1);
+    return multi || recipients[0] || null;
+  }, [recipients]);
+
+  const segmentsPerMsg = Math.max(1, Math.ceil((sampleMultiChildPreview?.message || smsBody).length / 160));
+  const estimatedCredits = recipients.reduce(
+    (sum, r) => sum + Math.max(1, Math.ceil(r.message.length / 160)),
+    0
+  );
+
+  const handleSaveSenderId = async () => {
+    const cleaned = senderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
+    if (cleaned.replace(/\s+/g, '').length < 3) {
+      setNotice('Sender ID / school initials must be at least 3 alphanumeric characters.');
+      return;
+    }
+    setSavingSenderId(true);
+    try {
+      await updateSchoolProfile(school.id, { smsSenderId: cleaned });
+      setSenderId(cleaned);
+      setNotice(`Saved "${cleaned}" as default School SMS Sender ID.`);
+    } finally {
+      setSavingSenderId(false);
+    }
+  };
+
+  const handleDispatchSms = async () => {
+    setSendingSms(true);
+    try {
+      const cleanedSenderId = (senderId || school.smsSenderId || 'EDUGAP')
+        .replace(/[^a-zA-Z0-9 ]/g, '')
+        .trim()
+        .slice(0, 11)
+        .toUpperCase() || 'EDUGAP';
+
+      const previewMessage = sampleMultiChildPreview?.message || smsBody;
+      const result = await sendSchoolSmsDispatch({
+        school,
+        senderId: cleanedSenderId,
+        messages: recipients.map((r) => ({ recipient: r.phone, message: r.message })),
+        category: audience,
+        logPreviewMessage: previewMessage,
+        logRecipientCount: recipients.length,
+        logRecipientsPreview: recipients.slice(0, 3).map((r) => r.phone).join(', '),
+      });
+
+      if (result.status === 'delivered') {
+        setNotice(
+          `Sent ${recipients.length} deduplicated SMS messages from ${cleanedSenderId} (${result.creditsUsed} credits used).`
+        );
+      } else {
+        setNotice(result.error || 'SMS logged as requiring server Arkesel API key configuration.');
+      }
+    } finally {
+      setSendingSms(false);
+      setConfirmSmsModal(false);
+    }
+  };
+
+  const classStudents = students.filter((s) => s.classId === attClassId && s.status === 'active');
+
+  const markStudentAttendance = async (student: Student, status: AttendanceRecord['status']) => {
+    await createTenantRecord(school.id, 'attendance', {
+      type: 'student',
+      targetId: student.id,
+      targetName: `${student.firstName} ${student.lastName}`,
+      classId: student.classId,
+      date: attDate,
+      session: attSession,
+      status,
+    });
+    setNotice(`Marked ${student.firstName} ${student.lastName} as ${status} (${attSession}).`);
+  };
+
+  const markStaffAttendance = async (emp: Employee, status: AttendanceRecord['status']) => {
+    await createTenantRecord(school.id, 'attendance', {
+      type: 'staff',
+      targetId: emp.id,
+      targetName: emp.fullName,
+      date: attDate,
+      session: 'Full Day',
+      status,
+      clockInTime: new Date().toTimeString().slice(0, 5),
+    });
+    setNotice(`Clocked in ${emp.fullName} (${status}).`);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-xl font-bold">
+            {mode === 'sms' ? 'Arkesel Bulk SMS & Communication Centre' : 'Student & Staff Attendance System'}
+          </h2>
+          <p className="text-xs text-slate-500">
+            SMS Balance: <span className="font-mono font-bold tabular-nums">{school.smsCredits} credits</span> · Sender ID: {senderId}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+          {[
+            { key: 'sms', label: 'Bulk SMS', icon: MessageSquare },
+            { key: 'student_att', label: 'Student Register', icon: CalendarCheck },
+            { key: 'staff_att', label: 'Staff Clock-In', icon: CalendarCheck },
+            { key: 'qr', label: 'QR Attendance', icon: QrCode },
+          ].map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setTab(t.key as typeof tab)}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                tab === t.key
+                  ? 'bg-white text-emerald-950 shadow-sm dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <t.icon className="h-3.5 w-3.5" />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {notice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+          {notice}
+        </div>
+      )}
+
+      {tab === 'sms' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card className="lg:col-span-6 p-6 space-y-4">
+            <h3 className="text-base font-semibold">Compose Bulk SMS Campaign</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Recipient Group</label>
+                <Select value={audience} onChange={(e) => setAudience(e.target.value as typeof audience)}>
+                  <option value="all_parents">All Parents ({students.filter((s) => s.guardianPhone).length})</option>
+                  <option value="teachers">Teachers Only ({teachersWithPhone.length})</option>
+                  <option value="staff">All School Staff ({employees.filter((e) => e.phone).length})</option>
+                  <option value="debtors">Outstanding Fee Debtors</option>
+                  <option value="class">Specific Class Parents</option>
+                  <option value="others">Others (PTA / Board / Custom Numbers)</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">School Initials / Sender ID (Max 11)</label>
+                <div className="flex gap-1.5">
+                  <Input
+                    maxLength={11}
+                    value={senderId}
+                    onChange={(e) => setSenderId(e.target.value.replace(/[^a-zA-Z0-9 ]/g, '').toUpperCase())}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingSenderId}
+                    onClick={handleSaveSenderId}
+                    className="whitespace-nowrap shrink-0"
+                  >
+                    {savingSenderId ? 'Saving' : 'Save Default'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {audience === 'class' && (
+              <div>
+                <label className="block text-xs font-medium mb-1">Target Class</label>
+                <Select value={targetClassId} onChange={(e) => setTargetClassId(e.target.value)}>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </div>
+            )}
+
+            {audience === 'others' && (
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Other Recipient Phone Numbers (comma, semicolon, or newline separated)
+                </label>
+                <Textarea
+                  rows={2}
+                  placeholder="e.g. +233240000001, 0551234567"
+                  value={customPhonesText}
+                  onChange={(e) => setCustomPhonesText(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Load Template</label>
+              <Select
+                onChange={(e) => {
+                  const found = SMS_TEMPLATES.find((t) => t.id === e.target.value);
+                  if (found) setSmsBody(found.text);
+                }}
+              >
+                {SMS_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Message ({smsBody.length} chars · {segmentsPerMsg} segment)</label>
+              <Textarea value={smsBody} onChange={(e) => setSmsBody(e.target.value)} />
+              {isParentAudience && (
+                <label className="mt-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeAllChildrenDetails}
+                    onChange={(e) => setIncludeAllChildrenDetails(e.target.checked)}
+                  />
+                  <span>
+                    Always mention all children&apos;s names &amp; classes for multi-child parents (1 combined SMS per phone)
+                  </span>
+                </label>
+              )}
+            </div>
+
+            {isParentAudience && sampleMultiChildPreview && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1 dark:border-emerald-900 dark:bg-emerald-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-emerald-950 dark:text-emerald-200">
+                  <span>Multi-Child Deduplication Active</span>
+                  <span className="font-mono tabular-nums">
+                    {rawMatchCount} students → {recipients.length} unique parents
+                    {multiChildParentCount > 0 ? ` (${multiChildParentCount} multi-child)` : ''}
+                  </span>
+                </div>
+                <p className="text-slate-700 dark:text-slate-300">
+                  Sample to <strong>{sampleMultiChildPreview.name}</strong>: &ldquo;{sampleMultiChildPreview.message}&rdquo;
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between rounded-lg bg-slate-100 px-4 py-3 text-xs dark:bg-slate-800">
+              <span>Unique Recipients: <strong className="tabular-nums">{recipients.length}</strong></span>
+              <span>Estimated Charge: <strong className="font-mono tabular-nums">{estimatedCredits} SMS credits</strong></span>
+            </div>
+
+            <Button
+              className="w-full"
+              disabled={recipients.length === 0 || !smsBody.trim()}
+              onClick={() => setConfirmSmsModal(true)}
+            >
+              <Send className="h-4 w-4" /> Review &amp; Send Bulk SMS
+            </Button>
+          </Card>
+
+          <Card className="lg:col-span-6 p-6 space-y-4">
+            <h3 className="text-base font-semibold">SMS Dispatch History</h3>
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[420px] overflow-y-auto">
+              {smsLogs.length === 0 ? (
+                <p className="text-xs text-slate-500">No SMS campaigns dispatched yet.</p>
+              ) : (
+                smsLogs.map((log) => (
+                  <div key={log.id} className="py-3 space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold">{log.senderId} → {log.recipientCount} recipients</span>
+                      <span className={`font-medium capitalize ${log.status === 'delivered' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}`}>
+                        {log.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">{log.message}</p>
+                    <p className="text-[11px] font-mono text-slate-500">{formatDate(log.createdAt)} · {log.creditsUsed} credits</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'student_att' && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-base font-semibold">Daily Class Attendance Register</h3>
+            <div className="flex flex-wrap gap-2">
+              <Input type="date" className="w-40" value={attDate} onChange={(e) => setAttDate(e.target.value)} />
+              <Select className="w-40" value={attClassId} onChange={(e) => setAttClassId(e.target.value)}>
+                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+              <Select className="w-32" value={attSession} onChange={(e) => setAttSession(e.target.value as 'Morning' | 'Afternoon')}>
+                <option value="Morning">Morning</option>
+                <option value="Afternoon">Afternoon</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {classStudents.map((stu) => {
+              const record = attendance.find(
+                (a) => a.type === 'student' && a.targetId === stu.id && a.date === attDate && a.session === attSession
+              );
+              return (
+                <div key={stu.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                  <div className="flex items-center gap-3">
+                    {stu.photoUrl ? (
+                      <img
+                        src={stu.photoUrl}
+                        alt={`${stu.firstName} ${stu.lastName}`}
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {getInitials(`${stu.firstName} ${stu.lastName}`)}
+                      </div>
+                    )}
+                    <div>
+                      <div className="font-medium">{stu.firstName} {stu.lastName}</div>
+                      <div className="text-xs font-mono text-slate-500">{stu.studentIdCode} · Current: {record?.status || 'Not marked'}</div>
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {(['present', 'late', 'absent', 'excused'] as const).map((st) => (
+                      <Button
+                        key={st}
+                        size="sm"
+                        variant={record?.status === st ? 'primary' : 'outline'}
+                        onClick={() => markStudentAttendance(stu, st)}
+                      >
+                        {st}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {tab === 'staff_att' && (
+        <Card className="p-6 space-y-4">
+          <h3 className="text-base font-semibold">Staff Daily Clock-In ({attDate})</h3>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {employees.map((emp) => {
+              const rec = attendance.find((a) => a.type === 'staff' && a.targetId === emp.id && a.date === attDate);
+              return (
+                <div key={emp.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                  <div>
+                    <div className="font-medium">{emp.fullName}</div>
+                    <div className="text-xs text-slate-500">{emp.roleTitle} · {rec ? `${rec.status} at ${rec.clockInTime}` : 'Not clocked in'}</div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant={rec?.status === 'present' ? 'primary' : 'outline'} onClick={() => markStaffAttendance(emp, 'present')}>
+                      Clock In Present
+                    </Button>
+                    <Button size="sm" variant={rec?.status === 'late' ? 'gold' : 'outline'} onClick={() => markStaffAttendance(emp, 'late')}>
+                      Mark Late
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {tab === 'qr' && (
+        <Card className="p-6">
+          <h3 className="text-base font-semibold mb-1">QR-Code Student &amp; Staff Gate Check-In</h3>
+          <p className="text-xs text-slate-500 mb-5">Print or display student QR passes for instant gate attendance scanning.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {students.slice(0, 6).map((s) => (
+              <Card key={s.id} className="p-4 flex items-center gap-3">
+                {s.photoUrl ? (
+                  <img
+                    src={s.photoUrl}
+                    alt={`${s.firstName} ${s.lastName}`}
+                    referrerPolicy="no-referrer"
+                    className="h-12 w-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    {getInitials(`${s.firstName} ${s.lastName}`)}
+                  </div>
+                )}
+                <QRCodeSVG value={`EDUGAP:${school.schoolCode}:${s.studentIdCode}`} size={60} />
+                <div className="text-xs min-w-0">
+                  <div className="font-semibold truncate">{s.firstName} {s.lastName}</div>
+                  <div className="font-mono text-slate-500">{s.studentIdCode}</div>
+                  <Button size="sm" variant="outline" className="mt-1.5 h-7 text-[11px]" onClick={() => markStudentAttendance(s, 'present')}>
+                    Verify QR Scan
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <Modal
+        open={confirmSmsModal}
+        onClose={() => setConfirmSmsModal(false)}
+        title="Confirm Bulk SMS Credit Deduction"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4 text-sm">
+          <p>
+            You are about to send an SMS from <strong>{senderId}</strong> to <strong>{recipients.length}</strong> recipients.
+          </p>
+          <div className="rounded-lg bg-slate-100 p-3 text-xs dark:bg-slate-800 space-y-1">
+            <div>Estimated Credit Cost: <strong className="font-mono tabular-nums">{estimatedCredits} credits</strong></div>
+            <div>Available Balance: <strong className="font-mono tabular-nums">{school.smsCredits} credits</strong></div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmSmsModal(false)}>Cancel</Button>
+            <Button disabled={sendingSms} onClick={handleDispatchSms}>
+              {sendingSms ? 'Dispatching...' : 'Confirm & Send'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};
