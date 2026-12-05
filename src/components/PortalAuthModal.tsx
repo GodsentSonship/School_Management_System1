@@ -11,11 +11,11 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { Button, Input, Modal } from './ui/Primitives';
 
 export type PortalLoginRole = 'School Administrator' | 'Teacher' | 'Parent' | 'Student';
-export type AuthMethod = 'google' | 'email';
+export type AuthMethod = 'email';
 export type EmailAuthMode = 'signin' | 'signup' | 'reset';
 
 export interface PortalAuthSubmitOpts {
@@ -45,6 +45,7 @@ interface PortalAuthModalProps {
   onCheckVerification?: () => Promise<void>;
   onResendVerification?: () => Promise<void>;
   onSwitchAccount?: () => Promise<void>;
+  onOpenPatronageInquiry?: () => void;
 }
 
 const ROLE_CARDS: {
@@ -79,13 +80,6 @@ const ROLE_CARDS: {
   },
 ];
 
-function domainMatchesHost(expected: string, hostname: string): boolean {
-  if (!expected || !hostname) return false;
-  const escaped = expected.replace(/\./g, '\\.');
-  const re = new RegExp(`^(.+\\.${escaped}|${escaped})$`, 'i');
-  return re.test(hostname);
-}
-
 export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   open,
   onClose,
@@ -102,15 +96,14 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   onCheckVerification,
   onResendVerification,
   onSwitchAccount,
+  onOpenPatronageInquiry,
 }) => {
   const [selectedRole, setSelectedRole] = useState<PortalLoginRole>(initialRole);
   const [inviteInput, setInviteInput] = useState(pendingInviteId);
-  const [authMethod, setAuthMethod] = useState<AuthMethod>('email');
   const [emailMode, setEmailMode] = useState<EmailAuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
-  const [googleAuthorizedHere, setGoogleAuthorizedHere] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (pendingInviteId) {
@@ -122,38 +115,15 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     setSelectedRole(initialRole);
   }, [initialRole]);
 
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
-    const host = window.location.hostname;
-    let active = true;
-    fetch(`https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${firebaseConfig.apiKey}`)
-      .then((res) => res.json())
-      .then((data: { authorizedDomains?: string[] }) => {
-        if (!active || !Array.isArray(data.authorizedDomains)) return;
-        const ok = data.authorizedDomains.some((d) => domainMatchesHost(d, host));
-        setGoogleAuthorizedHere(ok);
-        setAuthMethod(ok ? 'google' : 'email');
-      })
-      .catch(() => {
-        if (active) {
-          setGoogleAuthorizedHere(null);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
-
   const hasInviteCode = Boolean(inviteInput.trim());
   const readyVerifiedSession = isSignedIn && isEmailVerified;
-  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
   const triggerSubmit = (intent: 'signin' | 'claim_invite' | 'register_school') => {
     onAuthenticate({
       selectedRole,
       inviteCode: inviteInput.trim() || undefined,
       intent,
-      authMethod,
+      authMethod: 'email',
       emailMode,
       email: email.trim(),
       password,
@@ -168,14 +138,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     if (readyVerifiedSession) {
       return hasInviteCode ? `Activate ${selectedRole} Invite` : `Enter as ${selectedRole}`;
     }
-    if (authMethod === 'google') {
-      return hasInviteCode
-        ? `Continue with Google & Activate Invite`
-        : `Continue with Google (${selectedRole})`;
-    }
     if (emailMode === 'reset') return 'Send Password Reset Email';
-    if (emailMode === 'signup') return `Create Account & Continue`;
-    return hasInviteCode ? `Sign In & Activate Invite` : `Sign In (${selectedRole})`;
+    if (emailMode === 'signup') return 'Create Account & Verify Email';
+    return hasInviteCode ? 'Sign In & Activate Invite' : `Sign In (${selectedRole})`;
   };
 
   return (
@@ -183,17 +148,23 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
       open={open}
       onClose={onClose}
       title={pendingInviteId ? 'Complete Portal Sign-Up Invitation' : 'Sign In to EDUGAP School Portal'}
-      subtitle="Select your portal role, activate an invite, or sign in with Email & Password / Google"
+      subtitle="Select your portal role, activate an invite code, or sign in with your verified Supabase account"
       maxWidth="max-w-2xl"
       compact
     >
       <div className="space-y-3">
+        {!isSupabaseConfigured && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            Configure <strong>VITE_SUPABASE_URL</strong> and <strong>VITE_SUPABASE_ANON_KEY</strong> to enable portal authentication.
+          </div>
+        )}
+
         {pendingInviteId && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200 flex items-start gap-2.5">
             <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
             <div>
               <span className="font-semibold">Portal Invitation Detected:</span>{' '}
-              <span className="font-mono font-bold">{pendingInviteId}</span> — sign in below to open your portal.
+              <span className="font-mono font-bold">{pendingInviteId}</span> — sign in or create your account below to open your portal.
             </div>
           </div>
         )}
@@ -246,15 +217,15 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           />
         </div>
 
-        {/* Verification Notice (for newly created Email/Password accounts) */}
+        {/* Verification Notice */}
         {(needsEmailVerification || (isSignedIn && !isEmailVerified)) && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-2">
             <div className="flex items-start gap-2">
               <Mail className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
               <div>
-                <div className="font-semibold">Verify Your Email Address to Unlock Portal Access</div>
+                <div className="font-semibold">Confirm Your Email Address to Unlock Portal Access</div>
                 <p className="mt-0.5 leading-snug">
-                  A verification link was sent to <span className="font-semibold">{signedInEmail || email}</span>. Open your inbox (and check Spam), click the link, then click <strong>I Have Verified — Continue</strong>.
+                  A verification email was sent to <span className="font-semibold">{signedInEmail || email}</span>. Open your inbox (and check Spam), click the confirmation link, then click <strong>I Have Verified — Continue</strong>.
                 </p>
               </div>
             </div>
@@ -279,7 +250,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           </div>
         )}
 
-        {/* Active Verified Session OR Sign-In Method Tabs */}
+        {/* Active Verified Session OR Email/Password Form */}
         {readyVerifiedSession ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs dark:border-emerald-900 dark:bg-emerald-950/30">
             <div className="text-slate-800 dark:text-slate-200">
@@ -294,117 +265,78 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           </div>
         ) : !needsEmailVerification && !(isSignedIn && !isEmailVerified) ? (
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-1.5">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                3. Account Verification Method
+                3. Account Credentials (Email &amp; Password)
               </span>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+              <div className="flex items-center gap-3 text-xs">
                 <button
                   type="button"
-                  onClick={() => setAuthMethod('email')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    authMethod === 'email'
-                      ? 'bg-white text-emerald-900 shadow-xs dark:bg-slate-900 dark:text-emerald-400'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  onClick={() => setEmailMode('signin')}
+                  className={`font-semibold cursor-pointer ${
+                    emailMode === 'signin'
+                      ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                   }`}
                 >
-                  Email & Password
+                  Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthMethod('google')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    authMethod === 'google'
-                      ? 'bg-white text-emerald-900 shadow-xs dark:bg-slate-900 dark:text-emerald-400'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  onClick={() => setEmailMode('signup')}
+                  className={`font-semibold cursor-pointer ${
+                    emailMode === 'signup'
+                      ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                   }`}
                 >
-                  Google Sign-In
+                  Create Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('reset')}
+                  className={`font-semibold cursor-pointer ${
+                    emailMode === 'reset'
+                      ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  Reset Password
                 </button>
               </div>
             </div>
 
-            {authMethod === 'email' ? (
-              <div className="space-y-2">
-                <div className="flex items-center gap-3 text-xs border-b border-slate-200 dark:border-slate-800 pb-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setEmailMode('signin')}
-                    className={`font-semibold cursor-pointer ${
-                      emailMode === 'signin'
-                        ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
-                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEmailMode('signup')}
-                    className={`font-semibold cursor-pointer ${
-                      emailMode === 'signup'
-                        ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
-                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    Create Account
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEmailMode('reset')}
-                    className={`font-semibold cursor-pointer ${
-                      emailMode === 'reset'
-                        ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
-                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    Set / Reset Password
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {emailMode === 'signup' && (
-                    <Input
-                      className="h-9 text-xs sm:col-span-2"
-                      placeholder="Full Name (e.g. Kwame Mensah)"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                    />
-                  )}
-                  <Input
-                    className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
-                    type="email"
-                    placeholder="Email address (e.g. admin@school.edu.gh)"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                  {emailMode !== 'reset' && (
-                    <Input
-                      className="h-9 text-xs"
-                      type="password"
-                      placeholder={emailMode === 'signup' ? 'Create password (min 6 chars)' : 'Password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  )}
-                </div>
-                <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                  {emailMode === 'reset'
-                    ? 'Enter your email to receive a password link (existing Google users can also set a password here to sign in on Vercel).'
-                    : 'Works directly on Vercel, custom domains, and mobile without domain popups.'}
-                </p>
-              </div>
-            ) : (
-              <div className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                {googleAuthorizedHere === false ? (
-                  <span className="text-amber-700 dark:text-amber-300">
-                    Domain <strong className="font-mono">{currentHost}</strong> is not yet listed under Firebase Console → Authentication → Settings → Authorized domains. Use <strong>Email & Password</strong> above right now, or add <strong className="font-mono">vercel.app</strong> / <strong className="font-mono">{currentHost}</strong> in Firebase Console to enable Google Sign-In.
-                  </span>
-                ) : (
-                  'Click below to verify your Google account and open your portal.'
-                )}
-              </div>
-            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {emailMode === 'signup' && (
+                <Input
+                  className="h-9 text-xs sm:col-span-2"
+                  placeholder="Full Name (e.g. Kwame Mensah)"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              )}
+              <Input
+                className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
+                type="email"
+                placeholder="Email address (e.g. admin@school.edu.gh)"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+              {emailMode !== 'reset' && (
+                <Input
+                  className="h-9 text-xs"
+                  type="password"
+                  placeholder={emailMode === 'signup' ? 'Create password (min 6 chars)' : 'Password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              )}
+            </div>
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+              {emailMode === 'reset'
+                ? 'Enter your email address to receive a secure password reset link via Supabase Auth.'
+                : 'Works across all domains, Vercel deployments, and mobile devices with automatic tenant isolation.'}
+            </p>
           </div>
         ) : null}
 
@@ -424,22 +356,33 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          {selectedRole === 'School Administrator' && emailMode !== 'reset' ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={loading}
-              onClick={() => triggerSubmit('register_school')}
-            >
-              <Building2 className="h-4 w-4" />
-              Register New School Tenant
-            </Button>
-          ) : (
-            <div className="text-[11px] text-slate-500">
-              Verified authentication protects child &amp; school records.
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedRole === 'School Administrator' && emailMode !== 'reset' ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => triggerSubmit('register_school')}
+              >
+                <Building2 className="h-4 w-4" />
+                Register New School Tenant
+              </Button>
+            ) : (
+              <div className="text-[11px] text-slate-500">
+                Supabase Auth &amp; Row Level Security protect child &amp; school records.
+              </div>
+            )}
+            {onOpenPatronageInquiry && (
+              <button
+                type="button"
+                onClick={onOpenPatronageInquiry}
+                className="text-[11px] font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+              >
+                Want EDUGAP for your school? Request Setup / Quote
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>

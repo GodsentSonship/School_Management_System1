@@ -16,6 +16,7 @@ import {
   Building2,
   Bus,
   CalendarCheck,
+  CheckCircle2,
   CreditCard,
   FileSpreadsheet,
   GraduationCap,
@@ -33,6 +34,7 @@ import {
   PanelLeftOpen,
   Settings,
   Shield,
+  ShieldAlert,
   Sun,
   UserCheck,
   Users,
@@ -77,6 +79,7 @@ import {
   subscribeSchoolDoc,
   subscribeSchoolSubcollection,
   subscribeScopedByStudentIds,
+  updateSchoolProfile,
   updateTenantRecord,
 } from '../services/edugapService';
 import { formatDate, formatMoney, getInitials } from '../lib/utils';
@@ -124,6 +127,7 @@ interface SchoolWorkspaceProps {
   actorUid: string;
   actorEmail: string;
   darkMode: boolean;
+  showAdminActivationBanner?: boolean;
   onToggleDark: () => void;
   onSwitchSchool: (school: School) => void;
   onOpenSuperAdmin: () => void;
@@ -141,6 +145,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   actorUid,
   actorEmail,
   darkMode,
+  showAdminActivationBanner = false,
   onToggleDark,
   onSwitchSchool,
   onOpenSuperAdmin,
@@ -153,9 +158,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   const isAdminOrOwner =
     isSuperAdmin ||
     school.ownerUid === actorUid ||
-    ['Platform Super Admin', 'School Proprietor', 'Headteacher/Principal', 'School Administrator'].includes(
-      memberRole
-    );
+    [
+      'Platform Super Admin',
+      'School Proprietor',
+      'Headteacher/Principal',
+      'School Administrator',
+      'Assistant Administrator',
+    ].includes(memberRole);
   const isFinanceRole =
     isAdminOrOwner || memberRole === 'Accountant' || memberRole === 'Bursar';
 
@@ -172,9 +181,12 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   const [showNotifs, setShowNotifs] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [liveSchool, setLiveSchool] = useState<School>(school);
+  const [completingActivation, setCompletingActivation] = useState(false);
+  const [activationDismissed, setActivationDismissed] = useState(false);
 
   useEffect(() => {
     setLiveSchool(school);
+    setActivationDismissed(false);
   }, [school]);
 
   useEffect(() => {
@@ -182,6 +194,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   }, [memberRole, school.id]);
 
   const currentSchool = liveSchool && liveSchool.id === school.id ? liveSchool : school;
+  const isLiveSchoolLocked =
+    !isSuperAdmin &&
+    (currentSchool.approved !== true || currentSchool.subscriptionStatus === 'suspended');
 
   // Filters on Dashboard
   const [classFilter, setClassFilter] = useState('all');
@@ -222,10 +237,14 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   const linkedIdsKey = linkedStudentIds.join(',');
 
   useEffect(() => {
+    const schoolDocUnsub = subscribeSchoolDoc(school.id, (updated) => {
+      if (updated) setLiveSchool(updated);
+    });
+    if (isLiveSchoolLocked) {
+      return () => schoolDocUnsub();
+    }
     const unsubs = [
-      subscribeSchoolDoc(school.id, (updated) => {
-        if (updated) setLiveSchool(updated);
-      }),
+      schoolDocUnsub,
       subscribeSchoolSubcollection<AcademicYear>(school.id, 'academicYears', setAcademicYears),
       subscribeSchoolSubcollection<Term>(school.id, 'terms', setTerms),
       subscribeSchoolSubcollection<ClassRoom>(school.id, 'classes', setClasses),
@@ -303,7 +322,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [school.id, actorUid, canViewAllComplaints, isParentRole, isStudentRole, isFinanceRole, isAdminOrOwner, linkedIdsKey]);
+  }, [school.id, actorUid, canViewAllComplaints, isParentRole, isStudentRole, isFinanceRole, isAdminOrOwner, linkedIdsKey, isLiveSchoolLocked]);
 
   // Real-time Dashboard calculations (zero hardcoded values)
   const scopedStudents = useMemo(
@@ -480,6 +499,54 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     </div>
   );
 
+  if (isLiveSchoolLocked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
+        <Card className="max-w-lg w-full p-8 space-y-5 border-amber-300 dark:border-amber-800">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+              <ShieldAlert className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
+                {currentSchool.approved !== true
+                  ? 'School Pending Platform Owner Approval'
+                  : 'School Workspace Suspended'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {currentSchool.name} ({currentSchool.schoolCode})
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            {currentSchool.approved !== true
+              ? 'This school tenant has not been approved by the EDUGAP Platform Owner yet.'
+              : currentSchool.statusReason || 'Access to this school workspace has been suspended by the Platform Owner.'}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            {allAccessibleSchools.length > 1 && (
+              <Select
+                className="h-9 text-xs w-56"
+                value={currentSchool.id}
+                onChange={(e) => {
+                  const found = allAccessibleSchools.find((s) => s.id === e.target.value);
+                  if (found) onSwitchSchool(found);
+                }}
+              >
+                {allAccessibleSchools.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.schoolCode})</option>
+                ))}
+              </Select>
+            )}
+            <Button size="sm" variant="gold" onClick={onSignOut}>
+              <LogOut className="h-3.5 w-3.5" /> Sign Out
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Desktop Collapsible Sidebar */}
@@ -654,6 +721,75 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                   )}
                 </div>
               </div>
+
+              {isAdminOrOwner &&
+                !activationDismissed &&
+                (currentSchool.adminActivationCompleted === false || showAdminActivationBanner) && (
+                  <Card className="p-5 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        <div>
+                          <h3 className="font-display text-sm font-bold text-slate-950 dark:text-white">
+                            Welcome, School Administrator — Complete Your School Onboarding Checklist
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                            Your school tenant <strong>{currentSchool.name}</strong> ({currentSchool.schoolCode}) is
+                            approved and active. Review these essential setup steps before opening portals to staff and parents.
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={completingActivation}
+                        onClick={async () => {
+                          setCompletingActivation(true);
+                          try {
+                            await updateSchoolProfile(currentSchool.id, { adminActivationCompleted: true });
+                            setActivationDismissed(true);
+                          } finally {
+                            setCompletingActivation(false);
+                          }
+                        }}
+                      >
+                        {completingActivation ? 'Saving...' : 'Complete Activation'}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                      <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-3 space-y-1">
+                        <div className="font-semibold text-emerald-800 dark:text-emerald-300">1. Admin Account Active</div>
+                        <p className="text-slate-500">Your administrator credentials and tenant permissions are verified.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
+                        <div>
+                          <div className="font-semibold">2. School Details &amp; Logo</div>
+                          <p className="text-slate-500">Verify logo, address, currency &amp; SMS Sender ID.</p>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => setActiveNav('settings')}>
+                          Open Settings
+                        </Button>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
+                        <div>
+                          <div className="font-semibold">3. Classes &amp; Subjects</div>
+                          <p className="text-slate-500">Confirm academic year, classes, and bulk subject list.</p>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => setActiveNav('academics')}>
+                          Open Academics
+                        </Button>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
+                        <div>
+                          <div className="font-semibold">4. Staff Join Links</div>
+                          <p className="text-slate-500">Generate recruitment links for teachers and staff.</p>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => setActiveNav('hr_payroll')}>
+                          Staff &amp; HR
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                )}
 
               {openComplaintsCount > 0 && (
                 <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-amber-300 bg-amber-50/60 dark:border-amber-800 dark:bg-amber-950/20">

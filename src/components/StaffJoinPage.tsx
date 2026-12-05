@@ -1,0 +1,732 @@
+import React, { useEffect, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Building2,
+  Camera,
+  CheckCircle2,
+  Clock,
+  LogOut,
+  Mail,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  getPublicInviteMeta,
+  submitStaffRegistrationApplication,
+  syncUserProfile,
+} from '../services/edugapService';
+import type { PortalInvite, PublicInviteMeta, StaffApplication } from '../types/edugap';
+import { getInitials, readAndCompressImageFile } from '../lib/utils';
+import { Button, Card, Input, Select } from './ui/Primitives';
+
+interface StaffJoinPageProps {
+  token: string;
+  user: User | null;
+  onExitToHome: () => void;
+  onSignedOut: () => Promise<void>;
+}
+
+export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
+  token,
+  user,
+  onExitToHome,
+  onSignedOut,
+}) => {
+  const [meta, setMeta] = useState<PublicInviteMeta | null>(null);
+  const [loadingMeta, setLoadingMeta] = useState(true);
+  const [metaError, setMetaError] = useState('');
+
+  // Supabase Email/Password step states
+  const [emailMode, setEmailMode] = useState<'signup' | 'signin' | 'reset'>('signup');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
+
+  // Staff profile application form states
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [submittedApp, setSubmittedApp] = useState<StaffApplication | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const [form, setForm] = useState({
+    fullName: '',
+    gender: 'Male' as 'Male' | 'Female',
+    dateOfBirth: '',
+    phone: '',
+    email: '',
+    address: '',
+    staffIdCode: '',
+    department: 'Academics',
+    position: 'Subject Teacher',
+    employmentCategory: 'Teaching' as 'Teaching' | 'Non-Teaching',
+    qualification: '',
+    photoUrl: '',
+  });
+
+  useEffect(() => {
+    let active = true;
+    setLoadingMeta(true);
+    setMetaError('');
+    getPublicInviteMeta(token)
+      .then((res) => {
+        if (!active) return;
+        if (!res) {
+          setMetaError('This staff registration link is invalid or no longer exists.');
+          return;
+        }
+        if (res.inviteType !== 'staff_join_link') {
+          setMetaError('This link is not a staff recruitment registration URL. Use the Sign In modal instead.');
+          return;
+        }
+        if (res.status === 'revoked') {
+          setMetaError('This staff registration link has been revoked by the School Administrator.');
+          return;
+        }
+        if (res.expiresAt && new Date(res.expiresAt).getTime() < Date.now()) {
+          setMetaError('This staff registration link has expired. Request a new link from your School Administrator.');
+          return;
+        }
+        if (typeof res.maxUses === 'number' && res.maxUses > 0 && (res.usageCount || 0) >= res.maxUses) {
+          setMetaError('This registration link has reached its maximum submission limit.');
+          return;
+        }
+        setMeta(res);
+      })
+      .catch(() => {
+        if (active) setMetaError('Unable to verify staff registration link.');
+      })
+      .finally(() => {
+        if (active) setLoadingMeta(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (user) {
+      const metaName =
+        (user.user_metadata?.displayName as string | undefined) ||
+        (user.user_metadata?.full_name as string | undefined) ||
+        '';
+      setForm((prev) => ({
+        ...prev,
+        fullName: prev.fullName || metaName,
+        email: prev.email || user.email || '',
+      }));
+      setAwaitingVerification(!user.email_confirmed_at);
+    } else {
+      setAwaitingVerification(false);
+    }
+  }, [user]);
+
+  const isFieldRequired = (field: string): boolean => {
+    const reqList = meta?.requiredFields || ['fullName', 'gender', 'phone', 'email', 'department', 'position'];
+    return reqList.includes(field);
+  };
+
+  const isUserVerified = Boolean(user && user.email_confirmed_at);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+
+    if (!isSupabaseConfigured) {
+      setAuthError('Supabase environment variables are not configured on this deployment.');
+      return;
+    }
+
+    const cleanEmail = authEmail.trim().toLowerCase();
+    if (!cleanEmail) {
+      setAuthError('Please enter a valid email address.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (emailMode === 'reset') {
+        const redirectTo =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/join-school/${encodeURIComponent(token)}?auth_action=reset_password`
+            : undefined;
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+        if (error) throw error;
+        setAuthNotice(`Password reset link sent to ${cleanEmail}. Check your inbox, set your password, then sign in.`);
+        return;
+      }
+
+      if (authPassword.length < 6) {
+        setAuthError('Please enter a password of at least 6 characters.');
+        return;
+      }
+
+      if (emailMode === 'signup') {
+        const redirectTo =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/join-school/${encodeURIComponent(token)}`
+            : undefined;
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password: authPassword,
+          options: {
+            emailRedirectTo: redirectTo,
+            data: { displayName: authName.trim() || cleanEmail.split('@')[0] },
+          },
+        });
+        if (error) throw error;
+
+        if (data.session && data.user?.email_confirmed_at) {
+          await syncUserProfile({
+            uid: data.user.id,
+            email: data.user.email || cleanEmail,
+            displayName: authName.trim() || cleanEmail.split('@')[0],
+          });
+          setAwaitingVerification(false);
+        } else {
+          setAwaitingVerification(true);
+          setAuthNotice(
+            `Confirmation email sent to ${cleanEmail}. Open your inbox and click the link, then click "I Have Verified — Continue".`
+          );
+        }
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: authPassword,
+        });
+        if (error) throw error;
+        if (!data.user?.email_confirmed_at) {
+          await supabase.auth.resend({ type: 'signup', email: cleanEmail });
+          setAwaitingVerification(true);
+          setAuthNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+        } else {
+          await syncUserProfile({
+            uid: data.user.id,
+            email: data.user.email || cleanEmail,
+            displayName:
+              (data.user.user_metadata?.displayName as string | undefined) || authName.trim() || cleanEmail.split('@')[0],
+          });
+          setAwaitingVerification(false);
+        }
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (error && !data.session) {
+        const currentUserRes = await supabase.auth.getUser();
+        if (!currentUserRes.data.user?.email_confirmed_at) {
+          setAuthError('Email not verified yet. Open the confirmation link in your inbox or sign in again.');
+          return;
+        }
+      }
+      const verifiedUser = data.user || (await supabase.auth.getUser()).data.user;
+      if (!verifiedUser?.email_confirmed_at) {
+        setAuthError('Email not verified yet. Please open your inbox and click the verification link.');
+        return;
+      }
+      await syncUserProfile({
+        uid: verifiedUser.id,
+        email: verifiedUser.email || '',
+        displayName:
+          (verifiedUser.user_metadata?.displayName as string | undefined) || authName.trim() || 'Staff Applicant',
+      });
+      setAwaitingVerification(false);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to confirm verification status.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    const targetEmail = user?.email || authEmail.trim();
+    if (!targetEmail) return;
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: targetEmail,
+      });
+      if (error) throw error;
+      setAuthNotice(`Confirmation email re-sent to ${targetEmail}.`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not resend confirmation link.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const dataUrl = await readAndCompressImageFile(file, { maxSize: 320, quality: 0.84 });
+      setForm((prev) => ({ ...prev, photoUrl: dataUrl }));
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmitApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meta || !user || !isUserVerified) return;
+    setSubmitError('');
+
+    if (!form.fullName.trim() || !form.phone.trim() || !form.email.trim()) {
+      setSubmitError('Please fill in your full name, phone number, and email address.');
+      return;
+    }
+    if (isFieldRequired('photoUrl') && !form.photoUrl) {
+      setSubmitError('A profile photograph is required by this school.');
+      return;
+    }
+
+    const inferredRole: PortalInvite['role'] =
+      form.employmentCategory === 'Non-Teaching'
+        ? 'Non-Teaching Staff'
+        : form.position.toLowerCase().includes('class')
+          ? 'Class Teacher'
+          : 'Teacher';
+
+    setSubmitting(true);
+    try {
+      await syncUserProfile({
+        uid: user.id,
+        email: user.email || form.email.trim(),
+        displayName: form.fullName.trim(),
+      });
+      const created = await submitStaffRegistrationApplication({
+        meta,
+        applicantUid: user.id,
+        form: {
+          ...form,
+          staffCategory: form.employmentCategory,
+          departmentOrSubject: form.department,
+          requestedRole: inferredRole,
+        },
+      });
+      setSubmittedApp(created);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to submit staff registration.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 py-8 px-4">
+      <div className="mx-auto max-w-2xl space-y-6">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onExitToHome}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-emerald-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to EDUGAP Home
+          </button>
+          <span className="font-display text-sm font-extrabold text-emerald-900 dark:text-emerald-400">
+            EDUGAP Staff Onboarding
+          </span>
+        </div>
+
+        {loadingMeta ? (
+          <Card className="p-8 text-center text-sm text-slate-500">
+            Verifying school recruitment link...
+          </Card>
+        ) : metaError || !meta ? (
+          <Card className="p-8 text-center space-y-4">
+            <AlertCircle className="h-10 w-10 text-amber-600 mx-auto" />
+            <h1 className="font-display text-xl font-bold">Registration Link Unavailable</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300">{metaError}</p>
+            <div className="pt-2">
+              <Button onClick={onExitToHome}>Return to EDUGAP</Button>
+            </div>
+          </Card>
+        ) : submittedApp ? (
+          <Card className="p-8 text-center space-y-4 border-emerald-200 dark:border-emerald-900">
+            <Clock className="h-12 w-12 text-amber-600 mx-auto" />
+            <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Registration Submitted — Pending Approval
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
+              Thank you, <strong>{submittedApp.fullName}</strong>. Your staff profile for{' '}
+              <strong>{meta.schoolName}</strong> ({meta.schoolCode}) has been received. Your account remains locked until the School Administrator verifies and approves your registration.
+            </p>
+            <div className="rounded-xl bg-slate-100 dark:bg-slate-900 p-4 text-xs text-left max-w-md mx-auto space-y-1">
+              <div><strong>Application ID:</strong> <span className="font-mono">{submittedApp.id}</span></div>
+              <div><strong>Category:</strong> {submittedApp.employmentCategory} · {submittedApp.department}</div>
+              <div><strong>Position:</strong> {submittedApp.position}</div>
+              <div><strong>Notification Contact:</strong> {submittedApp.phone} · {submittedApp.email}</div>
+            </div>
+            <div className="flex justify-center gap-3 pt-2">
+              <Button variant="outline" onClick={onSignedOut}>
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
+              </Button>
+              <Button onClick={onExitToHome}>Return to EDUGAP Home</Button>
+            </div>
+          </Card>
+        ) : (
+          <div className="space-y-5">
+            {/* School Branding Card */}
+            <Card className="p-5 flex items-center gap-4 border-emerald-200 dark:border-emerald-900">
+              {meta.logoUrl ? (
+                <img
+                  src={meta.logoUrl}
+                  alt={meta.schoolName}
+                  referrerPolicy="no-referrer"
+                  className="h-14 w-14 rounded-xl object-contain bg-white border border-slate-200 p-1 shrink-0"
+                />
+              ) : (
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-emerald-900 text-white font-bold">
+                  <Building2 className="h-6 w-6" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-400">
+                  Official Staff Registration Portal
+                </p>
+                <h1 className="font-display text-lg font-bold text-slate-950 dark:text-white truncate">
+                  {meta.schoolName}
+                </h1>
+                <p className="text-xs text-slate-500 font-mono">
+                  Tenant ID: {meta.schoolCode} · Requires School Admin Approval
+                </p>
+              </div>
+            </Card>
+
+            {/* Step 1: Verified Supabase Account Auth */}
+            {!isUserVerified ? (
+              <Card className="p-6 space-y-4">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="h-5 w-5 text-emerald-800 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="text-base font-bold">Step 1: Verify Your Account Identity</h2>
+                    <p className="text-xs text-slate-500">
+                      Create or sign into your personal EDUGAP login so the School Administrator can securely activate your portal upon approval.
+                    </p>
+                  </div>
+                </div>
+
+                {awaitingVerification ? (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 space-y-3">
+                    <div className="flex items-start gap-2">
+                      <Mail className="h-4 w-4 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-semibold">Confirm your email ({user?.email || authEmail})</div>
+                        <p className="mt-1">Open the confirmation link in your inbox, then click Continue below.</p>
+                      </div>
+                    </div>
+                    {authError && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                        {authError}
+                      </div>
+                    )}
+                    {authNotice && (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                        {authNotice}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={authBusy} onClick={handleCheckVerified}>
+                        {authBusy ? 'Checking...' : 'I Have Verified — Continue'}
+                      </Button>
+                      <Button size="sm" variant="outline" disabled={authBusy} onClick={handleResendConfirmation}>
+                        Resend Link
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={async () => {
+                          setAwaitingVerification(false);
+                          await onSignedOut();
+                        }}
+                      >
+                        Use Different Email
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-400">
+                        Supabase Email &amp; Password
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEmailMode('signup')}
+                          className={`cursor-pointer ${emailMode === 'signup' ? 'font-bold text-slate-900 dark:text-white underline underline-offset-4' : 'text-slate-500'}`}
+                        >
+                          New Account
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setEmailMode('signin')}
+                          className={`cursor-pointer ${emailMode === 'signin' ? 'font-bold text-slate-900 dark:text-white underline underline-offset-4' : 'text-slate-500'}`}
+                        >
+                          Existing Account
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setEmailMode('reset')}
+                          className={`cursor-pointer ${emailMode === 'reset' ? 'font-bold text-slate-900 dark:text-white underline underline-offset-4' : 'text-slate-500'}`}
+                        >
+                          Reset Password
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {emailMode === 'signup' && (
+                        <Input
+                          className="sm:col-span-2"
+                          required
+                          placeholder="Your Full Name"
+                          value={authName}
+                          onChange={(e) => setAuthName(e.target.value)}
+                        />
+                      )}
+                      <Input
+                        className={emailMode === 'reset' ? 'sm:col-span-2' : ''}
+                        type="email"
+                        required
+                        placeholder="Email Address"
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                      />
+                      {emailMode !== 'reset' && (
+                        <Input
+                          type="password"
+                          required
+                          placeholder="Password (min 6 chars)"
+                          value={authPassword}
+                          onChange={(e) => setAuthPassword(e.target.value)}
+                        />
+                      )}
+                    </div>
+
+                    {authNotice && (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                        {authNotice}
+                      </div>
+                    )}
+                    {authError && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                        {authError}
+                      </div>
+                    )}
+
+                    <Button type="submit" disabled={authBusy}>
+                      {authBusy
+                        ? 'Please wait...'
+                        : emailMode === 'reset'
+                          ? 'Send Password Reset Email'
+                          : emailMode === 'signup'
+                            ? 'Create Verified Account'
+                            : 'Sign In & Continue'}
+                    </Button>
+                  </form>
+                )}
+              </Card>
+            ) : (
+              /* Step 2: Staff Application Form */
+              <Card className="p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <div>
+                    <h2 className="text-base font-bold">Step 2: Complete Staff Profile Form</h2>
+                    <p className="text-xs text-slate-500">
+                      Signed in as <span className="font-mono">{user?.email}</span>
+                    </p>
+                  </div>
+                  <Button size="sm" variant="ghost" onClick={onSignedOut}>
+                    <LogOut className="h-3.5 w-3.5" /> Switch Account
+                  </Button>
+                </div>
+
+                <form onSubmit={handleSubmitApplication} className="space-y-4 text-xs">
+                  {/* Profile Photo */}
+                  <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50">
+                    {form.photoUrl ? (
+                      <img
+                        src={form.photoUrl}
+                        alt="Staff preview"
+                        className="h-16 w-16 rounded-xl object-cover border border-slate-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-400 dark:border-slate-700 dark:bg-slate-950">
+                        {form.fullName ? getInitials(form.fullName) : 'PHOTO'}
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <div className="font-semibold">
+                        Profile Photograph {isFieldRequired('photoUrl') ? '*' : '(Optional)'}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                          <Camera className="h-3.5 w-3.5" />
+                          <span>{uploadingPhoto ? 'Uploading...' : form.photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                          <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+                        </label>
+                        {form.photoUrl && (
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setForm({ ...form, photoUrl: '' })}>
+                            <Trash2 className="h-3.5 w-3.5" /> Remove
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium mb-1">Full Name *</label>
+                      <Input required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Gender *</label>
+                      <Select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as 'Male' | 'Female' })}>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">
+                        Date of Birth {isFieldRequired('dateOfBirth') ? '*' : ''}
+                      </label>
+                      <Input
+                        type="date"
+                        required={isFieldRequired('dateOfBirth')}
+                        value={form.dateOfBirth}
+                        onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Phone Number *</label>
+                      <Input
+                        required
+                        placeholder="e.g. 0244000000"
+                        value={form.phone}
+                        onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Email Address *</label>
+                      <Input
+                        type="email"
+                        required
+                        value={form.email}
+                        onChange={(e) => setForm({ ...form, email: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">
+                        Staff ID (If Assigned) {isFieldRequired('staffIdCode') ? '*' : ''}
+                      </label>
+                      <Input
+                        required={isFieldRequired('staffIdCode')}
+                        placeholder="Optional existing staff ID"
+                        value={form.staffIdCode}
+                        onChange={(e) => setForm({ ...form, staffIdCode: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Employment Category *</label>
+                      <Select
+                        value={form.employmentCategory}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            employmentCategory: e.target.value as 'Teaching' | 'Non-Teaching',
+                          })
+                        }
+                      >
+                        <option value="Teaching">Teaching Staff</option>
+                        <option value="Non-Teaching">Non-Teaching Staff</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Department *</label>
+                      <Input
+                        required
+                        placeholder="e.g. Mathematics, Primary, Finance"
+                        value={form.department}
+                        onChange={(e) => setForm({ ...form, department: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Position / Role Title *</label>
+                      <Input
+                        required
+                        placeholder="e.g. Subject Teacher, Bursar"
+                        value={form.position}
+                        onChange={(e) => setForm({ ...form, position: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">
+                        Highest Qualification {isFieldRequired('qualification') ? '*' : ''}
+                      </label>
+                      <Input
+                        required={isFieldRequired('qualification')}
+                        placeholder="e.g. B.Ed Science, HND Accounting"
+                        value={form.qualification}
+                        onChange={(e) => setForm({ ...form, qualification: e.target.value })}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium mb-1">
+                        Residential Address {isFieldRequired('address') ? '*' : ''}
+                      </label>
+                      <Input
+                        required={isFieldRequired('address')}
+                        placeholder="Town, Street / House Address"
+                        value={form.address}
+                        onChange={(e) => setForm({ ...form, address: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  {submitError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                      {submitError}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <Button type="button" variant="outline" onClick={onExitToHome}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" disabled={submitting}>
+                      <CheckCircle2 className="h-4 w-4" />
+                      {submitting ? 'Submitting Registration...' : 'Submit for Admin Approval'}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

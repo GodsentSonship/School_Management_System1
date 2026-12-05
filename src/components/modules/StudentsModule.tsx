@@ -49,9 +49,21 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     signupUrl: string;
     smsStatus: string;
     alreadyActiveParent: boolean;
+    results?: {
+      fullName: string;
+      relationship: string;
+      phone: string;
+      inviteId: string;
+      signupUrl: string;
+      activationCode?: string;
+      alreadyActiveParent: boolean;
+      smsStatus: string;
+      smsError?: string;
+    }[];
   } | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
+  const curYr = new Date().getFullYear();
   const [form, setForm] = useState({
     firstName: '',
     lastName: '',
@@ -61,15 +73,23 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     address: '',
     previousSchool: '',
     admissionDate: new Date().toISOString().slice(0, 10),
+    admissionAcademicYear: `${curYr}/${curYr + 1}`,
     classId: classes[0]?.id || '',
     classArm: classes[0]?.arms[0] || 'A',
     boardingStatus: 'Day' as 'Day' | 'Boarding',
     studentCategory: 'Regular' as 'Regular' | 'Scholarship' | 'Staff Child',
     photoUrl: '',
+    fatherName: '',
+    fatherPhone: '',
+    fatherEmail: '',
+    motherName: '',
+    motherPhone: '',
+    motherEmail: '',
     guardianName: '',
     guardianPhone: '',
     guardianEmail: '',
-    guardianRelationship: 'Parent',
+    guardianRelationship: 'Guardian',
+    extraGuardians: [] as { fullName: string; relationship: string; phone: string; email: string }[],
     emergencyContactName: '',
     emergencyContactPhone: '',
     medicalNotes: '',
@@ -141,7 +161,52 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
   const handleRegisterStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.firstName.trim() || !form.lastName.trim() || !form.guardianName.trim()) return;
+    if (!form.firstName.trim() || !form.lastName.trim()) return;
+
+    const parentsList: { fullName: string; relationship: string; phone: string; email?: string }[] = [];
+    if (form.fatherName.trim() && (form.fatherPhone.trim() || form.fatherEmail.trim())) {
+      parentsList.push({
+        fullName: form.fatherName.trim(),
+        relationship: 'Father',
+        phone: form.fatherPhone.trim(),
+        email: form.fatherEmail.trim() || undefined,
+      });
+    }
+    if (form.motherName.trim() && (form.motherPhone.trim() || form.motherEmail.trim())) {
+      parentsList.push({
+        fullName: form.motherName.trim(),
+        relationship: 'Mother',
+        phone: form.motherPhone.trim(),
+        email: form.motherEmail.trim() || undefined,
+      });
+    }
+    if (form.guardianName.trim() && (form.guardianPhone.trim() || form.guardianEmail.trim())) {
+      parentsList.push({
+        fullName: form.guardianName.trim(),
+        relationship: form.guardianRelationship || 'Guardian',
+        phone: form.guardianPhone.trim(),
+        email: form.guardianEmail.trim() || undefined,
+      });
+    }
+    form.extraGuardians.forEach((eg) => {
+      if (eg.fullName.trim() && (eg.phone.trim() || eg.email.trim())) {
+        parentsList.push({
+          fullName: eg.fullName.trim(),
+          relationship: eg.relationship || 'Guardian',
+          phone: eg.phone.trim(),
+          email: eg.email.trim() || undefined,
+        });
+      }
+    });
+
+    const primaryParent = parentsList[0] || {
+      fullName: form.guardianName.trim() || form.fatherName.trim() || form.motherName.trim(),
+      relationship: form.guardianRelationship || 'Parent',
+      phone: form.guardianPhone.trim() || form.fatherPhone.trim() || form.motherPhone.trim(),
+      email: form.guardianEmail.trim() || form.fatherEmail.trim() || form.motherEmail.trim(),
+    };
+    if (!primaryParent.fullName || !primaryParent.phone) return;
+
     const stuId = generateId('stu');
     const studentIdCode = `${school.schoolCode}-${String(students.length + 1).padStart(3, '0')}`;
     const cls = classMap.get(form.classId) || classes[0];
@@ -159,22 +224,30 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         address: form.address.trim() || school.town,
         previousSchool: form.previousSchool.trim(),
         admissionDate: form.admissionDate,
+        admissionAcademicYear: form.admissionAcademicYear,
         classId: cls?.id || form.classId,
         classArm: form.classArm || 'A',
         boardingStatus: form.boardingStatus,
         studentCategory: form.studentCategory,
         status: 'active',
         ...(form.photoUrl ? { photoUrl: form.photoUrl } : {}),
-        guardianName: form.guardianName.trim(),
-        guardianPhone: form.guardianPhone.trim(),
-        guardianEmail: form.guardianEmail.trim(),
-        guardianRelationship: form.guardianRelationship,
-        emergencyContactName: form.emergencyContactName.trim() || form.guardianName.trim(),
-        emergencyContactPhone: form.emergencyContactPhone.trim() || form.guardianPhone.trim(),
+        guardianName: primaryParent.fullName,
+        guardianPhone: primaryParent.phone,
+        guardianEmail: primaryParent.email || '',
+        guardianRelationship: primaryParent.relationship,
+        ...(form.fatherName.trim() ? { fatherName: form.fatherName.trim() } : {}),
+        ...(form.fatherPhone.trim() ? { fatherPhone: form.fatherPhone.trim() } : {}),
+        ...(form.fatherEmail.trim() ? { fatherEmail: form.fatherEmail.trim() } : {}),
+        ...(form.motherName.trim() ? { motherName: form.motherName.trim() } : {}),
+        ...(form.motherPhone.trim() ? { motherPhone: form.motherPhone.trim() } : {}),
+        ...(form.motherEmail.trim() ? { motherEmail: form.motherEmail.trim() } : {}),
+        ...(form.extraGuardians.length > 0 ? { extraGuardians: form.extraGuardians } : {}),
+        emergencyContactName: form.emergencyContactName.trim() || primaryParent.fullName,
+        emergencyContactPhone: form.emergencyContactPhone.trim() || primaryParent.phone,
         medicalNotes: form.medicalNotes.trim(),
         academicHistory: [
           {
-            academicYear: 'Current',
+            academicYear: form.admissionAcademicYear || 'Current',
             className: cls?.name || 'Assigned Class',
             outcome: 'Admitted',
           },
@@ -183,23 +256,27 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
       stuId
     );
 
-    // Link or create guardian automatically
-    const existingGuardian = guardians.find(
-      (g) => g.phone.replace(/\s/g, '') === form.guardianPhone.replace(/\s/g, '')
-    );
-    if (existingGuardian) {
-      await updateTenantRecord(school.id, 'guardians', existingGuardian.id, {
-        studentIds: [...existingGuardian.studentIds, stuId],
-      });
-    } else {
-      await createTenantRecord(school.id, 'guardians', {
-        fullName: form.guardianName.trim(),
-        relationship: form.guardianRelationship,
-        phone: form.guardianPhone.trim(),
-        email: form.guardianEmail.trim(),
-        address: form.address.trim() || school.town,
-        studentIds: [stuId],
-      });
+    // Link or create guardian record(s) automatically (deduplicated by phone)
+    const handledPhones = new Set<string>();
+    for (const p of parentsList) {
+      const cleanPhoneKey = p.phone.replace(/\s/g, '');
+      if (!cleanPhoneKey || handledPhones.has(cleanPhoneKey)) continue;
+      handledPhones.add(cleanPhoneKey);
+      const existingGuardian = guardians.find((g) => g.phone.replace(/\s/g, '') === cleanPhoneKey);
+      if (existingGuardian) {
+        await updateTenantRecord(school.id, 'guardians', existingGuardian.id, {
+          studentIds: Array.from(new Set([...existingGuardian.studentIds, stuId])),
+        });
+      } else {
+        await createTenantRecord(school.id, 'guardians', {
+          fullName: p.fullName,
+          relationship: p.relationship,
+          phone: p.phone,
+          email: p.email || '',
+          address: form.address.trim() || school.town,
+          studentIds: [stuId],
+        });
+      }
     }
 
     await logAuditEvent(
@@ -214,29 +291,32 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
 
     const studentFullName = `${form.firstName.trim()} ${form.lastName.trim()}`;
     let inviteSummary = '';
-    if (form.guardianPhone.trim()) {
+    if (parentsList.length > 0) {
       try {
         const inviteRes = await createOrUpdateParentInviteOnStudentAdmission({
           school,
           studentId: stuId,
           studentFullName,
           className: cls?.name || 'Assigned Class',
-          guardianName: form.guardianName.trim(),
-          guardianPhone: form.guardianPhone.trim(),
-          guardianEmail: form.guardianEmail.trim() || undefined,
+          guardianName: primaryParent.fullName,
+          guardianPhone: primaryParent.phone,
+          guardianEmail: primaryParent.email || undefined,
+          parents: parentsList,
           createdByUid: actorUid,
         });
         setLatestParentInvite({
           studentName: studentFullName,
-          guardianPhone: form.guardianPhone.trim(),
+          guardianPhone: primaryParent.phone,
           signupUrl: inviteRes.signupUrl,
           smsStatus: inviteRes.smsStatus,
           alreadyActiveParent: inviteRes.alreadyActiveParent,
+          results: inviteRes.results,
         });
+        const deliveredCount = (inviteRes.results || []).filter((r) => r.smsStatus === 'delivered').length;
         inviteSummary =
-          inviteRes.smsStatus === 'delivered'
-            ? ` Parent portal sign-up link automatically sent via SMS to ${form.guardianPhone.trim()}.`
-            : ` Parent portal sign-up link generated for ${form.guardianPhone.trim()} (share link below or configure Arkesel SMS key).`;
+          deliveredCount > 0
+            ? ` ${deliveredCount} Parent Portal invite(s) dispatched via SMS.`
+            : ` ${inviteRes.results?.length || 1} Parent Portal activation link(s) generated below.`;
       } catch (err) {
         console.warn('Parent auto-invite error:', err);
       }
@@ -251,9 +331,16 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
       address: '',
       previousSchool: '',
       photoUrl: '',
+      fatherName: '',
+      fatherPhone: '',
+      fatherEmail: '',
+      motherName: '',
+      motherPhone: '',
+      motherEmail: '',
       guardianName: '',
       guardianPhone: '',
       guardianEmail: '',
+      extraGuardians: [],
       emergencyContactName: '',
       emergencyContactPhone: '',
       medicalNotes: '',
@@ -391,16 +478,11 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
       )}
 
       {latestParentInvite && (
-        <Card className="p-4 border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-2 text-xs">
+        <Card className="p-4 border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <strong>
-                {latestParentInvite.alreadyActiveParent
-                  ? 'Child Linked to Existing Parent Account'
-                  : 'Parent Portal Sign-Up Link Sent'}
-              </strong>{' '}
-              for <strong>{latestParentInvite.studentName}</strong> ({latestParentInvite.guardianPhone}) · SMS Status:{' '}
-              <span className="font-mono">{latestParentInvite.smsStatus}</span>
+              <strong>Parent / Guardian Portal Accounts Ready</strong> for{' '}
+              <strong>{latestParentInvite.studentName}</strong>
             </div>
             <button
               type="button"
@@ -410,17 +492,43 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               Dismiss
             </button>
           </div>
-          <div className="flex items-center gap-2">
-            <Input readOnly value={latestParentInvite.signupUrl} className="font-mono text-[11px] h-8" />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => navigator.clipboard?.writeText(latestParentInvite.signupUrl)}
-            >
-              <Copy className="h-3.5 w-3.5" /> Copy Link
-            </Button>
-          </div>
+          {(latestParentInvite.results && latestParentInvite.results.length > 0
+            ? latestParentInvite.results
+            : [
+                {
+                  fullName: 'Parent / Guardian',
+                  relationship: 'Guardian',
+                  phone: latestParentInvite.guardianPhone,
+                  inviteId: '',
+                  signupUrl: latestParentInvite.signupUrl,
+                  alreadyActiveParent: latestParentInvite.alreadyActiveParent,
+                  smsStatus: latestParentInvite.smsStatus,
+                },
+              ]
+          ).map((res, idx) => (
+            <div key={idx} className="rounded-lg bg-white/80 dark:bg-slate-900/60 p-2.5 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>{res.fullName}</strong> ({res.relationship}) · {res.phone}
+                </span>
+                <span className="font-mono text-[11px]">
+                  {res.alreadyActiveParent ? 'Linked to existing account' : 'New invite'} · SMS: {res.smsStatus}
+                  {res.activationCode ? ` · Assisted Code: ${res.activationCode}` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={res.signupUrl} className="font-mono text-[11px] h-8" />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigator.clipboard?.writeText(res.signupUrl)}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </Button>
+              </div>
+            </div>
+          ))}
         </Card>
       )}
 
@@ -629,6 +737,14 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               </Select>
             </div>
             <div>
+              <label className="block text-xs font-medium mb-1">Admission Date</label>
+              <Input type="date" value={form.admissionDate} onChange={(e) => setForm({ ...form, admissionDate: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Academic Year</label>
+              <Input value={form.admissionAcademicYear} onChange={(e) => setForm({ ...form, admissionAcademicYear: e.target.value })} />
+            </div>
+            <div>
               <label className="block text-xs font-medium mb-1">Student Category</label>
               <Select value={form.studentCategory} onChange={(e) => setForm({ ...form, studentCategory: e.target.value as Student['studentCategory'] })}>
                 <option value="Regular">Regular</option>
@@ -637,22 +753,97 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               </Select>
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Guardian Full Name *</label>
-              <Input required value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Guardian Phone *</label>
-              <Input required value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Guardian Email</label>
-              <Input type="email" value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} />
-            </div>
-            <div>
               <label className="block text-xs font-medium mb-1">Residential Address</label>
               <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
             </div>
           </div>
+
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800 space-y-3 text-xs">
+            <div className="font-semibold text-slate-900 dark:text-white">
+              Parent / Guardian Details (Deduplicated Auto-Linking &amp; SMS Portal Invite)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <Input placeholder="Father's Full Name" value={form.fatherName} onChange={(e) => setForm({ ...form, fatherName: e.target.value })} />
+              <Input placeholder="Father's Phone" value={form.fatherPhone} onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })} />
+              <Input type="email" placeholder="Father's Email (Optional)" value={form.fatherEmail} onChange={(e) => setForm({ ...form, fatherEmail: e.target.value })} />
+              <Input placeholder="Mother's Full Name" value={form.motherName} onChange={(e) => setForm({ ...form, motherName: e.target.value })} />
+              <Input placeholder="Mother's Phone" value={form.motherPhone} onChange={(e) => setForm({ ...form, motherPhone: e.target.value })} />
+              <Input type="email" placeholder="Mother's Email (Optional)" value={form.motherEmail} onChange={(e) => setForm({ ...form, motherEmail: e.target.value })} />
+              <Input
+                required={!form.fatherName.trim() && !form.motherName.trim()}
+                placeholder="Primary Guardian Name *"
+                value={form.guardianName}
+                onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
+              />
+              <Input
+                required={!form.fatherPhone.trim() && !form.motherPhone.trim()}
+                placeholder="Primary Guardian Phone *"
+                value={form.guardianPhone}
+                onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
+              />
+              <Input type="email" placeholder="Guardian Email (Optional)" value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} />
+              <Input placeholder="Emergency Contact Name" value={form.emergencyContactName} onChange={(e) => setForm({ ...form, emergencyContactName: e.target.value })} />
+              <Input placeholder="Emergency Contact Phone" value={form.emergencyContactPhone} onChange={(e) => setForm({ ...form, emergencyContactPhone: e.target.value })} />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    extraGuardians: [...form.extraGuardians, { fullName: '', relationship: 'Guardian', phone: '', email: '' }],
+                  })
+                }
+              >
+                + Additional Guardian
+              </Button>
+            </div>
+            {form.extraGuardians.map((eg, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                <Input
+                  placeholder="Extra Guardian Name"
+                  value={eg.fullName}
+                  onChange={(e) => {
+                    const next = [...form.extraGuardians];
+                    next[idx].fullName = e.target.value;
+                    setForm({ ...form, extraGuardians: next });
+                  }}
+                />
+                <Input
+                  placeholder="Relationship"
+                  value={eg.relationship}
+                  onChange={(e) => {
+                    const next = [...form.extraGuardians];
+                    next[idx].relationship = e.target.value;
+                    setForm({ ...form, extraGuardians: next });
+                  }}
+                />
+                <Input
+                  placeholder="Phone"
+                  value={eg.phone}
+                  onChange={(e) => {
+                    const next = [...form.extraGuardians];
+                    next[idx].phone = e.target.value;
+                    setForm({ ...form, extraGuardians: next });
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      extraGuardians: form.extraGuardians.filter((_, i) => i !== idx),
+                    })
+                  }
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+
           <div>
             <label className="block text-xs font-medium mb-1">Restricted Medical / Allergy Information</label>
             <Textarea

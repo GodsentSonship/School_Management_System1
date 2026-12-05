@@ -1,10 +1,12 @@
 export type SchoolType =
   | 'Nursery and Kindergarten'
   | 'Primary School'
+  | 'Basic School'
   | 'Junior High School'
   | 'Senior High School'
   | 'Technical and Vocational'
-  | 'College and University';
+  | 'College and University'
+  | 'Other';
 
 export type SubscriptionPlanId = 'STARTER' | 'STANDARD' | 'PROFESSIONAL' | 'ENTERPRISE' | 'CUSTOM';
 export type BillingCycle = 'monthly' | 'quarterly' | 'annual';
@@ -16,10 +18,12 @@ export type RoleName =
   | 'School Proprietor'
   | 'Headteacher/Principal'
   | 'School Administrator'
+  | 'Assistant Administrator'
   | 'Accountant'
   | 'Bursar'
   | 'Teacher'
   | 'Class Teacher'
+  | 'Non-Teaching Staff'
   | 'Examination Officer'
   | 'Human Resource Manager'
   | 'Librarian'
@@ -144,6 +148,11 @@ export interface School {
   allowTeacherSignup?: boolean;
   allowParentSignup?: boolean;
   allowStudentSignup?: boolean;
+  approvalApplicationId?: string;
+  statusReason?: string;
+  adminActivationCompleted?: boolean;
+  requiredStaffSignupFields?: string[];
+  subscriptionAmountPaidGhs?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -173,7 +182,7 @@ export interface SchoolMember {
   linkedStudentIds?: string[];
   employeeId?: string;
   inviteId?: string;
-  status: 'active' | 'invited' | 'suspended';
+  status: 'active' | 'invited' | 'pending_approval' | 'suspended';
   createdAt: string;
 }
 
@@ -183,12 +192,28 @@ export interface PortalInvite {
   schoolId: string;
   schoolName: string;
   schoolCode: string;
-  role: 'School Administrator' | 'Teacher' | 'Class Teacher' | 'Accountant' | 'Bursar' | 'Parent' | 'Student';
+  role:
+    | 'School Administrator'
+    | 'Assistant Administrator'
+    | 'Teacher'
+    | 'Class Teacher'
+    | 'Accountant'
+    | 'Bursar'
+    | 'Non-Teaching Staff'
+    | 'Parent'
+    | 'Student';
   targetName: string;
   targetPhone?: string;
   targetEmail?: string;
   linkedStudentIds?: string[];
   employeeId?: string;
+  inviteType?: 'direct' | 'staff_join_link';
+  expiresAt?: string;
+  maxUses?: number | null;
+  usageCount?: number;
+  requiredFields?: string[];
+  activationCode?: string;
+  registeredEmails?: string[];
   status: 'pending' | 'claimed' | 'revoked';
   claimedByUid?: string;
   claimedByEmail?: string;
@@ -272,10 +297,18 @@ export interface Student {
   studentCategory: 'Regular' | 'Scholarship' | 'Staff Child';
   status: 'active' | 'graduated' | 'transferred' | 'withdrawn' | 'alumni';
   photoUrl?: string;
+  admissionAcademicYear?: string;
   guardianName: string;
   guardianPhone: string;
   guardianEmail?: string;
   guardianRelationship: string;
+  fatherName?: string;
+  fatherPhone?: string;
+  fatherEmail?: string;
+  motherName?: string;
+  motherPhone?: string;
+  motherEmail?: string;
+  extraGuardians?: { fullName: string; relationship: string; phone: string; email?: string }[];
   emergencyContactName: string;
   emergencyContactPhone: string;
   medicalNotes?: string;
@@ -401,6 +434,9 @@ export interface PaymentRecord {
   id: string;
   schoolId: string;
   reference: string;
+  providerReference?: string;
+  checkoutUrl?: string;
+  gatewayReason?: string;
   idempotencyKey: string;
   invoiceId: string;
   studentId: string;
@@ -489,10 +525,14 @@ export interface SmsLog {
   schoolId: string;
   recipientCount: number;
   recipientsPreview: string;
+  recipientPhone?: string;
+  relatedStudentId?: string;
+  relatedStaffId?: string;
   message: string;
   senderId: string;
   creditsUsed: number;
   status: 'queued' | 'delivered' | 'failed' | 'requires_credentials';
+  errorReason?: string;
   category: string;
   createdAt: string;
 }
@@ -697,4 +737,108 @@ export interface PatronageLead {
   submittedByUid?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type SchoolApplicationStatus =
+  | 'Pending Review'
+  | 'Under Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Suspended';
+
+export interface SchoolApplication {
+  id: string;
+  referenceNumber: string;
+  schoolName: string;
+  logoUrl?: string;
+  schoolType: SchoolType;
+  registrationNumber?: string;
+  region: string;
+  district: string;
+  town: string;
+  address: string;
+  officialEmail: string;
+  phone: string;
+  headteacherName: string;
+  proposedAdminName: string;
+  proposedAdminEmail: string;
+  proposedAdminPhone: string;
+  studentCount: number;
+  staffCount: number;
+  additionalInfo?: string;
+  termsAccepted: boolean;
+  status: SchoolApplicationStatus;
+  reviewNotes?: string;
+  rejectionReason?: string;
+  approvedSchoolId?: string;
+  activationInviteId?: string;
+  reviewedByUid?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ApplicationPublicStatus {
+  id: string;
+  referenceNumber: string;
+  schoolName: string;
+  status: SchoolApplicationStatus;
+  statusNote?: string;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export interface PublicInviteMeta {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  schoolCode: string;
+  logoUrl?: string;
+  role: string;
+  inviteType: 'direct' | 'staff_join_link';
+  status: 'pending' | 'claimed' | 'revoked';
+  expiresAt?: string;
+  maxUses?: number | null;
+  usageCount?: number;
+  requiredFields?: string[];
+  createdAt: string;
+}
+
+export interface StaffApplication {
+  id: string;
+  schoolId: string;
+  inviteId: string;
+  applicantUid: string;
+  fullName: string;
+  gender: 'Male' | 'Female';
+  dateOfBirth?: string;
+  phone: string;
+  email: string;
+  address?: string;
+  staffIdCode?: string;
+  department: string;
+  position: string;
+  employmentCategory: 'Teaching' | 'Non-Teaching';
+  qualification?: string;
+  photoUrl?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  approvedRole?: string;
+  employeeId?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PlatformActivity {
+  id: string;
+  actorUid?: string;
+  actorEmail?: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  schoolId?: string;
+  createdAt: string;
 }

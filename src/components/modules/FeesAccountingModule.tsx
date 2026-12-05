@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { CreditCard, FileDown, FileSpreadsheet, Plus, RotateCcw, ShieldAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  CreditCard,
+  ExternalLink,
+  FileDown,
+  FileSpreadsheet,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+} from 'lucide-react';
 import type {
   AcademicYear,
   ChartAccount,
@@ -14,17 +25,19 @@ import type {
   Term,
 } from '../../types/edugap';
 import {
+  confirmOrUpdateGatewayPayment,
   createStudentInvoiceWithLedger,
   createTenantRecord,
   recordVerifiedFeePayment,
   reverseFeePayment,
+  sendSchoolSmsDispatch,
 } from '../../services/edugapService';
 import {
   downloadFinancialStatementPdf,
   downloadInvoicePdf,
   downloadReceiptPdf,
 } from '../../lib/pdfService';
-import { exportToExcel, formatDate, formatMoney, generateId, getInitials } from '../../lib/utils';
+import { exportToExcel, formatDate, formatMoney, getInitials } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select } from '../ui/Primitives';
 
 interface FeesAccountingModuleProps {
@@ -76,11 +89,22 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
   const [invDiscount, setInvDiscount] = useState(0);
   const [invScholarship, setInvScholarship] = useState(0);
 
-  // Payment Recording Modal
+  // Payment Recording & Gateway Verification State
   const [payInvoice, setPayInvoice] = useState<Invoice | null>(null);
   const [payAmount, setPayAmount] = useState(0);
   const [payMethod, setPayMethod] = useState<PaymentRecord['method']>('MTN Mobile Money');
   const [payReference, setPayReference] = useState('');
+  const [sendSmsReceipt, setSendSmsReceipt] = useState(true);
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [verifyingPaymentId, setVerifyingPaymentId] = useState<string | null>(null);
+  const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
+  const [activeCheckout, setActiveCheckout] = useState<{
+    url: string;
+    reference: string;
+    method: string;
+    providerReference?: string;
+    sandboxMode?: boolean;
+  } | null>(null);
 
   // Reversal Modal
   const [reverseTarget, setReverseTarget] = useState<PaymentRecord | null>(null);
@@ -166,56 +190,218 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payInvoice || payAmount <= 0) return;
+    if (!payInvoice || payAmount <= 0 || submittingPayment) return;
     setErrorMsg('');
-    const ref = payReference.trim() || `PAY-${Date.now().toString().slice(-7)}`;
-    const isRemoteGateway = payMethod === 'Paystack' || payMethod === 'Hubtel' || payMethod === 'MTN Mobile Money' || payMethod === 'Telecel Cash' || payMethod === 'AT Money';
+    setNotice('');
+    setSubmittingPayment(true);
+    try {
+      const ref = payReference.trim() || `PAY-${Date.now().toString().slice(-7)}`;
+      const isRemoteGateway =
+        payMethod === 'Paystack' ||
+        payMethod === 'Hubtel' ||
+        payMethod === 'MTN Mobile Money' ||
+        payMethod === 'Telecel Cash' ||
+        payMethod === 'AT Money';
 
-    let verifiedStatus: 'verified' | 'pending' = 'verified';
-    if (isRemoteGateway) {
+      let verifiedStatus: 'verified' | 'pending' = 'verified';
+      let providerReference: string | undefined;
+      let checkoutUrl: string | undefined;
+      let gatewayReason: string | undefined;
+
       const stu = studentMap.get(payInvoice.studentId);
-      const res = await fetch('/api/payments/initiate', {
+
+      if (isRemoteGateway) {
+        const res = await fetch('/api/payments/initiate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            method: payMethod,
+            amount: payAmount,
+            currency: school.currency,
+            email: stu?.guardianEmail || school.email,
+            phone: stu?.guardianPhone,
+            reference: ref,
+            schoolCode: school.schoolCode,
+            description: `${school.name} Fee Payment (${payInvoice.invoiceNumber})`,
+            hubtelPosId: school.hubtelPosId,
+          }),
+        });
+        const data = (await res.json()) as {
+          error?: string;
+          configured?: boolean;
+          providerReference?: string;
+          checkoutUrl?: string;
+          authorizationUrl?: string;
+          sandboxMode?: boolean;
+        };
+
+        if (res.status === 412) {
+          verifiedStatus = 'pending';
+          gatewayReason = data.error || 'Server gateway credentials not configured';
+          setNotice(`${data.error} Recorded as Pending Verification—configure server secrets or confirm once settled.`);
+        } else if (!res.ok) {
+          setErrorMsg(data.error || `Failed to initiate ${payMethod} payment.`);
+          return;
+        } else {
+          verifiedStatus = 'pending';
+          providerReference = data.providerReference || ref;
+          checkoutUrl = data.checkoutUrl || data.authorizationUrl || undefined;
+          if (checkoutUrl) {
+            setActiveCheckout({
+              url: checkoutUrl,
+              reference: ref,
+              method: payMethod,
+              providerReference,
+              sandboxMode: data.sandboxMode,
+            });
+          }
+          setNotice(
+            checkoutUrl
+              ? `${payMethod} checkout initiated (${ref}). Open the checkout link below to pay, then click Verify Status in Payment Ledger.`
+              : `${payMethod} prompt initiated (${ref}${providerReference ? ` · Ref: ${providerReference}` : ''}). Click Verify Status once approved.`
+          );
+        }
+      }
+
+      await recordVerifiedFeePayment({
+        schoolId: school.id,
+        invoice: payInvoice,
+        amount: Number(payAmount),
+        method: payMethod,
+        reference: ref,
+        providerReference,
+        checkoutUrl,
+        gatewayReason,
+        idempotencyKey: `idem_${payInvoice.id}_${ref}`,
+        receivedBy: actorEmail,
+        actorUid,
+        actorEmail,
+        verifiedStatus,
+      });
+
+      if (verifiedStatus === 'verified') {
+        let smsInfo = '';
+        if (sendSmsReceipt && stu?.guardianPhone) {
+          const updatedBalance = Math.max(0, Number(payInvoice.balance || 0) - Number(payAmount));
+          const smsRes = await sendSchoolSmsDispatch({
+            school,
+            recipients: [stu.guardianPhone],
+            message: `Dear ${stu.guardianName}, payment of ${formatMoney(Number(payAmount), school.currency)} for ${stu.firstName} ${stu.lastName} (Ref: ${ref}) has been received. Balance: ${formatMoney(updatedBalance, school.currency)}. - ${school.name}`,
+            category: 'payment_receipt',
+            logPreviewMessage: `Payment receipt ${ref} (${formatMoney(Number(payAmount), school.currency)}) for ${stu.firstName} ${stu.lastName}`,
+            logRecipientCount: 1,
+            logRecipientsPreview: stu.guardianPhone,
+          });
+          smsInfo = smsRes.status === 'delivered' ? ' Guardian SMS receipt sent.' : '';
+        }
+        setNotice(`Payment ${ref} verified and posted to student ledger & general ledger.${smsInfo}`);
+      }
+      setPayInvoice(null);
+      setPayReference('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to record payment.');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
+  const handleVerifyGatewayPayment = async (pay: PaymentRecord) => {
+    setErrorMsg('');
+    setNotice('');
+    setVerifyingPaymentId(pay.id);
+    try {
+      const res = await fetch('/api/payments/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          method: payMethod,
-          amount: payAmount,
-          currency: school.currency,
-          email: stu?.guardianEmail || school.email,
-          phone: stu?.guardianPhone,
-          reference: ref,
-          schoolCode: school.schoolCode,
+          method: pay.method,
+          reference: pay.reference,
+          providerReference: pay.providerReference,
+          hubtelPosId: school.hubtelPosId,
         }),
       });
-      if (res.status === 412) {
-        // Server gateway keys not set yet: record as pending verification unless staff confirms cash/manual receipt
-        verifiedStatus = 'pending';
-        const data = (await res.json()) as { error?: string };
-        setNotice(`${data.error} Recorded as Pending Verification—configure server secrets or confirm settlement once cleared.`);
-      } else if (res.ok) {
-        verifiedStatus = 'pending';
-        setNotice(`Gateway payment ${ref} initiated and awaiting webhook/server verification.`);
+      const data = (await res.json()) as {
+        verified?: boolean;
+        transactionStatus?: 'verified' | 'pending' | 'failed';
+        gatewayMessage?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        setErrorMsg(data.error || data.gatewayMessage || 'Gateway verification request failed.');
+        return;
       }
-    }
 
-    await recordVerifiedFeePayment({
-      schoolId: school.id,
-      invoice: payInvoice,
-      amount: Number(payAmount),
-      method: payMethod,
-      reference: ref,
-      idempotencyKey: `idem_${payInvoice.id}_${ref}`,
-      receivedBy: actorEmail,
-      actorUid,
-      actorEmail,
-      verifiedStatus,
-    });
-
-    if (verifiedStatus === 'verified') {
-      setNotice(`Payment ${ref} verified and posted to student ledger & general ledger.`);
+      if (data.verified || data.transactionStatus === 'verified') {
+        const settled = await confirmOrUpdateGatewayPayment({
+          schoolId: school.id,
+          payment: pay,
+          nextStatus: 'verified',
+          gatewayReason: data.gatewayMessage || 'Gateway verified',
+          actorUid,
+          actorEmail,
+        });
+        const stu = studentMap.get(pay.studentId);
+        if (settled && stu?.guardianPhone) {
+          await sendSchoolSmsDispatch({
+            school,
+            recipients: [stu.guardianPhone],
+            message: `Dear ${stu.guardianName}, your ${pay.method} payment of ${formatMoney(pay.amount, school.currency)} for ${stu.firstName} ${stu.lastName} (Ref: ${pay.reference}) is confirmed. Thank you - ${school.name}.`,
+            category: 'payment_receipt',
+            logPreviewMessage: `Verified ${pay.method} payment ${pay.reference}`,
+            logRecipientCount: 1,
+            logRecipientsPreview: stu.guardianPhone,
+          });
+        }
+        setNotice(`Payment ${pay.reference} confirmed by ${pay.method}! Student invoice balance and ledger updated.`);
+      } else if (data.transactionStatus === 'failed') {
+        await confirmOrUpdateGatewayPayment({
+          schoolId: school.id,
+          payment: pay,
+          nextStatus: 'failed',
+          gatewayReason: data.gatewayMessage || 'Transaction failed or declined at gateway',
+          actorUid,
+          actorEmail,
+        });
+        setErrorMsg(`Payment ${pay.reference} reported as failed by ${pay.method}: ${data.gatewayMessage || 'Declined'}.`);
+      } else {
+        setNotice(`Payment ${pay.reference} is still pending at ${pay.method} (${data.gatewayMessage || 'awaiting completion'}).`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to verify payment status.');
+    } finally {
+      setVerifyingPaymentId(null);
     }
-    setPayInvoice(null);
-    setPayReference('');
+  };
+
+  const handleSendFeeReminderSms = async (inv: Invoice) => {
+    const stu = studentMap.get(inv.studentId);
+    if (!stu?.guardianPhone) {
+      setErrorMsg(`No guardian phone number on file for ${stu ? `${stu.firstName} ${stu.lastName}` : inv.studentId}.`);
+      return;
+    }
+    setErrorMsg('');
+    setNotice('');
+    setSendingReminderId(inv.id);
+    try {
+      const msg = `Dear ${stu.guardianName}, kindly settle ${stu.firstName} ${stu.lastName} (${stu.studentIdCode}) outstanding fee balance of ${formatMoney(inv.balance, school.currency)} on Invoice ${inv.invoiceNumber}. Thank you - ${school.name}.`;
+      const res = await sendSchoolSmsDispatch({
+        school,
+        recipients: [stu.guardianPhone],
+        message: msg,
+        category: 'fee_reminder',
+        logPreviewMessage: msg,
+        logRecipientCount: 1,
+        logRecipientsPreview: stu.guardianPhone,
+      });
+      if (res.status === 'delivered') {
+        setNotice(`Fee reminder SMS delivered to ${stu.guardianName} (${stu.guardianPhone}).`);
+      } else {
+        setNotice(res.error || 'Fee reminder queued/logged (configure ARKESEL_API_KEY on server for live SMS).');
+      }
+    } finally {
+      setSendingReminderId(null);
+    }
   };
 
   const handleReversePayment = async (e: React.FormEvent) => {
@@ -326,6 +512,31 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
           {notice}
         </div>
       )}
+      {activeCheckout && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          <div>
+            <strong>{activeCheckout.method} Checkout Ready</strong> ({activeCheckout.reference}
+            {activeCheckout.sandboxMode ? ' · Sandbox Mode' : ''}) — Complete payment on the hosted gateway page, then verify in Payment Ledger.
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={activeCheckout.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-900 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Open {activeCheckout.method} Checkout
+            </a>
+            <button
+              type="button"
+              onClick={() => setActiveCheckout(null)}
+              className="text-xs underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {errorMsg && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
           {errorMsg}
@@ -384,6 +595,17 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
                       <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">{formatMoney(inv.balance, school.currency)}</td>
                       <td className="px-4 py-3 capitalize font-medium">{inv.status}</td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {inv.balance > 0 && stu?.guardianPhone && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={sendingReminderId === inv.id}
+                            onClick={() => handleSendFeeReminderSms(inv)}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            {sendingReminderId === inv.id ? 'Sending...' : 'SMS Reminder'}
+                          </Button>
+                        )}
                         <Button size="sm" variant="outline" onClick={() => downloadInvoicePdf(school, inv, stu)}>
                           <FileDown className="h-3.5 w-3.5" /> Invoice PDF
                         </Button>
@@ -473,11 +695,61 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
                       <td className="px-4 py-3">{pay.method}</td>
                       <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">{formatMoney(pay.amount, school.currency)}</td>
                       <td className="px-4 py-3 capitalize font-medium">
-                        <span className={pay.status === 'reversed' ? 'text-red-600' : pay.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}>
+                        <span className={pay.status === 'reversed' || pay.status === 'failed' ? 'text-red-600' : pay.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}>
                           {pay.status}
                         </span>
+                        {pay.gatewayReason && (
+                          <div className="text-[10px] text-slate-500 max-w-[160px] truncate" title={pay.gatewayReason}>
+                            {pay.gatewayReason}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {pay.status === 'pending' && pay.checkoutUrl && (
+                          <a
+                            href={pay.checkoutUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                          >
+                            <ExternalLink className="h-3 w-3" /> Pay Link
+                          </a>
+                        )}
+                        {pay.status === 'pending' && (
+                          <Button
+                            size="sm"
+                            variant="gold"
+                            disabled={verifyingPaymentId === pay.id}
+                            onClick={() => handleVerifyGatewayPayment(pay)}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {verifyingPaymentId === pay.id ? 'Checking...' : 'Verify Status'}
+                          </Button>
+                        )}
+                        {pay.status === 'verified' && stu?.guardianPhone && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              const smsRes = await sendSchoolSmsDispatch({
+                                school,
+                                recipients: [stu.guardianPhone],
+                                message: `Dear ${stu.guardianName}, official receipt for ${stu.firstName} ${stu.lastName}: ${formatMoney(pay.amount, school.currency)} paid via ${pay.method} (Ref: ${pay.reference}). - ${school.name}`,
+                                category: 'payment_receipt',
+                                logPreviewMessage: `SMS Receipt ${pay.reference}`,
+                                logRecipientCount: 1,
+                                logRecipientsPreview: stu.guardianPhone,
+                              });
+                              setNotice(
+                                smsRes.status === 'delivered'
+                                  ? `Payment receipt SMS sent to ${stu.guardianPhone}.`
+                                  : smsRes.error || 'SMS receipt logged (requires ARKESEL_API_KEY).'
+                              );
+                            }}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" /> SMS Receipt
+                          </Button>
+                        )}
                         <Button size="sm" variant="outline" onClick={() => downloadReceiptPdf(school, pay, inv, stu)}>
                           <FileDown className="h-3.5 w-3.5" /> Receipt PDF
                         </Button>
@@ -739,9 +1011,20 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
             <label className="block text-xs font-medium mb-1">Unique Transaction Reference</label>
             <Input required value={payReference} onChange={(e) => setPayReference(e.target.value)} />
           </div>
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendSmsReceipt}
+              onChange={(e) => setSendSmsReceipt(e.target.checked)}
+            />
+            <span>Send guardian SMS payment confirmation via Arkesel once verified</span>
+          </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setPayInvoice(null)}>Cancel</Button>
-            <Button type="submit">Submit Payment</Button>
+            <Button type="submit" disabled={submittingPayment}>
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {submittingPayment ? 'Initiating...' : 'Submit Payment'}
+            </Button>
           </div>
         </form>
       </Modal>

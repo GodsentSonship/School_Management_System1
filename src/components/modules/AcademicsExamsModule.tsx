@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, FileDown, FileSpreadsheet, Lock, Plus, Save, Upload } from 'lucide-react';
+import { CheckCircle2, FileDown, FileSpreadsheet, Lock, MessageSquare, Plus, Save, Upload } from 'lucide-react';
 import type {
   AcademicYear,
   AssessmentComponent,
@@ -20,11 +20,12 @@ import {
   computeGrade,
   createTenantRecord,
   logAuditEvent,
+  sendSchoolSmsDispatch,
   updateSchoolProfile,
   updateTenantRecord,
 } from '../../services/edugapService';
 import { downloadBroadsheetPdf, downloadReportCardPdf } from '../../lib/pdfService';
-import { exportToExcel, generateId, parseExcelFile } from '../../lib/utils';
+import { exportToExcel, formatChildrenSummary, generateId, normalizePhoneKey, parseExcelFile } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select } from '../ui/Primitives';
 
 interface AcademicsExamsModuleProps {
@@ -98,6 +99,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || '');
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || '');
   const [draftScores, setDraftScores] = useState<Record<string, Record<string, number>>>({});
+  const [sendingExamSms, setSendingExamSms] = useState(false);
 
   const activeExam = exams.find((e) => e.id === selectedExamId) || exams[0];
   const totalWeight = components.reduce((s, c) => s + Number(c.weight || 0), 0);
@@ -317,6 +319,56 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     await updateTenantRecord(school.id, 'exams', activeExam.id, { status: nextStatus });
     await logAuditEvent(school.id, actorUid, actorEmail, 'EXAM_STATUS', 'exams', activeExam.id, `Moved ${activeExam.title} to ${nextStatus}`);
     setNotice(`Examination transitioned to ${nextStatus}.`);
+  };
+
+  const handleNotifyParentsExamPublished = async () => {
+    if (!activeExam) return;
+    setSendingExamSms(true);
+    try {
+      const markedStudentIds = new Set(marks.filter((m) => m.examId === activeExam.id).map((m) => m.studentId));
+      const targets = students.filter(
+        (s) => s.status === 'active' && s.guardianPhone?.trim() && (markedStudentIds.size === 0 || markedStudentIds.has(s.id))
+      );
+      const classMap = new Map(classes.map((c) => [c.id, c.name]));
+      const grouped = new Map<string, { phone: string; guardianName: string; children: { name: string; className: string }[] }>();
+      targets.forEach((stu) => {
+        const key = normalizePhoneKey(stu.guardianPhone) || stu.guardianPhone.trim();
+        const child = { name: `${stu.firstName} ${stu.lastName}`, className: classMap.get(stu.classId) || 'Class' };
+        const existing = grouped.get(key);
+        if (existing) existing.children.push(child);
+        else grouped.set(key, { phone: stu.guardianPhone.trim(), guardianName: stu.guardianName || 'Parent', children: [child] });
+      });
+
+      const messages = Array.from(grouped.values()).map((g) => {
+        const summary = formatChildrenSummary(g.children);
+        return {
+          recipient: g.phone,
+          message: `Dear ${g.guardianName}, ${activeExam.title} results for ${summary} are now published on the EDUGAP Parent Portal. - ${school.name}`,
+        };
+      });
+
+      if (messages.length === 0) {
+        setNotice('No guardians with phone numbers found for exam notification.');
+        return;
+      }
+
+      const res = await sendSchoolSmsDispatch({
+        school,
+        messages,
+        category: 'exam_notification',
+        logPreviewMessage: messages[0].message,
+        logRecipientCount: messages.length,
+        logRecipientsPreview: messages.slice(0, 3).map((m) => m.recipient).join(', '),
+      });
+
+      setNotice(
+        res.status === 'delivered'
+          ? `Sent deduplicated ${activeExam.title} publication SMS to ${messages.length} unique parents.`
+          : res.error || 'Exam notification SMS queued/logged (configure ARKESEL_API_KEY on server).'
+      );
+    } finally {
+      setSendingExamSms(false);
+    }
   };
 
   // Broadsheet aggregation
@@ -841,6 +893,17 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                 {activeExam.status === 'published' && (
                   <Button size="sm" variant="outline" onClick={() => handleExamWorkflow('locked')}>
                     <Lock className="h-3.5 w-3.5" /> Lock Results
+                  </Button>
+                )}
+                {(activeExam.status === 'published' || activeExam.status === 'locked') && (
+                  <Button
+                    size="sm"
+                    variant="gold"
+                    disabled={sendingExamSms}
+                    onClick={handleNotifyParentsExamPublished}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    {sendingExamSms ? 'Sending SMS...' : 'Notify Parents (SMS)'}
                   </Button>
                 )}
               </div>

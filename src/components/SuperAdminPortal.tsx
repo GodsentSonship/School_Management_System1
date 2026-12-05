@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   Building2,
   CheckCircle2,
+  ClipboardList,
   Copy,
+  Database,
+  Eye,
+  FileCheck2,
   Megaphone,
   PauseCircle,
   Pencil,
@@ -11,31 +16,50 @@ import {
   Shield,
   Ticket,
   Trash2,
+  Upload,
   UserPlus,
+  Users,
+  XCircle,
 } from 'lucide-react';
 import type {
   ModuleKey,
+  PatronageLead,
+  PlatformActivity,
   PlatformPricingRules,
   PortalInvite,
   PricingModelType,
   School,
+  SchoolApplication,
+  SchoolApplicationStatus,
   SubscriptionPlanConfig,
   SubscriptionPlanId,
   SubscriptionStatus,
   SupportTicket,
+  UserProfile,
 } from '../types/edugap';
 import {
   ALL_MODULES,
+  approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
   createPortalInvite,
+  fetchPlatformAggregateCounts,
+  importMigratedSnapshot,
   listAllSchoolsForAdmin,
+  listAllUsersForAdmin,
+  listPatronageLeadsForAdmin,
+  listPlatformActivities,
+  listSchoolApplicationsForAdmin,
   listSchoolPortalInvites,
   listSupportTickets,
   revokePortalInvite,
   savePlatformConfig,
+  suspendOrReactivateSchool,
+  updatePatronageLeadStatus,
+  updateSchoolApplicationStatus,
   updateSchoolCustomPrice,
   updateSchoolProfile,
   updateSupportTicketStatus,
+  updateUserStatusByAdmin,
 } from '../services/edugapService';
 import { formatMoney } from '../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
@@ -46,6 +70,7 @@ interface SuperAdminPortalProps {
   announcements: { id: string; title: string; body: string; createdAt: string }[];
   defaultTrialDays: number;
   actorUid: string;
+  actorEmail?: string;
   onRefreshConfig: () => Promise<void>;
   onOpenSchool: (school: School) => void;
   onRegisterNewSchool: () => void;
@@ -57,16 +82,62 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   announcements,
   defaultTrialDays,
   actorUid,
+  actorEmail = 'godsentbuz@gmail.com',
   onRefreshConfig,
   onOpenSchool,
   onRegisterNewSchool,
 }) => {
-  const [tab, setTab] = useState<'schools' | 'packages' | 'tickets' | 'announcements' | 'gateways'>('schools');
+  const [tab, setTab] = useState<
+    | 'schools'
+    | 'applications'
+    | 'leads'
+    | 'packages'
+    | 'tickets'
+    | 'announcements'
+    | 'activities'
+    | 'gateways'
+    | 'migration'
+  >('schools');
   const [schools, setSchools] = useState<School[]>([]);
+  const [applications, setApplications] = useState<SchoolApplication[]>([]);
+  const [activities, setActivities] = useState<PlatformActivity[]>([]);
+  const [aggregates, setAggregates] = useState({
+    totalAdmins: 0,
+    totalStaff: 0,
+    totalStudents: 0,
+    totalParents: 0,
+  });
+  const [appStatusFilter, setAppStatusFilter] = useState<'All' | SchoolApplicationStatus>('All');
+  const [reviewingApp, setReviewingApp] = useState<SchoolApplication | null>(null);
+  const [reviewActionNote, setReviewActionNote] = useState('');
+  const [appActionBusy, setAppActionBusy] = useState(false);
+  const [approvedResult, setApprovedResult] = useState<{
+    schoolName: string;
+    schoolCode: string;
+    activationUrl: string;
+    activationCode: string;
+    smsStatus: string;
+  } | null>(null);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [leads, setLeads] = useState<PatronageLead[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [gatewayStatus, setGatewayStatus] = useState<Record<string, boolean>>({});
+  const [gatewayStatus, setGatewayStatus] = useState<{
+    arkesel?: boolean;
+    paystack?: boolean;
+    hubtel?: boolean;
+    mtnMomo?: boolean;
+    modes?: {
+      arkeselSandbox?: boolean;
+      paystackMode?: string;
+      hubtelPosEnvConfigured?: boolean;
+      mtnMomoEnvironment?: string;
+    };
+  }>({});
+  const [gatewayProbeResults, setGatewayProbeResults] = useState<
+    Record<string, { testing: boolean; ok?: boolean; message?: string }>
+  >({});
   const [editablePlans, setEditablePlans] = useState<SubscriptionPlanConfig[]>(plans);
   const [editablePricing, setEditablePricing] = useState<PlatformPricingRules>(pricingRules);
   const [trialDays, setTrialDays] = useState(defaultTrialDays);
@@ -89,19 +160,74 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [latestAdminUrl, setLatestAdminUrl] = useState('');
   const [assigningAdmin, setAssigningAdmin] = useState(false);
 
+  // Firestore -> Supabase migration importer state
+  const [migrationJson, setMigrationJson] = useState('');
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<{
+    schoolsImported: number;
+    usersProvisioned: number;
+    tenantRecordsImported: number;
+    warnings: string[];
+  } | null>(null);
+
   const loadData = async () => {
     setLoading(true);
     try {
-      const [allSchools, allTickets, gwRes] = await Promise.all([
+      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes] = await Promise.all([
         listAllSchoolsForAdmin(),
+        listSchoolApplicationsForAdmin().catch(() => [] as SchoolApplication[]),
+        listPlatformActivities(30).catch(() => [] as PlatformActivity[]),
         listSupportTickets(),
+        listAllUsersForAdmin().catch(() => [] as UserProfile[]),
+        listPatronageLeadsForAdmin().catch(() => [] as PatronageLead[]),
         fetch('/api/integrations/status').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
       ]);
       setSchools(allSchools);
+      setApplications(allApps);
+      setActivities(allActs);
       setTickets(allTickets);
-      setGatewayStatus(gwRes as Record<string, boolean>);
+      setUsers(allUsers);
+      setLeads(allLeads);
+      setGatewayStatus(gwRes as typeof gatewayStatus);
+      fetchPlatformAggregateCounts(allSchools).then(setAggregates).catch(() => {});
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleProbeGateway = async (gatewayKey: 'arkesel' | 'paystack' | 'hubtel' | 'mtnMomo') => {
+    setGatewayProbeResults((prev) => ({
+      ...prev,
+      [gatewayKey]: { testing: true },
+    }));
+    try {
+      const res = await fetch('/api/integrations/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gateway: gatewayKey }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        missingEnv?: string[];
+        details?: { message?: string; error?: string; status?: unknown; data?: unknown };
+      };
+      const message = data.ok
+        ? data.details?.message || 'Authenticated successfully with provider.'
+        : data.error || data.details?.error || `Provider check returned HTTP ${res.status}.`;
+      setGatewayProbeResults((prev) => ({
+        ...prev,
+        [gatewayKey]: { testing: false, ok: Boolean(data.ok), message },
+      }));
+    } catch (err) {
+      setGatewayProbeResults((prev) => ({
+        ...prev,
+        [gatewayKey]: {
+          testing: false,
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to reach test endpoint.',
+        },
+      }));
     }
   };
 
@@ -115,10 +241,71 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setTrialDays(defaultTrialDays);
   }, [plans, pricingRules, defaultTrialDays]);
 
-  const handleToggleSchoolStatus = async (school: School, nextStatus: SubscriptionStatus, approved = school.approved) => {
-    await updateSchoolProfile(school.id, { subscriptionStatus: nextStatus, approved });
-    setStatusMessage(`Updated ${school.name} to ${nextStatus}.`);
+  const handleToggleSchoolStatus = async (school: School, nextStatus: SubscriptionStatus) => {
+    await suspendOrReactivateSchool({
+      school,
+      suspend: nextStatus === 'suspended',
+      reason: nextStatus === 'suspended' ? 'Suspended by Platform Owner' : undefined,
+      actorUid,
+      actorEmail,
+    });
+    setStatusMessage(`${nextStatus === 'suspended' ? 'Suspended' : 'Reactivated'} ${school.name}.`);
     await loadData();
+  };
+
+  const handleApproveApplication = async (app: SchoolApplication) => {
+    setAppActionBusy(true);
+    try {
+      const res = await approveSchoolApplication({
+        application: app,
+        actorUid,
+        actorEmail,
+      });
+      setApprovedResult({
+        schoolName: res.school.name,
+        schoolCode: res.school.schoolCode,
+        activationUrl: res.activationUrl,
+        activationCode: res.activationCode,
+        smsStatus: res.smsResult.status,
+      });
+      setReviewingApp(null);
+      setStatusMessage(
+        `Approved ${res.school.name} (${res.school.schoolCode}). Administrator activation link generated.`
+      );
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to approve application.');
+    } finally {
+      setAppActionBusy(false);
+    }
+  };
+
+  const handleApplicationReviewUpdate = async (
+    app: SchoolApplication,
+    status: 'Under Review' | 'Rejected' | 'Suspended'
+  ) => {
+    setAppActionBusy(true);
+    try {
+      const res = await updateSchoolApplicationStatus({
+        application: app,
+        status,
+        reason: reviewActionNote.trim() || `Marked as ${status} by Platform Owner`,
+        actorUid,
+        actorEmail,
+      });
+      setReviewingApp(null);
+      setReviewActionNote('');
+      setStatusMessage(
+        `Updated ${app.schoolName} (${app.referenceNumber}) to ${status}.${
+          res.smsResult ? ` SMS status: ${res.smsResult.status}` : ''
+        }`
+      );
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to update application.');
+    } finally {
+      setAppActionBusy(false);
+    }
   };
 
   const handlePlanChangeForSchool = async (school: School, nextPlan: SubscriptionPlanId) => {
@@ -231,8 +418,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       s.town.toLowerCase().includes(search.toLowerCase())
   );
 
-  const activeCount = schools.filter((s) => s.subscriptionStatus === 'active' || s.subscriptionStatus === 'trial').length;
+  const activeCount = schools.filter((s) => s.approved && s.subscriptionStatus !== 'suspended').length;
   const suspendedCount = schools.filter((s) => s.subscriptionStatus === 'suspended').length;
+  const pendingAppsCount = applications.filter((a) => a.status === 'Pending Review' || a.status === 'Under Review').length;
+  const approvedAppsCount = applications.filter((a) => a.status === 'Approved').length;
+  const rejectedAppsCount = applications.filter((a) => a.status === 'Rejected').length;
+  const filteredApplications = applications.filter((a) => {
+    const matchesStatus = appStatusFilter === 'All' || a.status === appStatusFilter;
+    const q = search.toLowerCase();
+    const matchesSearch =
+      !q ||
+      a.schoolName.toLowerCase().includes(q) ||
+      a.referenceNumber.toLowerCase().includes(q) ||
+      a.town.toLowerCase().includes(q) ||
+      a.proposedAdminName.toLowerCase().includes(q);
+    return matchesStatus && matchesSearch;
+  });
   const estimatedArr = schools.reduce((sum, s) => {
     if (s.subscriptionStatus === 'suspended') return sum;
     const quote = calculateSchoolSubscriptionQuote({
@@ -276,34 +477,79 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
+      {approvedResult && (
+        <Card className="p-4 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-emerald-950 dark:text-emerald-200">
+              Tenant Provisioned: {approvedResult.schoolName} ({approvedResult.schoolCode})
+            </div>
+            <button
+              type="button"
+              onClick={() => setApprovedResult(null)}
+              className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input readOnly value={approvedResult.activationUrl} className="font-mono text-[11px] h-8 flex-1 min-w-[240px]" />
+            <Button size="sm" variant="outline" onClick={() => navigator.clipboard?.writeText(approvedResult.activationUrl)}>
+              <Copy className="h-3.5 w-3.5" /> Copy Admin Link
+            </Button>
+          </div>
+          <div className="text-[11px] text-slate-600 dark:text-slate-300">
+            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · SMS Status:{' '}
+            <span className="font-mono">{approvedResult.smsStatus}</span>
+          </div>
+        </Card>
+      )}
+
       {/* Platform KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Total Registered Schools</p>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <Card className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Registered Schools</p>
           <p className="mt-1 font-display text-2xl font-bold tabular-nums">{schools.length}</p>
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            Active: {activeCount} · Suspended: {suspendedCount}
+          </p>
         </Card>
-        <Card className="p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Active / Trial Tenants</p>
-          <p className="mt-1 font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{activeCount}</p>
+        <Card className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Pending School Requests</p>
+          <p className="mt-1 font-display text-2xl font-bold text-amber-600 tabular-nums">{pendingAppsCount}</p>
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            Approved: {approvedAppsCount} · Rejected: {rejectedAppsCount}
+          </p>
         </Card>
-        <Card className="p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Suspended Tenants</p>
-          <p className="mt-1 font-display text-2xl font-bold text-amber-600 tabular-nums">{suspendedCount}</p>
+        <Card className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Platform Users &amp; Staff</p>
+          <p className="mt-1 font-display text-2xl font-bold tabular-nums">{users.length}</p>
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            Admins: {aggregates.totalAdmins} · Staff: {aggregates.totalStaff}
+          </p>
         </Card>
-        <Card className="p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Annual Subscription Value</p>
-          <p className="mt-1 font-display text-2xl font-bold tabular-nums">{formatMoney(estimatedArr, 'GHS')}</p>
+        <Card className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Students, Parents &amp; ARR</p>
+          <p className="mt-1 font-display text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+            {formatMoney(estimatedArr, 'GHS')}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            Students: {aggregates.totalStudents} · Parents: {aggregates.totalParents}
+          </p>
         </Card>
       </div>
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900 w-fit">
         {[
-          { key: 'schools', label: 'School Tenants', icon: Building2 },
+          { key: 'applications', label: `School Registration Requests (${pendingAppsCount}/${applications.length})`, icon: FileCheck2 },
+          { key: 'schools', label: `School Tenants (${schools.length})`, icon: Building2 },
+          { key: 'leads', label: `Users & Patronage (${users.length + leads.length})`, icon: Users },
           { key: 'packages', label: 'Pricing & Packages', icon: Shield },
-          { key: 'tickets', label: `Support Requests (${tickets.length})`, icon: Ticket },
+          { key: 'tickets', label: `Support (${tickets.length})`, icon: Ticket },
           { key: 'announcements', label: 'Announcements', icon: Megaphone },
-          { key: 'gateways', label: 'Gateways & Config', icon: CheckCircle2 },
+          { key: 'activities', label: `Activities (${activities.length})`, icon: Activity },
+          { key: 'gateways', label: 'Gateways', icon: CheckCircle2 },
+          { key: 'migration', label: 'Data Migration', icon: Database },
         ].map((item) => (
           <button
             key={item.key}
@@ -320,6 +566,129 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </button>
         ))}
       </div>
+
+      {tab === 'applications' && (
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+            <div>
+              <h2 className="text-base font-semibold">SCHOOL REGISTRATION REQUESTS</h2>
+              <p className="text-xs text-slate-500">
+                Review incoming school applications, verify institution details, approve tenant provisioning, or request clarification.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                className="w-40 h-9 text-xs"
+                value={appStatusFilter}
+                onChange={(e) => setAppStatusFilter(e.target.value as 'All' | SchoolApplicationStatus)}
+              >
+                <option value="All">All Statuses</option>
+                <option value="Pending Review">Pending Review</option>
+                <option value="Under Review">Under Review</option>
+                <option value="Approved">Approved</option>
+                <option value="Rejected">Rejected</option>
+                <option value="Suspended">Suspended</option>
+              </Select>
+              <Input
+                className="w-52 h-9 text-xs"
+                placeholder="Search reference or school..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                <tr>
+                  <th className="px-5 py-3 font-medium">Ref &amp; Institution</th>
+                  <th className="px-5 py-3 font-medium">Location &amp; Scale</th>
+                  <th className="px-5 py-3 font-medium">Proposed Administrator</th>
+                  <th className="px-5 py-3 font-medium">Status</th>
+                  <th className="px-5 py-3 font-medium text-right">Owner Review</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredApplications.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-8 text-center text-slate-500">
+                      No school registration applications match this filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredApplications.map((app) => (
+                    <tr key={app.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-3">
+                          {app.logoUrl ? (
+                            <img src={app.logoUrl} alt={app.schoolName} className="h-9 w-9 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0" />
+                          ) : (
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-800">
+                              <Building2 className="h-4 w-4" />
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-semibold text-slate-950 dark:text-white">{app.schoolName}</div>
+                            <div className="font-mono text-[11px] text-emerald-800 dark:text-emerald-400">
+                              {app.referenceNumber} · {app.schoolType}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div>{app.town}, {app.district} ({app.region})</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {app.studentCount} students · {app.staffCount} staff
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div className="font-medium">{app.proposedAdminName}</div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {app.proposedAdminEmail} · {app.proposedAdminPhone}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <span
+                          className={`inline-block rounded-md px-2 py-0.5 font-semibold ${
+                            app.status === 'Approved'
+                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                              : app.status === 'Rejected' || app.status === 'Suspended'
+                                ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                          }`}
+                        >
+                          {app.status}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-right space-x-1.5 whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setReviewingApp(app);
+                            setReviewActionNote(app.reviewNotes || app.rejectionReason || '');
+                          }}
+                        >
+                          <Eye className="h-3.5 w-3.5" /> Inspect
+                        </Button>
+                        {(app.status === 'Pending Review' || app.status === 'Under Review') && (
+                          <Button
+                            size="sm"
+                            disabled={appActionBusy}
+                            onClick={() => handleApproveApplication(app)}
+                          >
+                            Approve &amp; Create Tenant
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {tab === 'schools' && (
         <Card className="overflow-hidden">
@@ -347,7 +716,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 {loading ? (
                   <tr>
                     <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
-                      Loading school tenants from Firestore...
+                      Loading school tenants from Supabase...
                     </td>
                   </tr>
                 ) : filteredSchools.length === 0 ? (
@@ -436,7 +805,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             Enter Portal
                           </Button>
                           {s.subscriptionStatus === 'suspended' ? (
-                            <Button size="sm" onClick={() => handleToggleSchoolStatus(s, 'active', true)}>
+                            <Button size="sm" onClick={() => handleToggleSchoolStatus(s, 'active')}>
                               Reactivate
                             </Button>
                           ) : (
@@ -453,6 +822,164 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </table>
           </div>
         </Card>
+      )}
+
+      {tab === 'leads' && (
+        <div className="space-y-6">
+          {/* Prospective School Patronage Requests */}
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                  Prospective Schools &amp; Patronage Inquiries ({leads.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Schools and proprietors who requested a quote, demo, or setup of EDUGAP.
+                </p>
+              </div>
+              <Button size="sm" onClick={onRegisterNewSchool}>
+                <Plus className="h-3.5 w-3.5" /> Onboard School
+              </Button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                  <tr>
+                    <th className="px-5 py-3 font-medium">School &amp; Contact</th>
+                    <th className="px-5 py-3 font-medium">Requirements &amp; Quote</th>
+                    <th className="px-5 py-3 font-medium">Notes</th>
+                    <th className="px-5 py-3 font-medium text-right">Follow-Up Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {leads.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-5 py-8 text-center text-slate-500">
+                        No patronage inquiries submitted yet. Prospective schools can submit requests from the landing page.
+                      </td>
+                    </tr>
+                  ) : (
+                    leads.map((lead) => (
+                      <tr key={lead.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="px-5 py-3.5">
+                          <div className="font-semibold text-slate-950 dark:text-white">{lead.schoolName}</div>
+                          <div className="text-slate-600 dark:text-slate-300">
+                            {lead.contactName} ({lead.contactRole || 'Contact'})
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {lead.phone} · {lead.email}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {lead.town ? `${lead.town}, ` : ''}{lead.country || 'Ghana'} · {lead.schoolType}
+                          </div>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <div className="font-semibold tabular-nums">
+                            {lead.estimatedStudents} students · {lead.preferredPlan} ({lead.billingCycle})
+                          </div>
+                          <div className="font-mono font-bold text-emerald-800 dark:text-emerald-400 tabular-nums">
+                            Est. {formatMoney(lead.estimatedQuoteGhs || 0, 'GHS')}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {(lead.requestedModules || []).length} requested modules
+                          </div>
+                        </td>
+                        <td className="px-5 py-3.5 max-w-xs text-slate-600 dark:text-slate-300">
+                          {lead.notes || '—'}
+                        </td>
+                        <td className="px-5 py-3.5 text-right whitespace-nowrap space-x-2">
+                          <Select
+                            className="inline-block w-36 h-8 text-xs"
+                            value={lead.status}
+                            onChange={async (e) => {
+                              await updatePatronageLeadStatus(lead.id, e.target.value as PatronageLead['status']);
+                              setStatusMessage(`Updated patronage lead "${lead.schoolName}" to ${e.target.value}.`);
+                              await loadData();
+                            }}
+                          >
+                            <option value="new">New Inquiry</option>
+                            <option value="contacted">Contacted</option>
+                            <option value="demo_scheduled">Demo Scheduled</option>
+                            <option value="onboarded">Onboarded</option>
+                            <option value="archived">Archived</option>
+                          </Select>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Signed-Up Platform Users Directory */}
+          <Card className="overflow-hidden">
+            <div className="border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+              <h2 className="text-base font-semibold">Signed-On Platform Users ({users.length})</h2>
+              <p className="text-xs text-slate-500">
+                Every user who has signed into EDUGAP, including unassigned accounts awaiting school setup or portal invites.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                  <tr>
+                    <th className="px-5 py-3 font-medium">User</th>
+                    <th className="px-5 py-3 font-medium">Role &amp; Tenant</th>
+                    <th className="px-5 py-3 font-medium">Signed Up</th>
+                    <th className="px-5 py-3 font-medium text-right">Account Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {users.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-5 py-8 text-center text-slate-500">
+                        No signed-on user profiles found.
+                      </td>
+                    </tr>
+                  ) : (
+                    users.map((u) => {
+                      const matchedSchool = schools.find((s) => s.id === u.schoolId);
+                      return (
+                        <tr key={u.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="px-5 py-3">
+                            <div className="font-semibold text-slate-950 dark:text-white">{u.displayName || 'Unnamed User'}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{u.email}</div>
+                          </td>
+                          <td className="px-5 py-3">
+                            <div className="font-medium">{u.role}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {matchedSchool ? `${matchedSchool.name} (${matchedSchool.schoolCode})` : u.schoolId || 'Unassigned'}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 font-mono text-[11px] text-slate-500 tabular-nums">
+                            {(u.createdAt || '').slice(0, 10) || '—'}
+                          </td>
+                          <td className="px-5 py-3 text-right">
+                            <Select
+                              className="inline-block w-32 h-8 text-xs"
+                              value={u.status}
+                              onChange={async (e) => {
+                                await updateUserStatusByAdmin(u.uid, e.target.value as UserProfile['status']);
+                                setStatusMessage(`Updated ${u.email} status to ${e.target.value}.`);
+                                await loadData();
+                              }}
+                            >
+                              <option value="active">Active</option>
+                              <option value="pending">Pending</option>
+                              <option value="suspended">Suspended</option>
+                            </Select>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
       )}
 
       {tab === 'packages' && (
@@ -758,33 +1285,322 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
+      {tab === 'activities' && (
+        <Card className="p-6 space-y-4">
+          <h2 className="text-base font-semibold">Recent System Activities</h2>
+          {activities.length === 0 ? (
+            <p className="text-xs text-slate-500">No platform activities recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+              {activities.map((act) => (
+                <div key={act.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-950 dark:text-white">{act.summary}</div>
+                    <div className="text-[11px] text-slate-500">
+                      <span className="font-mono">{act.action}</span>
+                      {act.actorEmail ? ` · by ${act.actorEmail}` : ''}
+                    </div>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 shrink-0">
+                    {(act.createdAt || '').slice(0, 16).replace('T', ' ')}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
       {tab === 'gateways' && (
         <Card className="p-6 space-y-4">
-          <h2 className="text-base font-semibold">Server-Side Gateway Credentials Status</h2>
-          <p className="text-xs text-slate-500">
-            External SMS and payment keys live strictly on the Express backend via environment secrets (`ARKESEL_API_KEY`, `PAYSTACK_SECRET_KEY`, `HUBTEL_CLIENT_ID`, `MTN_MOMO_SUBSCRIPTION_KEY`).
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">Server-Side Gateway Credentials Status</h2>
+              <p className="text-xs text-slate-500">
+                External SMS and payment keys live strictly on the Express backend via environment secrets (`ARKESEL_API_KEY`, `PAYSTACK_SECRET_KEY`, `HUBTEL_CLIENT_ID`, `HUBTEL_CLIENT_SECRET`, `MTN_MOMO_SUBSCRIPTION_KEY`, `MTN_MOMO_API_USER`, `MTN_MOMO_API_KEY`).
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={loadData}>
+              <RefreshCw className="h-3.5 w-3.5" /> Re-check Env
+            </Button>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { key: 'arkesel', label: 'Arkesel Bulk SMS', env: 'ARKESEL_API_KEY' },
-              { key: 'paystack', label: 'Paystack Gateway', env: 'PAYSTACK_SECRET_KEY' },
-              { key: 'hubtel', label: 'Hubtel Payments', env: 'HUBTEL_CLIENT_ID / SECRET' },
-              { key: 'mtnMomo', label: 'MTN Mobile Money', env: 'MTN_MOMO_SUBSCRIPTION_KEY' },
+              {
+                key: 'arkesel' as const,
+                label: 'Arkesel Bulk SMS',
+                env: 'ARKESEL_API_KEY',
+                modeLabel: gatewayStatus.modes?.arkeselSandbox ? 'Mode: Free Sandbox' : 'Mode: Live SMS',
+              },
+              {
+                key: 'paystack' as const,
+                label: 'Paystack Gateway',
+                env: 'PAYSTACK_SECRET_KEY',
+                modeLabel: `Mode: ${gatewayStatus.modes?.paystackMode || 'unconfigured'}`,
+              },
+              {
+                key: 'hubtel' as const,
+                label: 'Hubtel Payments',
+                env: 'HUBTEL_CLIENT_ID / SECRET',
+                modeLabel: gatewayStatus.modes?.hubtelPosEnvConfigured
+                  ? 'Fallback POS ID: Set'
+                  : 'POS ID: Per-School Settings',
+              },
+              {
+                key: 'mtnMomo' as const,
+                label: 'MTN Mobile Money',
+                env: 'MTN_MOMO_SUBSCRIPTION_KEY / API_USER / API_KEY',
+                modeLabel: `Env: ${gatewayStatus.modes?.mtnMomoEnvironment || 'sandbox'}`,
+              },
             ].map((gw) => {
               const configured = Boolean(gatewayStatus[gw.key]);
+              const probe = gatewayProbeResults[gw.key];
               return (
-                <Card key={gw.key} className="p-4 space-y-1.5">
-                  <div className="text-sm font-semibold">{gw.label}</div>
-                  <div className={`text-xs font-medium ${configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
-                    {configured ? 'Configured on Server' : 'Requires Server Secret'}
+                <Card key={gw.key} className="p-4 space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold">{gw.label}</div>
+                    <div className={`text-xs font-medium ${configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                      {configured ? 'Configured on Server' : 'Requires Server Secret'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">{gw.modeLabel}</div>
+                    <div className="text-[11px] font-mono text-slate-500 break-all">{gw.env}</div>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500">{gw.env}</div>
+                  <div className="space-y-1.5 pt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      disabled={probe?.testing}
+                      onClick={() => handleProbeGateway(gw.key)}
+                    >
+                      {probe?.testing ? 'Testing Auth...' : 'Test API Auth'}
+                    </Button>
+                    {probe && !probe.testing && probe.message && (
+                      <p className={`text-[11px] leading-snug ${probe.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
+                        {probe.message}
+                      </p>
+                    )}
+                  </div>
                 </Card>
               );
             })}
           </div>
         </Card>
       )}
+
+      {tab === 'migration' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card className="lg:col-span-5 p-6 space-y-4">
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <Shield className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+              Platform Owner Access &amp; Supabase Checklist
+            </h2>
+            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+              <p>
+                Use this protected URL whenever you want to sign straight into the Platform Owner portal:
+              </p>
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  className="font-mono text-[11px] h-8"
+                  value={`${typeof window !== 'undefined' ? window.location.origin : ''}/owner-login`}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    navigator.clipboard?.writeText(
+                      `${typeof window !== 'undefined' ? window.location.origin : ''}/owner-login`
+                    )
+                  }
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60 space-y-1">
+                <div className="font-semibold text-slate-900 dark:text-white">Active Owner Account</div>
+                <div className="font-mono text-[11px]">{actorEmail}</div>
+                <div className="text-[11px] text-slate-500">
+                  Supabase Auth Free Plan · Email/Password Auth + Arkesel SMS + Row Level Security (RLS)
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="lg:col-span-7 p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold flex items-center gap-2">
+                <Database className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                Conflict-Safe Snapshot Importer (Firestore → Supabase)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Upload or paste a JSON snapshot exported from legacy Firestore collections (<code className="font-mono">schools</code>,{' '}
+                <code className="font-mono">users</code>, <code className="font-mono">schoolApplications</code>,{' '}
+                <code className="font-mono">patronageLeads</code>, and nested school records like{' '}
+                <code className="font-mono">students</code>, <code className="font-mono">invoices</code>,{' '}
+                <code className="font-mono">payments</code>). Imports are idempotent and will never overwrite newer data destructively.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Load Snapshot JSON File</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const text = await file.text();
+                    setMigrationJson(text);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <Button
+                size="sm"
+                disabled={migrationBusy || !migrationJson.trim()}
+                onClick={async () => {
+                  setMigrationBusy(true);
+                  setStatusMessage('');
+                  setMigrationResult(null);
+                  try {
+                    const parsed = JSON.parse(migrationJson) as Record<string, unknown>;
+                    const stats = await importMigratedSnapshot(parsed);
+                    setMigrationResult(stats);
+                    setStatusMessage(
+                      `Imported ${stats.schoolsImported} schools, provisioned ${stats.usersProvisioned} users, and synced ${stats.tenantRecordsImported} tenant records.`
+                    );
+                    await loadData();
+                  } catch (err) {
+                    setStatusMessage(
+                      err instanceof Error ? err.message : 'Invalid JSON snapshot or import failed.'
+                    );
+                  } finally {
+                    setMigrationBusy(false);
+                  }
+                }}
+              >
+                {migrationBusy ? 'Importing Snapshot...' : 'Run Safe Idempotent Import'}
+              </Button>
+            </div>
+
+            <Textarea
+              className="min-h-[160px] font-mono text-[11px]"
+              placeholder='Paste JSON export e.g. { "schools": [...], "users": [...], "tenantData": { "<schoolId>": { "students": [...], "guardians": [...] } } }'
+              value={migrationJson}
+              onChange={(e) => setMigrationJson(e.target.value)}
+            />
+
+            {migrationResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200 space-y-1">
+                <div className="font-semibold">Migration Import Summary</div>
+                <div>
+                  Schools imported: <strong>{migrationResult.schoolsImported}</strong> · Users provisioned:{' '}
+                  <strong>{migrationResult.usersProvisioned}</strong> · Tenant records imported:{' '}
+                  <strong>{migrationResult.tenantRecordsImported}</strong>
+                </div>
+                {migrationResult.warnings.length > 0 && (
+                  <ul className="list-disc pl-4 text-[11px] text-amber-800 dark:text-amber-300">
+                    {migrationResult.warnings.slice(0, 8).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* Inspect & Approve / Reject School Registration Application Modal */}
+      <Modal
+        open={Boolean(reviewingApp)}
+        onClose={() => setReviewingApp(null)}
+        title={`School Application Review · ${reviewingApp?.referenceNumber || ''}`}
+        subtitle={reviewingApp ? `${reviewingApp.schoolName} (${reviewingApp.schoolType})` : ''}
+        maxWidth="max-w-2xl"
+      >
+        {reviewingApp && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+              {reviewingApp.logoUrl && (
+                <img src={reviewingApp.logoUrl} alt={reviewingApp.schoolName} className="h-12 w-12 rounded-lg object-contain bg-white border border-slate-200 p-0.5" />
+              )}
+              <div>
+                <div className="text-sm font-bold">{reviewingApp.schoolName}</div>
+                <div className="text-slate-500">
+                  Reg No: {reviewingApp.registrationNumber || 'N/A'} · Status: <strong>{reviewingApp.status}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+              <div><strong>Region / District:</strong> {reviewingApp.region} / {reviewingApp.district}</div>
+              <div><strong>Town / Location:</strong> {reviewingApp.town}</div>
+              <div className="sm:col-span-2"><strong>Physical Address:</strong> {reviewingApp.address}</div>
+              <div><strong>Official Email:</strong> {reviewingApp.officialEmail}</div>
+              <div><strong>School Contact:</strong> {reviewingApp.phone}</div>
+              <div><strong>Headteacher / Principal:</strong> {reviewingApp.headteacherName}</div>
+              <div><strong>Scale:</strong> {reviewingApp.studentCount} students · {reviewingApp.staffCount} staff</div>
+              <div><strong>Proposed Admin:</strong> {reviewingApp.proposedAdminName}</div>
+              <div><strong>Admin Contact:</strong> {reviewingApp.proposedAdminEmail} · {reviewingApp.proposedAdminPhone}</div>
+              {reviewingApp.additionalInfo && (
+                <div className="sm:col-span-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <strong>Additional Notes:</strong> {reviewingApp.additionalInfo}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1">Review Notes / Request Additional Info / Rejection Reason</label>
+              <Textarea
+                placeholder="Enter note to applicant (required if rejecting or requesting clarification)..."
+                value={reviewActionNote}
+                onChange={(e) => setReviewActionNote(e.target.value)}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={appActionBusy}
+                  onClick={() => handleApplicationReviewUpdate(reviewingApp, 'Under Review')}
+                >
+                  Request Info / Under Review
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={appActionBusy || !reviewActionNote.trim()}
+                  onClick={() => handleApplicationReviewUpdate(reviewingApp, 'Rejected')}
+                >
+                  <XCircle className="h-3.5 w-3.5" /> Reject
+                </Button>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" onClick={() => setReviewingApp(null)}>
+                  Close
+                </Button>
+                {(reviewingApp.status === 'Pending Review' || reviewingApp.status === 'Under Review') && (
+                  <Button
+                    size="sm"
+                    disabled={appActionBusy}
+                    onClick={() => handleApproveApplication(reviewingApp)}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {appActionBusy ? 'Provisioning...' : 'Approve & Provision School'}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Custom School Subscription Price Override Modal */}
       <Modal

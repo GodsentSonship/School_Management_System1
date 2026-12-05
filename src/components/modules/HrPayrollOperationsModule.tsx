@@ -1,5 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Copy, FileDown, ImagePlus, KeyRound, Link2, Plus, Trash2, UserPlus, X } from 'lucide-react';
+import {
+  Building2,
+  CheckCircle2,
+  Clock,
+  Copy,
+  FileDown,
+  ImagePlus,
+  KeyRound,
+  Link2,
+  Mail,
+  PauseCircle,
+  Plus,
+  Shield,
+  Trash2,
+  UserPlus,
+  X,
+  XCircle,
+} from 'lucide-react';
 import type {
   AuditLog,
   BoardingHouse,
@@ -14,6 +31,7 @@ import type {
   PortalInvite,
   School,
   SchoolMember,
+  StaffApplication,
   Student,
   Subject,
   TransportVehicle,
@@ -21,18 +39,24 @@ import type {
 } from '../../types/edugap';
 import {
   ALL_MODULES,
+  approveStaffApplication,
   createPortalInvite,
+  createStaffRegistrationLink,
   createSupportTicket,
   createTenantRecord,
   listSchoolMembers,
   listSchoolPortalInvites,
+  listStaffApplications,
   logAuditEvent,
+  rejectStaffApplication,
   revokePortalInvite,
+  sendMemberPasswordResetEmail,
   updateSchoolProfile,
+  updateSchoolStaffAccess,
   updateTenantRecord,
 } from '../../services/edugapService';
 import { downloadPayslipPdf } from '../../lib/pdfService';
-import { formatDate, formatMoney, readAndCompressImageFile } from '../../lib/utils';
+import { formatDate, formatMoney, getInitials, readAndCompressImageFile } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 
 interface HrPayrollOperationsModuleProps {
@@ -144,6 +168,8 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   const [smsTargets, setSmsTargets] = useState<string[]>(
     school.smsNotificationTargets || ['parents', 'teachers']
   );
+  const [hubtelPosId, setHubtelPosId] = useState(school.hubtelPosId || '');
+  const [momoMerchantCode, setMomoMerchantCode] = useState(school.momoMerchantCode || '');
   const [ticketForm, setTicketForm] = useState({ subject: '', message: '', priority: 'medium' as 'low' | 'medium' | 'high' });
 
   // Portal Access & Sign-Up Setup state
@@ -152,6 +178,21 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   const [allowStudentSignup, setAllowStudentSignup] = useState<boolean>(school.allowStudentSignup ?? true);
   const [portalInvites, setPortalInvites] = useState<PortalInvite[]>([]);
   const [schoolMembers, setSchoolMembers] = useState<SchoolMember[]>([]);
+  const [staffApplications, setStaffApplications] = useState<StaffApplication[]>([]);
+  const [staffLinkModalOpen, setStaffLinkModalOpen] = useState(false);
+  const [staffLinkForm, setStaffLinkForm] = useState({
+    defaultRole: 'Teacher' as PortalInvite['role'],
+    expiresInDays: 7,
+    singleUse: false,
+    maxUses: 20,
+    requiredFields: ['fullName', 'gender', 'phone', 'email', 'department', 'position', 'qualification', 'photoUrl'],
+  });
+  const [latestJoinLink, setLatestJoinLink] = useState('');
+  const [generatingJoinLink, setGeneratingJoinLink] = useState(false);
+  const [staffRoleChoice, setStaffRoleChoice] = useState<Record<string, PortalInvite['role']>>({});
+  const [staffAppBusyId, setStaffAppBusyId] = useState('');
+  const [rejectingStaffApp, setRejectingStaffApp] = useState<StaffApplication | null>(null);
+  const [staffRejectReason, setStaffRejectReason] = useState('');
   const [inviteForm, setInviteForm] = useState({
     role: 'Teacher' as PortalInvite['role'],
     targetName: '',
@@ -166,12 +207,14 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
 
   const loadPortalSetupData = async () => {
     try {
-      const [invs, mems] = await Promise.all([
+      const [invs, mems, staffApps] = await Promise.all([
         listSchoolPortalInvites(school.id),
         listSchoolMembers(school.id),
+        listStaffApplications(school.id).catch(() => [] as StaffApplication[]),
       ]);
       setPortalInvites(invs);
       setSchoolMembers(mems);
+      setStaffApplications(staffApps);
     } catch {
       // ignore if restricted
     }
@@ -273,15 +316,217 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="font-display text-xl font-bold">Human Resource &amp; Payroll</h2>
-              <p className="text-xs text-slate-500">Individualized salaries, payment methods, payroll batches &amp; PDF payslips</p>
+              <h2 className="font-display text-xl font-bold">Staff Management, HR &amp; Payroll</h2>
+              <p className="text-xs text-slate-500">
+                Staff recruitment links, pending approvals, access controls, individualized salaries &amp; payslips
+              </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="gold" onClick={() => setStaffLinkModalOpen(true)}>
+                <Link2 className="h-3.5 w-3.5" /> GENERATE STAFF REGISTRATION LINK
+              </Button>
               <Input type="month" className="w-40" value={payrollMonth} onChange={(e) => setPayrollMonth(e.target.value)} />
               <Button size="sm" onClick={handleRunPayroll} disabled={employees.length === 0}>
                 Process Monthly Payroll
               </Button>
             </div>
+          </div>
+
+          {latestJoinLink && (
+            <Card className="p-4 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <strong className="text-emerald-950 dark:text-emerald-200">
+                  Staff Registration Link Ready (Share via WhatsApp / Email / SMS)
+                </strong>
+                <button type="button" onClick={() => setLatestJoinLink('')} className="text-slate-500 cursor-pointer">
+                  Dismiss
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={latestJoinLink} className="font-mono text-[11px] h-8" />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigator.clipboard?.writeText(latestJoinLink)}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {/* Pending Staff Approvals & Recruitment Links */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <Card className="lg:col-span-7 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-amber-600" />
+                    Pending Staff Approvals ({staffApplications.filter((a) => a.status === 'pending').length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Staff registering via invitation links stay locked until verified and approved here.
+                  </p>
+                </div>
+              </div>
+              {staffApplications.length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  No staff registration applications submitted yet. Click &ldquo;GENERATE STAFF REGISTRATION LINK&rdquo; above to invite teachers or non-teaching staff.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-80 overflow-y-auto text-xs">
+                  {staffApplications.map((app) => {
+                    const selectedRole =
+                      staffRoleChoice[app.id] ||
+                      (app.employmentCategory === 'Teaching' ? 'Teacher' : 'Non-Teaching Staff');
+                    return (
+                      <div key={app.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          {app.photoUrl ? (
+                            <img src={app.photoUrl} alt={app.fullName} className="h-10 w-10 rounded-lg object-cover border border-slate-200 shrink-0" />
+                          ) : (
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {getInitials(app.fullName)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-950 dark:text-white truncate">
+                              {app.fullName} · <span className="text-emerald-800 dark:text-emerald-400">{app.position}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {app.employmentCategory} · {app.department} · {app.qualification || 'No qual. listed'}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              {app.email} · {app.phone}
+                            </div>
+                          </div>
+                        </div>
+
+                        {app.status === 'pending' ? (
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <Select
+                              className="h-8 w-40 text-xs"
+                              value={selectedRole}
+                              onChange={(e) =>
+                                setStaffRoleChoice({
+                                  ...staffRoleChoice,
+                                  [app.id]: e.target.value as PortalInvite['role'],
+                                })
+                              }
+                            >
+                              <option value="Teacher">Teacher</option>
+                              <option value="Class Teacher">Class Teacher</option>
+                              <option value="Accountant">Accountant</option>
+                              <option value="Bursar">Bursar</option>
+                              <option value="Assistant Administrator">Assistant Administrator</option>
+                              <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                            </Select>
+                            <Button
+                              size="sm"
+                              disabled={staffAppBusyId === app.id}
+                              onClick={async () => {
+                                setStaffAppBusyId(app.id);
+                                try {
+                                  const res = await approveStaffApplication({
+                                    school,
+                                    application: app,
+                                    assignedRole: selectedRole,
+                                    existingEmployeeCount: employees.length,
+                                    actorUid,
+                                    actorEmail,
+                                  });
+                                  await loadPortalSetupData();
+                                  setNotice(
+                                    `Approved ${app.fullName} as ${selectedRole}. SMS status: ${res.smsResult.status}.`
+                                  );
+                                } finally {
+                                  setStaffAppBusyId('');
+                                }
+                              }}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setRejectingStaffApp(app);
+                                setStaffRejectReason('');
+                              }}
+                            >
+                              <XCircle className="h-3.5 w-3.5 text-red-600" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded capitalize shrink-0 ${
+                              app.status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                            }`}
+                          >
+                            {app.status}{app.approvedRole ? ` (${app.approvedRole})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+
+            <Card className="lg:col-span-5 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Active Staff Join Links</h3>
+                <Button size="sm" variant="outline" onClick={() => setStaffLinkModalOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" /> New Link
+                </Button>
+              </div>
+              {portalInvites.filter((inv) => inv.inviteType === 'staff_join_link').length === 0 ? (
+                <p className="text-xs text-slate-500">No staff registration links generated yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-80 overflow-y-auto text-xs">
+                  {portalInvites
+                    .filter((inv) => inv.inviteType === 'staff_join_link')
+                    .map((inv) => {
+                      const joinUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/join-school/${inv.id}`;
+                      return (
+                        <div key={inv.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{inv.targetName}</div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              Uses: {inv.usageCount ?? 0}/{inv.maxUses ?? '∞'} · {inv.status} · Exp:{' '}
+                              {(inv.expiresAt || '').slice(0, 10) || '—'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => navigator.clipboard?.writeText(joinUrl)}
+                            >
+                              <Copy className="h-3 w-3" />
+                            </Button>
+                            {inv.status === 'pending' && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={async () => {
+                                  await revokePortalInvite(inv.id);
+                                  await loadPortalSetupData();
+                                  setNotice('Staff registration link revoked.');
+                                }}
+                              >
+                                <Trash2 className="h-3 w-3 text-red-600" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </Card>
           </div>
 
           <Card className="p-5">
@@ -546,6 +791,298 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               ))}
             </Card>
           )}
+
+          {/* Staff Portal Access, Role & Password Security Controls */}
+          <Card className="p-5 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Shield className="h-4 w-4 text-emerald-800 dark:text-emerald-400" />
+                Staff Portal Access &amp; Security Controls
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Suspend, reactivate, update staff roles, or send password reset emails for verified school staff accounts.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                  <tr>
+                    <th className="px-4 py-2.5">Staff Member</th>
+                    <th className="px-4 py-2.5">Assigned Role</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5 text-right">Security Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {schoolMembers.filter((m) => m.role !== 'Parent' && m.role !== 'Student').length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-4 text-center text-slate-500">
+                        No activated staff portal accounts yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    schoolMembers
+                      .filter((m) => m.role !== 'Parent' && m.role !== 'Student')
+                      .map((mem) => (
+                        <tr key={mem.uid}>
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold">{mem.displayName}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{mem.email}</div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Select
+                              className="h-8 w-44 text-xs"
+                              value={mem.role}
+                              disabled={mem.uid === actorUid}
+                              onChange={async (e) => {
+                                await updateSchoolStaffAccess({
+                                  schoolId: school.id,
+                                  memberUid: mem.uid,
+                                  role: e.target.value,
+                                  actorUid,
+                                  actorEmail,
+                                });
+                                await loadPortalSetupData();
+                                setNotice(`Updated role for ${mem.displayName} to ${e.target.value}.`);
+                              }}
+                            >
+                              <option value="School Administrator">School Administrator</option>
+                              <option value="Assistant Administrator">Assistant Administrator</option>
+                              <option value="Teacher">Teacher</option>
+                              <option value="Class Teacher">Class Teacher</option>
+                              <option value="Accountant">Accountant</option>
+                              <option value="Bursar">Bursar</option>
+                              <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                            </Select>
+                          </td>
+                          <td className="px-4 py-2.5 capitalize font-medium">{mem.status}</td>
+                          <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                            {mem.email && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={async () => {
+                                  const msg = await sendMemberPasswordResetEmail(school.id, mem.uid);
+                                  setNotice(msg);
+                                }}
+                              >
+                                <Mail className="h-3.5 w-3.5" /> Reset Password
+                              </Button>
+                            )}
+                            {mem.uid !== actorUid && (
+                              mem.status === 'suspended' ? (
+                                <Button
+                                  size="sm"
+                                  onClick={async () => {
+                                    await updateSchoolStaffAccess({
+                                      schoolId: school.id,
+                                      memberUid: mem.uid,
+                                      employeeId: mem.employeeId,
+                                      status: 'active',
+                                      actorUid,
+                                      actorEmail,
+                                    });
+                                    await loadPortalSetupData();
+                                    setNotice(`Reactivated portal access for ${mem.displayName}.`);
+                                  }}
+                                >
+                                  Reactivate
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={async () => {
+                                    await updateSchoolStaffAccess({
+                                      schoolId: school.id,
+                                      memberUid: mem.uid,
+                                      employeeId: mem.employeeId,
+                                      status: 'suspended',
+                                      actorUid,
+                                      actorEmail,
+                                    });
+                                    await loadPortalSetupData();
+                                    setNotice(`Suspended portal access for ${mem.displayName}.`);
+                                  }}
+                                >
+                                  <PauseCircle className="h-3.5 w-3.5 text-amber-600" /> Suspend
+                                </Button>
+                              )
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Generate Staff Registration Link Modal */}
+          <Modal
+            open={staffLinkModalOpen}
+            onClose={() => setStaffLinkModalOpen(false)}
+            title="Generate Staff Registration Link"
+            subtitle="Configure expiration, usage limit, and compulsory fields for /join-school/ recruitment links"
+            maxWidth="max-w-lg"
+          >
+            <form
+              className="space-y-4 text-xs"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setGeneratingJoinLink(true);
+                try {
+                  const res = await createStaffRegistrationLink({
+                    school,
+                    defaultRole: staffLinkForm.defaultRole,
+                    expiresInDays: staffLinkForm.expiresInDays,
+                    singleUse: staffLinkForm.singleUse,
+                    maxUses: staffLinkForm.singleUse ? 1 : staffLinkForm.maxUses,
+                    requiredFields: staffLinkForm.requiredFields,
+                    createdByUid: actorUid,
+                    actorEmail,
+                  });
+                  setLatestJoinLink(res.joinUrl);
+                  await navigator.clipboard?.writeText(res.joinUrl).catch(() => {});
+                  await loadPortalSetupData();
+                  setStaffLinkModalOpen(false);
+                  setNotice(`Staff registration link generated & copied: ${res.joinUrl}`);
+                } finally {
+                  setGeneratingJoinLink(false);
+                }
+              }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">Link Mode</label>
+                  <Select
+                    value={staffLinkForm.singleUse ? 'single' : 'multi'}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, singleUse: e.target.value === 'single' })}
+                  >
+                    <option value="multi">Multi-Use (Bulk Recruitment)</option>
+                    <option value="single">Single-Use (One Staff Member)</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Link Expiration</label>
+                  <Select
+                    value={staffLinkForm.expiresInDays}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, expiresInDays: Number(e.target.value) })}
+                  >
+                    <option value={1}>1 Day (24 Hours)</option>
+                    <option value={7}>7 Days</option>
+                    <option value={14}>14 Days</option>
+                    <option value={30}>30 Days</option>
+                  </Select>
+                </div>
+                {!staffLinkForm.singleUse && (
+                  <div>
+                    <label className="block font-medium mb-1">Maximum Submissions</label>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={500}
+                      value={staffLinkForm.maxUses}
+                      onChange={(e) => setStaffLinkForm({ ...staffLinkForm, maxUses: Number(e.target.value) })}
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block font-medium mb-1">Default Role Hint</label>
+                  <Select
+                    value={staffLinkForm.defaultRole}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, defaultRole: e.target.value as PortalInvite['role'] })}
+                  >
+                    <option value="Teacher">Teacher</option>
+                    <option value="Class Teacher">Class Teacher</option>
+                    <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                    <option value="Accountant">Accountant</option>
+                  </Select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium mb-1.5">Compulsory Fields on Staff Application Form</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { key: 'photoUrl', label: 'Profile Photo' },
+                    { key: 'dateOfBirth', label: 'Date of Birth' },
+                    { key: 'address', label: 'Residential Address' },
+                    { key: 'staffIdCode', label: 'Existing Staff ID' },
+                    { key: 'qualification', label: 'Qualification' },
+                  ].map((fld) => {
+                    const checked = staffLinkForm.requiredFields.includes(fld.key);
+                    return (
+                      <label key={fld.key} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setStaffLinkForm({
+                              ...staffLinkForm,
+                              requiredFields: e.target.checked
+                                ? [...staffLinkForm.requiredFields, fld.key]
+                                : staffLinkForm.requiredFields.filter((x) => x !== fld.key),
+                            })
+                          }
+                        />
+                        <span>{fld.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" onClick={() => setStaffLinkModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={generatingJoinLink}>
+                  {generatingJoinLink ? 'Generating...' : 'Create Registration Link'}
+                </Button>
+              </div>
+            </form>
+          </Modal>
+
+          {/* Reject Staff Application Reason Modal */}
+          <Modal
+            open={Boolean(rejectingStaffApp)}
+            onClose={() => setRejectingStaffApp(null)}
+            title={`Reject Staff Application · ${rejectingStaffApp?.fullName || ''}`}
+            maxWidth="max-w-md"
+          >
+            {rejectingStaffApp && (
+              <div className="space-y-3 text-xs">
+                <Textarea
+                  placeholder="Optional reason for rejecting this staff application..."
+                  value={staffRejectReason}
+                  onChange={(e) => setStaffRejectReason(e.target.value)}
+                />
+                <div className="flex justify-end gap-2">
+                  <Button variant="outline" onClick={() => setRejectingStaffApp(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="danger"
+                    onClick={async () => {
+                      await rejectStaffApplication({
+                        school,
+                        application: rejectingStaffApp,
+                        reason: staffRejectReason.trim(),
+                        actorUid,
+                        actorEmail,
+                      });
+                      setRejectingStaffApp(null);
+                      await loadPortalSetupData();
+                      setNotice(`Rejected staff application for ${rejectingStaffApp.fullName}.`);
+                    }}
+                  >
+                    Confirm Reject
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Modal>
         </div>
       )}
 
@@ -1045,6 +1582,49 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 }}
               >
                 Save SMS Sender Settings
+              </Button>
+            </div>
+
+            <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
+              <h3 className="text-sm font-semibold">Payment Collection Merchant Identifiers</h3>
+              <p className="text-[11px] text-slate-500">
+                Public merchant routing IDs for fee collections (API secret keys remain strictly in server environment variables).
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Hubtel Merchant POS Sales ID
+                  </label>
+                  <Input
+                    placeholder="e.g. 2021234"
+                    value={hubtelPosId}
+                    onChange={(e) => setHubtelPosId(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    MTN MoMo Merchant Code / Paybill
+                  </label>
+                  <Input
+                    placeholder="Optional reference code"
+                    value={momoMerchantCode}
+                    onChange={(e) => setMomoMerchantCode(e.target.value)}
+                  />
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await updateSchoolProfile(school.id, {
+                    hubtelPosId: hubtelPosId.trim(),
+                    momoMerchantCode: momoMerchantCode.trim(),
+                  });
+                  await logAuditEvent(school.id, actorUid, actorEmail, 'PAYMENT_SETTINGS_UPDATED', 'schools', school.id, 'Updated payment gateway merchant identifiers');
+                  setNotice('Saved school payment gateway merchant identifiers.');
+                }}
+              >
+                Save Payment Gateway IDs
               </Button>
             </div>
 
