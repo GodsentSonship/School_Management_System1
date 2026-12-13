@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
+  Coins,
   CreditCard,
   ExternalLink,
   FileDown,
@@ -32,13 +34,15 @@ import {
   reverseFeePayment,
   sendSchoolSmsDispatch,
 } from '../../services/edugapService';
+import { authenticatedFetch } from '../../lib/supabase';
 import {
   downloadFinancialStatementPdf,
   downloadInvoicePdf,
   downloadReceiptPdf,
 } from '../../lib/pdfService';
 import { exportToExcel, formatDate, formatMoney, getInitials } from '../../lib/utils';
-import { Button, Card, Input, Modal, Select } from '../ui/Primitives';
+import { Button, Card, Input, Select, Textarea } from '../ui/Primitives';
+import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 
 interface FeesAccountingModuleProps {
   mode: 'fees' | 'accounting';
@@ -80,10 +84,12 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Fee Structure form
+  const [showAddFeePage, setShowAddFeePage] = useState(false);
+  const [showAddExpensePage, setShowAddExpensePage] = useState(false);
   const [feeForm, setFeeForm] = useState({ name: '', category: 'Tuition' as FeeStructure['category'], amount: 500 });
 
-  // Student Invoice Modal
-  const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  // Student Invoice Full-Page Form
+  const [showInvoicePage, setShowInvoicePage] = useState(false);
   const [invTargetStudentId, setInvTargetStudentId] = useState(students[0]?.id || '');
   const [selectedFeeIds, setSelectedFeeIds] = useState<string[]>([]);
   const [invDiscount, setInvDiscount] = useState(0);
@@ -112,6 +118,8 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
 
   // Expense Form
   const [expForm, setExpForm] = useState({ category: 'Utilities', supplierName: '', description: '', amount: 0 });
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const [topUpReason, setTopUpReason] = useState('');
 
   const studentMap = useMemo(() => {
     const m = new Map<string, Student>();
@@ -159,6 +167,7 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
       termId: terms[0]?.id || '',
     });
     setFeeForm({ ...feeForm, name: '' });
+    setShowAddFeePage(false);
     setNotice('Fee item added to structure.');
   };
 
@@ -183,8 +192,10 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
       actorUid,
       actorEmail,
     });
-    setShowInvoiceModal(false);
+    setShowInvoicePage(false);
     setSelectedFeeIds([]);
+    setInvDiscount(0);
+    setInvScholarship(0);
     setNotice(`Issued fee invoice for ${stu.firstName} ${stu.lastName}.`);
   };
 
@@ -211,10 +222,12 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
       const stu = studentMap.get(payInvoice.studentId);
 
       if (isRemoteGateway) {
-        const res = await fetch('/api/payments/initiate', {
+        const res = await authenticatedFetch('/api/payments/initiate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            schoolId: school.id,
+            studentId: payInvoice.studentId,
+            context: 'school_fees',
             method: payMethod,
             amount: payAmount,
             currency: school.currency,
@@ -292,7 +305,16 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
             logRecipientCount: 1,
             logRecipientsPreview: stu.guardianPhone,
           });
-          smsInfo = smsRes.status === 'delivered' ? ' Guardian SMS receipt sent.' : '';
+          smsInfo =
+            smsRes.status === 'delivered'
+              ? ' Guardian SMS receipt sent.'
+              : smsRes.limitReached
+                ? ' SMS quota reached (top up package to send SMS receipt).'
+                : '';
+          if (smsRes.limitReached) {
+            setTopUpReason(smsRes.error || 'SMS limit reached while sending guardian payment receipt.');
+            setTopUpOpen(true);
+          }
         }
         setNotice(`Payment ${ref} verified and posted to student ledger & general ledger.${smsInfo}`);
       }
@@ -310,10 +332,12 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
     setNotice('');
     setVerifyingPaymentId(pay.id);
     try {
-      const res = await fetch('/api/payments/verify', {
+      const res = await authenticatedFetch('/api/payments/verify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          schoolId: school.id,
+          studentId: pay.studentId,
+          context: 'school_fees',
           method: pay.method,
           reference: pay.reference,
           providerReference: pay.providerReference,
@@ -343,7 +367,7 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
         });
         const stu = studentMap.get(pay.studentId);
         if (settled && stu?.guardianPhone) {
-          await sendSchoolSmsDispatch({
+          const smsRes = await sendSchoolSmsDispatch({
             school,
             recipients: [stu.guardianPhone],
             message: `Dear ${stu.guardianName}, your ${pay.method} payment of ${formatMoney(pay.amount, school.currency)} for ${stu.firstName} ${stu.lastName} (Ref: ${pay.reference}) is confirmed. Thank you - ${school.name}.`,
@@ -352,6 +376,10 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
             logRecipientCount: 1,
             logRecipientsPreview: stu.guardianPhone,
           });
+          if (smsRes.limitReached) {
+            setTopUpReason(smsRes.error || 'SMS limit reached while sending confirmation receipt.');
+            setTopUpOpen(true);
+          }
         }
         setNotice(`Payment ${pay.reference} confirmed by ${pay.method}! Student invoice balance and ledger updated.`);
       } else if (data.transactionStatus === 'failed') {
@@ -396,8 +424,13 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
       });
       if (res.status === 'delivered') {
         setNotice(`Fee reminder SMS delivered to ${stu.guardianName} (${stu.guardianPhone}).`);
+      } else if (res.limitReached) {
+        const msg = res.error || 'SMS quota limit reached. Purchase an SMS package to send reminders.';
+        setErrorMsg(msg);
+        setTopUpReason(msg);
+        setTopUpOpen(true);
       } else {
-        setNotice(res.error || 'Fee reminder queued/logged (configure ARKESEL_API_KEY on server for live SMS).');
+        setNotice(res.error || 'Fee reminder queued/logged (configure platform Arkesel SMS API key in Super Admin).');
       }
     } finally {
       setSendingReminderId(null);
@@ -447,8 +480,525 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
       createdBy: actorEmail,
     });
     setExpForm({ category: 'Utilities', supplierName: '', description: '', amount: 0 });
+    setShowAddExpensePage(false);
     setNotice(`Recorded expense ${voucherNumber} and posted double-entry journal.`);
   };
+
+  // Full-Page Financial Forms
+  if (showInvoicePage) {
+    const selectedStu = studentMap.get(invTargetStudentId);
+    const chosenFees = feeStructures.filter((f) => selectedFeeIds.includes(f.id));
+    const subtotal = chosenFees.reduce((sum, f) => sum + Number(f.amount || 0), 0);
+    const netInvoiceTotal = Math.max(0, subtotal - (Number(invDiscount) || 0) - (Number(invScholarship) || 0));
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setShowInvoicePage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Student Invoices
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Issue Student Fee Invoice
+            </h2>
+            <p className="text-xs text-slate-500">
+              Select billable fee items, apply approved discounts or scholarships, and post directly to the student receivable ledger.
+            </p>
+          </div>
+          <div className="text-left sm:text-right">
+            <div className="text-[11px] text-slate-500">Net Payable Total</div>
+            <div className="font-mono text-lg font-bold text-emerald-800 dark:text-emerald-400 tabular-nums">
+              {formatMoney(netInvoiceTotal, school.currency)}
+            </div>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            {errorMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleIssueInvoice} className="space-y-6 max-w-5xl text-xs">
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Student Account Selection</h3>
+              <p className="text-xs text-slate-500">Choose the student whose ledger account will be debited.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-medium mb-1.5">Student *</label>
+                <Select value={invTargetStudentId} onChange={(e) => setInvTargetStudentId(e.target.value)}>
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>{s.firstName} {s.lastName} ({s.studentIdCode})</option>
+                  ))}
+                </Select>
+              </div>
+              {selectedStu && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60 space-y-1">
+                  <div className="font-semibold text-slate-900 dark:text-white">
+                    {selectedStu.firstName} {selectedStu.lastName} · <span className="font-mono">{selectedStu.studentIdCode}</span>
+                  </div>
+                  <div className="text-slate-500">
+                    Class: {classes.find((c) => c.id === selectedStu.classId)?.name || 'Assigned Class'} ({selectedStu.classArm}) · {selectedStu.boardingStatus}
+                  </div>
+                  <div className="text-slate-500">
+                    Guardian: {selectedStu.guardianName} ({selectedStu.guardianPhone})
+                  </div>
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Select Billable Fee Items</h3>
+              <p className="text-xs text-slate-500">Check all tuition and auxiliary fees to include on this invoice.</p>
+            </div>
+            {feeStructures.length === 0 ? (
+              <p className="text-slate-500">No fee items configured yet. Add items under Fee Structures first.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {feeStructures.map((f) => {
+                  const checked = selectedFeeIds.includes(f.id);
+                  return (
+                    <label
+                      key={f.id}
+                      className={`flex items-center justify-between rounded-xl border p-3.5 cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-emerald-600 bg-emerald-50/70 dark:border-emerald-600 dark:bg-emerald-950/30'
+                          : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900/60'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedFeeIds(
+                              e.target.checked
+                                ? [...selectedFeeIds, f.id]
+                                : selectedFeeIds.filter((id) => id !== f.id)
+                            )
+                          }
+                        />
+                        <span>
+                          <span className="block font-semibold text-slate-900 dark:text-white">{f.name}</span>
+                          <span className="text-[11px] text-slate-500">{f.category}</span>
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                        {formatMoney(f.amount, school.currency)}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">03. Discounts, Scholarships &amp; Summary</h3>
+              <p className="text-xs text-slate-500">Apply any approved fee concessions before posting to the general ledger.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-medium mb-1.5">Discount ({school.currency})</label>
+                <Input type="number" min={0} step="0.01" value={invDiscount} onChange={(e) => setInvDiscount(Number(e.target.value))} />
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Scholarship / Bursary Credit ({school.currency})</label>
+                <Input type="number" min={0} step="0.01" value={invScholarship} onChange={(e) => setInvScholarship(Number(e.target.value))} />
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <div className="text-slate-500">Gross Fee Subtotal ({chosenFees.length} items)</div>
+                <div className="mt-1 font-mono text-base font-semibold tabular-nums">{formatMoney(subtotal, school.currency)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Total Waivers / Credits</div>
+                <div className="mt-1 font-mono text-base font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                  - {formatMoney((Number(invDiscount) || 0) + (Number(invScholarship) || 0), school.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Net Invoice Total (Due in 21 days)</div>
+                <div className="mt-1 font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(netInvoiceTotal, school.currency)}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs text-slate-500">Posting creates an official student invoice and balanced general ledger receivable entry.</p>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowInvoicePage(false)}>
+                Cancel &amp; Return
+              </Button>
+              <Button type="submit">
+                <Plus className="h-4 w-4" /> Issue Invoice &amp; Post Ledger
+              </Button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (payInvoice) {
+    const payStu = studentMap.get(payInvoice.studentId);
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setPayInvoice(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Student Invoices
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Record Fee Payment · {payInvoice.invoiceNumber}
+            </h2>
+            <p className="text-xs text-slate-500">
+              Supports Cash, Bank Transfer, MTN Mobile Money, Telecel Cash, AT Money, Paystack &amp; Hubtel with automatic receipting.
+            </p>
+          </div>
+          <div className="text-left sm:text-right">
+            <div className="text-[11px] text-slate-500">Invoice Outstanding Balance</div>
+            <div className="font-mono text-lg font-bold text-amber-600 tabular-nums">
+              {formatMoney(payInvoice.balance, school.currency)}
+            </div>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            {errorMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleRecordPayment} className="space-y-6 max-w-4xl text-xs">
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Student &amp; Invoice Summary</h3>
+              <p className="text-xs text-slate-500">Verify the target invoice balance before collecting funds.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              <div>
+                <div className="text-slate-500">Student</div>
+                <div className="mt-1 font-semibold text-slate-900 dark:text-white">
+                  {payStu ? `${payStu.firstName} ${payStu.lastName}` : payInvoice.studentId}
+                </div>
+                <div className="font-mono text-[11px] text-slate-500">{payStu?.studentIdCode}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Total Billed</div>
+                <div className="mt-1 font-mono font-semibold tabular-nums">{formatMoney(payInvoice.totalAmount, school.currency)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Paid to Date</div>
+                <div className="mt-1 font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(payInvoice.paidAmount, school.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Current Balance Due</div>
+                <div className="mt-1 font-mono font-bold tabular-nums text-amber-600">
+                  {formatMoney(payInvoice.balance, school.currency)}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Payment Method &amp; Transaction Reference</h3>
+              <p className="text-xs text-slate-500">Choose cash, bank deposit, or remote mobile money / gateway collection.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block font-medium mb-1.5">Payment Method *</label>
+                <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as PaymentRecord['method'])}>
+                  {['Cash', 'Bank Transfer', 'MTN Mobile Money', 'Telecel Cash', 'AT Money', 'Paystack', 'Hubtel'].map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="font-medium">Payment Amount ({school.currency}) *</label>
+                  <button
+                    type="button"
+                    onClick={() => setPayAmount(Math.max(0, payInvoice.balance))}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400 cursor-pointer"
+                  >
+                    Fill Full Balance
+                  </button>
+                </div>
+                <Input type="number" step="0.01" min={0.01} required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Unique Receipt / Transaction Ref *</label>
+                <Input required value={payReference} onChange={(e) => setPayReference(e.target.value)} />
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-3">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">03. Guardian Notification &amp; Receipt Dispatch</h3>
+              <p className="text-xs text-slate-500">Send instant SMS confirmation to parent/guardian once payment is verified.</p>
+            </div>
+            <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sendSmsReceipt}
+                onChange={(e) => setSendSmsReceipt(e.target.checked)}
+              />
+              <span>
+                Send guardian SMS payment confirmation via Arkesel once verified
+                {payStu?.guardianPhone ? ` (${payStu.guardianPhone})` : ''}
+              </span>
+            </label>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs text-slate-500">
+              Projected remaining balance after payment:{' '}
+              <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                {formatMoney(Math.max(0, Number(payInvoice.balance || 0) - Number(payAmount || 0)), school.currency)}
+              </strong>
+            </p>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={() => setPayInvoice(null)}>
+                Cancel &amp; Return
+              </Button>
+              <Button type="submit" disabled={submittingPayment}>
+                <CheckCircle2 className="h-4 w-4" />
+                {submittingPayment ? 'Initiating Payment...' : 'Submit & Post Payment'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (reverseTarget) {
+    const revStu = studentMap.get(reverseTarget.studentId);
+    return (
+      <div className="space-y-6">
+        <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setReverseTarget(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Payment Ledger
+          </button>
+          <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+            Audited Payment Reversal · {reverseTarget.reference}
+          </h2>
+          <p className="text-xs text-slate-500">
+            Creates a balanced reversing journal entry, restores the student invoice balance, and logs a permanent audit trail.
+          </p>
+        </div>
+
+        <form onSubmit={handleReversePayment} className="space-y-6 max-w-3xl text-xs">
+          <Card className="p-6 space-y-4">
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                Silent deletion is disabled in EDUGAP. Confirming this reversal will restore{' '}
+                <strong className="font-mono tabular-nums">{formatMoney(reverseTarget.amount, school.currency)}</strong>{' '}
+                back onto {revStu ? `${revStu.firstName} ${revStu.lastName}` : reverseTarget.studentId}&apos;s invoice balance.
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              <div>
+                <div className="text-slate-500">Transaction Reference</div>
+                <div className="mt-1 font-mono font-bold">{reverseTarget.reference}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Payment Method</div>
+                <div className="mt-1 font-semibold">{reverseTarget.method}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Amount to Reverse</div>
+                <div className="mt-1 font-mono font-bold tabular-nums text-red-600">
+                  {formatMoney(reverseTarget.amount, school.currency)}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1.5">Mandatory Audit Reversal Reason *</label>
+              <Textarea
+                required
+                className="min-h-[96px]"
+                placeholder="Document exact reason (e.g. Duplicate bank transfer entry, bounced cheque, wrong student allocation)..."
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+              />
+            </div>
+          </Card>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setReverseTarget(null)}>Cancel &amp; Return</Button>
+            <Button type="submit" variant="danger">Confirm Audited Reversal</Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (showAddFeePage) {
+    return (
+      <div className="space-y-6">
+        <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setShowAddFeePage(false)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Fee Structures
+          </button>
+          <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+            Add Configurable Fee Structure Item
+          </h2>
+          <p className="text-xs text-slate-500">
+            Create reusable fee schedule items in {school.currency} for instant billing on student invoices.
+          </p>
+        </div>
+
+        <form onSubmit={handleAddFeeStructure} className="space-y-6 max-w-3xl text-xs">
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Fee Line Item Details</h3>
+              <p className="text-xs text-slate-500">Specify the official fee title, accounting category, and standard charge.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="sm:col-span-2">
+                <label className="block font-medium mb-1.5">Official Fee Item Name *</label>
+                <Input required placeholder="e.g. Term 1 Tuition Fee, ICT Lab Levy, PTA Dues" value={feeForm.name} onChange={(e) => setFeeForm({ ...feeForm, name: e.target.value })} />
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Fee Category *</label>
+                <Select value={feeForm.category} onChange={(e) => setFeeForm({ ...feeForm, category: e.target.value as FeeStructure['category'] })}>
+                  {['Tuition', 'Admission', 'Registration', 'Examination', 'ICT', 'PTA', 'Development', 'Library', 'Sports', 'Feeding', 'Transport', 'Boarding', 'Uniform', 'Other'].map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Standard Amount ({school.currency}) *</label>
+                <Input type="number" min={1} step="0.01" required value={feeForm.amount} onChange={(e) => setFeeForm({ ...feeForm, amount: Number(e.target.value) })} />
+              </div>
+            </div>
+          </Card>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setShowAddFeePage(false)}>Cancel &amp; Return</Button>
+            <Button type="submit">
+              <Plus className="h-4 w-4" /> Save Fee Structure Item
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (showAddExpensePage) {
+    return (
+      <div className="space-y-6">
+        <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setShowAddExpensePage(false)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Expenditure Vouchers
+          </button>
+          <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+            Record School Expenditure Voucher
+          </h2>
+          <p className="text-xs text-slate-500">
+            Generates a numbered payment voucher and automatically posts a balanced Double-Entry Journal (Dr 5020 / Cr 1020).
+          </p>
+        </div>
+
+        <form onSubmit={handleRecordExpense} className="space-y-6 max-w-4xl text-xs">
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Voucher, Vendor &amp; Payment Details</h3>
+              <p className="text-xs text-slate-500">Enter supplier/payee information, expenditure category, and exact amount disbursed.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-medium mb-1.5">Expense Category *</label>
+                <Select value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
+                  {['Utilities', 'Stationery', 'Maintenance', 'Feeding', 'Fuel & Transport', 'ICT & Internet', 'Other'].map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Supplier / Payee Name *</label>
+                <Input required placeholder="e.g. Electricity Company of Ghana, Stationery Depot" value={expForm.supplierName} onChange={(e) => setExpForm({ ...expForm, supplierName: e.target.value })} />
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Amount Disbursed ({school.currency}) *</label>
+                <Input type="number" step="0.01" min={0.01} required value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: Number(e.target.value) })} />
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Payment Source Account</label>
+                <Input readOnly value="1020 School Bank Account" className="bg-slate-50 dark:bg-slate-950" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium mb-1.5">Detailed Voucher Description *</label>
+                <Textarea
+                  required
+                  className="min-h-[84px]"
+                  placeholder="Describe goods purchased, invoice reference, or services rendered..."
+                  value={expForm.description}
+                  onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60 space-y-1.5">
+              <div className="font-semibold text-slate-900 dark:text-white">Automatic Double-Entry Ledger Posting Preview</div>
+              <div className="flex justify-between">
+                <span>Dr 5020 · Utilities, Supplies &amp; Operations</span>
+                <span className="font-mono tabular-nums">{formatMoney(Number(expForm.amount) || 0, school.currency)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Cr 1020 · School Bank Account</span>
+                <span className="font-mono tabular-nums">{formatMoney(Number(expForm.amount) || 0, school.currency)}</span>
+              </div>
+            </div>
+          </Card>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setShowAddExpensePage(false)}>Cancel &amp; Return</Button>
+            <Button type="submit">
+              <CheckCircle2 className="h-4 w-4" /> Post Expense Voucher
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -538,8 +1088,13 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
         </div>
       )}
       {errorMsg && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-          {errorMsg}
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          {topUpReason && (
+            <Button size="sm" variant="gold" onClick={() => setTopUpOpen(true)}>
+              <Coins className="h-3.5 w-3.5" /> Top Up SMS Package
+            </Button>
+          )}
         </div>
       )}
 
@@ -547,7 +1102,7 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
             <h3 className="text-sm font-semibold">Student Fee Accounts &amp; Invoices</h3>
-            <Button size="sm" onClick={() => setShowInvoiceModal(true)}>
+            <Button size="sm" onClick={() => { setErrorMsg(''); setShowInvoicePage(true); }}>
               <Plus className="h-3.5 w-3.5" /> Generate Student Invoice
             </Button>
           </div>
@@ -740,11 +1295,16 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
                                 logRecipientCount: 1,
                                 logRecipientsPreview: stu.guardianPhone,
                               });
-                              setNotice(
-                                smsRes.status === 'delivered'
-                                  ? `Payment receipt SMS sent to ${stu.guardianPhone}.`
-                                  : smsRes.error || 'SMS receipt logged (requires ARKESEL_API_KEY).'
-                              );
+                              if (smsRes.status === 'delivered') {
+                                setNotice(`Payment receipt SMS sent to ${stu.guardianPhone}.`);
+                              } else if (smsRes.limitReached) {
+                                const msg = smsRes.error || 'SMS quota limit reached. Top up an SMS package to send receipts.';
+                                setErrorMsg(msg);
+                                setTopUpReason(msg);
+                                setTopUpOpen(true);
+                              } else {
+                                setNotice(smsRes.error || 'SMS receipt logged (requires central Arkesel API key).');
+                              }
                             }}
                           >
                             <MessageSquare className="h-3.5 w-3.5" /> SMS Receipt
@@ -770,17 +1330,15 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
 
       {tab === 'structures' && (
         <Card className="p-6 space-y-4">
-          <h3 className="text-base font-semibold">Configurable Fee Items ({school.currency})</h3>
-          <form onSubmit={handleAddFeeStructure} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-            <Input placeholder="Fee Name" value={feeForm.name} onChange={(e) => setFeeForm({ ...feeForm, name: e.target.value })} />
-            <Select value={feeForm.category} onChange={(e) => setFeeForm({ ...feeForm, category: e.target.value as FeeStructure['category'] })}>
-              {['Tuition', 'Admission', 'Registration', 'Examination', 'ICT', 'PTA', 'Development', 'Library', 'Sports', 'Feeding', 'Transport', 'Boarding', 'Uniform', 'Other'].map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </Select>
-            <Input type="number" placeholder="Amount" value={feeForm.amount} onChange={(e) => setFeeForm({ ...feeForm, amount: Number(e.target.value) })} />
-            <Button type="submit">Add Fee Item</Button>
-          </form>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold">Configurable Fee Items ({school.currency})</h3>
+              <p className="text-xs text-slate-500">Standard fee items available when issuing student invoices</p>
+            </div>
+            <Button size="sm" onClick={() => setShowAddFeePage(true)}>
+              <Plus className="h-3.5 w-3.5" /> New Fee Item
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {feeStructures.map((f) => (
               <div key={f.id} className="flex items-center justify-between py-2.5 text-sm">
@@ -825,18 +1383,15 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
 
       {tab === 'expenses' && (
         <Card className="p-6 space-y-4">
-          <h3 className="text-base font-semibold">Expenditure &amp; Supplier Vouchers</h3>
-          <form onSubmit={handleRecordExpense} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-            <Select value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}>
-              {['Utilities', 'Stationery', 'Maintenance', 'Feeding', 'Fuel & Transport', 'ICT & Internet', 'Other'].map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </Select>
-            <Input placeholder="Supplier" value={expForm.supplierName} onChange={(e) => setExpForm({ ...expForm, supplierName: e.target.value })} />
-            <Input placeholder="Description" value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} />
-            <Input type="number" placeholder="Amount" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: Number(e.target.value) })} />
-            <Button type="submit">Post Expense</Button>
-          </form>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold">Expenditure &amp; Supplier Vouchers</h3>
+              <p className="text-xs text-slate-500">Approved disbursements posted automatically to general ledger</p>
+            </div>
+            <Button size="sm" onClick={() => setShowAddExpensePage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Record Expense Voucher
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {expenses.map((ex) => (
               <div key={ex.id} className="flex items-center justify-between py-2.5 text-xs">
@@ -935,122 +1490,17 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
         </Card>
       )}
 
-      {/* Generate Invoice Modal */}
-      <Modal open={showInvoiceModal} onClose={() => setShowInvoiceModal(false)} title="Issue Student Fee Invoice">
-        <form onSubmit={handleIssueInvoice} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium mb-1">Select Student</label>
-            <Select value={invTargetStudentId} onChange={(e) => setInvTargetStudentId(e.target.value)}>
-              {students.map((s) => (
-                <option key={s.id} value={s.id}>{s.firstName} {s.lastName} ({s.studentIdCode})</option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Select Fee Items</label>
-            <div className="space-y-1.5 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-3 dark:border-slate-800">
-              {feeStructures.map((f) => (
-                <label key={f.id} className="flex items-center justify-between text-xs cursor-pointer">
-                  <span className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={selectedFeeIds.includes(f.id)}
-                      onChange={(e) =>
-                        setSelectedFeeIds(
-                          e.target.checked
-                            ? [...selectedFeeIds, f.id]
-                            : selectedFeeIds.filter((id) => id !== f.id)
-                        )
-                      }
-                    />
-                    {f.name}
-                  </span>
-                  <span className="font-mono tabular-nums">{formatMoney(f.amount, school.currency)}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium mb-1">Discount</label>
-              <Input type="number" value={invDiscount} onChange={(e) => setInvDiscount(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Scholarship Credit</label>
-              <Input type="number" value={invScholarship} onChange={(e) => setInvScholarship(Number(e.target.value))} />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setShowInvoiceModal(false)}>Cancel</Button>
-            <Button type="submit">Issue Invoice &amp; Post Ledger</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Record Payment Modal */}
-      <Modal
-        open={Boolean(payInvoice)}
-        onClose={() => setPayInvoice(null)}
-        title={`Record Payment · ${payInvoice?.invoiceNumber || ''}`}
-        subtitle="Supports Cash, Bank Transfer, MTN MoMo, Telecel Cash, AT Money, Paystack & Hubtel"
-      >
-        <form onSubmit={handleRecordPayment} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium mb-1">Payment Method</label>
-            <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as PaymentRecord['method'])}>
-              {['Cash', 'Bank Transfer', 'MTN Mobile Money', 'Telecel Cash', 'AT Money', 'Paystack', 'Hubtel'].map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Amount ({school.currency})</label>
-            <Input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Unique Transaction Reference</label>
-            <Input required value={payReference} onChange={(e) => setPayReference(e.target.value)} />
-          </div>
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sendSmsReceipt}
-              onChange={(e) => setSendSmsReceipt(e.target.checked)}
-            />
-            <span>Send guardian SMS payment confirmation via Arkesel once verified</span>
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setPayInvoice(null)}>Cancel</Button>
-            <Button type="submit" disabled={submittingPayment}>
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {submittingPayment ? 'Initiating...' : 'Submit Payment'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Reverse Payment Modal */}
-      <Modal
-        open={Boolean(reverseTarget)}
-        onClose={() => setReverseTarget(null)}
-        title={`Reverse Payment ${reverseTarget?.reference || ''}`}
-        subtitle="Creates a balanced reversing journal entry and permanent audit log"
-      >
-        <form onSubmit={handleReversePayment} className="space-y-4">
-          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-            <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>Reversing this transaction restores the student&apos;s invoice balance and marks the payment as reversed.</span>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Mandatory Reversal Reason *</label>
-            <Input required placeholder="e.g. Duplicate bank entry or bounced cheque" value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setReverseTarget(null)}>Cancel</Button>
-            <Button type="submit" variant="danger">Confirm Reversal</Button>
-          </div>
-        </form>
-      </Modal>
+      <SmsTopUpModal
+        open={topUpOpen}
+        onClose={() => setTopUpOpen(false)}
+        school={school}
+        triggerReason={topUpReason}
+        onSuccess={(newCredits, newLimit) => {
+          setErrorMsg('');
+          setTopUpReason('');
+          setNotice(`SMS package credited! Available SMS credits: ${newCredits} / ${newLimit}.`);
+        }}
+      />
     </div>
   );
 };

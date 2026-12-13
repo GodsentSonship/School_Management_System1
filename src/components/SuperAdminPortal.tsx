@@ -8,7 +8,9 @@ import {
   Database,
   Eye,
   FileCheck2,
+  KeyRound,
   Megaphone,
+  MessageSquare,
   PauseCircle,
   Pencil,
   Plus,
@@ -25,12 +27,14 @@ import type {
   ModuleKey,
   PatronageLead,
   PlatformActivity,
+  PlatformGatewaySettingsStatus,
   PlatformPricingRules,
   PortalInvite,
   PricingModelType,
   School,
   SchoolApplication,
   SchoolApplicationStatus,
+  SmsTopUpPackage,
   SubscriptionPlanConfig,
   SubscriptionPlanId,
   SubscriptionStatus,
@@ -42,7 +46,9 @@ import {
   approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
   createPortalInvite,
+  DEFAULT_SMS_TOPUP_PACKAGES,
   fetchPlatformAggregateCounts,
+  getPlatformGatewaySettings,
   importMigratedSnapshot,
   listAllSchoolsForAdmin,
   listAllUsersForAdmin,
@@ -53,11 +59,13 @@ import {
   listSupportTickets,
   revokePortalInvite,
   savePlatformConfig,
+  savePlatformGatewaySettings,
   suspendOrReactivateSchool,
   updatePatronageLeadStatus,
   updateSchoolApplicationStatus,
   updateSchoolCustomPrice,
   updateSchoolProfile,
+  updateSchoolSmsQuota,
   updateSupportTicketStatus,
   updateUserStatusByAdmin,
 } from '../services/edugapService';
@@ -71,6 +79,7 @@ interface SuperAdminPortalProps {
   defaultTrialDays: number;
   actorUid: string;
   actorEmail?: string;
+  setupWarning?: string;
   onRefreshConfig: () => Promise<void>;
   onOpenSchool: (school: School) => void;
   onRegisterNewSchool: () => void;
@@ -83,6 +92,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   defaultTrialDays,
   actorUid,
   actorEmail = 'godsentbuz@gmail.com',
+  setupWarning = '',
   onRefreshConfig,
   onOpenSchool,
   onRegisterNewSchool,
@@ -116,7 +126,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     schoolCode: string;
     activationUrl: string;
     activationCode: string;
+    temporaryPassword?: string;
     smsStatus: string;
+    emailStatus?: string;
   } | null>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [leads, setLeads] = useState<PatronageLead[]>([]);
@@ -128,6 +140,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     paystack?: boolean;
     hubtel?: boolean;
     mtnMomo?: boolean;
+    gatewaySchemaReady?: boolean;
     modes?: {
       arkeselSandbox?: boolean;
       paystackMode?: string;
@@ -148,6 +161,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [priceModalSchool, setPriceModalSchool] = useState<School | null>(null);
   const [overrideAmountInput, setOverrideAmountInput] = useState('');
 
+  // Per-school SMS Quota & Credit Limit modal
+  const [smsQuotaModalSchool, setSmsQuotaModalSchool] = useState<School | null>(null);
+  const [smsLimitInput, setSmsLimitInput] = useState('100');
+  const [smsCreditsInput, setSmsCreditsInput] = useState('100');
+  const [savingSmsQuota, setSavingSmsQuota] = useState(false);
+
+  // Platform Owner single SMS API Key + Platform Billing Gateways state
+  const [platformGwStatus, setPlatformGwStatus] = useState<PlatformGatewaySettingsStatus | null>(null);
+  const [savingGw, setSavingGw] = useState(false);
+  const [gwSaveAlert, setGwSaveAlert] = useState<{ ok: boolean; text: string } | null>(null);
+  const [gwForm, setGwForm] = useState({
+    arkeselApiKey: '',
+    arkeselSandbox: false,
+    arkeselDefaultSenderId: '',
+    paystackPublicKey: '',
+    paystackSecretKey: '',
+    hubtelClientId: '',
+    hubtelClientSecret: '',
+    hubtelPosId: '',
+    mtnMomoSubKey: '',
+    mtnMomoApiUser: '',
+    mtnMomoApiKey: '',
+    mtnMomoEnvironment: 'sandbox' as 'sandbox' | 'live',
+  });
+
   // Assign School Administrator modal
   const [adminModalSchool, setAdminModalSchool] = useState<School | null>(null);
   const [adminInvites, setAdminInvites] = useState<PortalInvite[]>([]);
@@ -158,6 +196,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     sendSms: true,
   });
   const [latestAdminUrl, setLatestAdminUrl] = useState('');
+  const [latestAdminTempPassword, setLatestAdminTempPassword] = useState('');
+  const [latestAdminNote, setLatestAdminNote] = useState('');
   const [assigningAdmin, setAssigningAdmin] = useState(false);
 
   // Firestore -> Supabase migration importer state
@@ -170,17 +210,28 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     warnings: string[];
   } | null>(null);
 
+  const [loadWarning, setLoadWarning] = useState('');
+
   const loadData = async () => {
     setLoading(true);
+    setLoadWarning('');
     try {
-      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes] = await Promise.all([
-        listAllSchoolsForAdmin(),
+      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes, platGw] = await Promise.all([
+        listAllSchoolsForAdmin().catch((err) => {
+          setLoadWarning(
+            err instanceof Error
+              ? err.message
+              : 'Database tables may not be initialized yet. Run supabase/migrations/001_edugap_schema_and_rls.sql in Supabase SQL Editor.'
+          );
+          return [] as School[];
+        }),
         listSchoolApplicationsForAdmin().catch(() => [] as SchoolApplication[]),
         listPlatformActivities(30).catch(() => [] as PlatformActivity[]),
-        listSupportTickets(),
+        listSupportTickets().catch(() => [] as SupportTicket[]),
         listAllUsersForAdmin().catch(() => [] as UserProfile[]),
         listPatronageLeadsForAdmin().catch(() => [] as PatronageLead[]),
         fetch('/api/integrations/status').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+        getPlatformGatewaySettings().catch(() => null),
       ]);
       setSchools(allSchools);
       setApplications(allApps);
@@ -189,6 +240,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setUsers(allUsers);
       setLeads(allLeads);
       setGatewayStatus(gwRes as typeof gatewayStatus);
+      if (platGw) {
+        setPlatformGwStatus(platGw);
+        setGwForm((prev) => ({
+          ...prev,
+          arkeselSandbox: platGw.arkeselSandbox,
+          arkeselDefaultSenderId: platGw.arkeselDefaultSenderId || '',
+          paystackPublicKey: platGw.billing.paystackPublicKey || '',
+          hubtelPosId: platGw.billing.hubtelPosId || '',
+          mtnMomoEnvironment: platGw.billing.mtnMomoEnvironment || 'sandbox',
+        }));
+      }
       fetchPlatformAggregateCounts(allSchools).then(setAggregates).catch(() => {});
     } finally {
       setLoading(false);
@@ -266,11 +328,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         schoolCode: res.school.schoolCode,
         activationUrl: res.activationUrl,
         activationCode: res.activationCode,
+        temporaryPassword: res.temporaryPassword,
         smsStatus: res.smsResult.status,
+        emailStatus: res.emailStatus,
       });
       setReviewingApp(null);
       setStatusMessage(
-        `Approved ${res.school.name} (${res.school.schoolCode}). Administrator activation link generated.`
+        `Approved ${res.school.name} (${res.school.schoolCode}). Activation link sent — Email: ${res.emailStatus || 'skipped'}, SMS: ${res.smsResult.status}.`
       );
       await loadData();
     } catch (err) {
@@ -341,9 +405,83 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     await loadData();
   };
 
+  const handleSaveSchoolSmsQuota = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsQuotaModalSchool) return;
+    const parsedLimit = Math.max(0, Math.floor(Number(smsLimitInput) || 0));
+    const parsedCredits = Math.max(0, Math.floor(Number(smsCreditsInput) || 0));
+    setSavingSmsQuota(true);
+    try {
+      const res = await updateSchoolSmsQuota(smsQuotaModalSchool.id, {
+        smsLimit: parsedLimit,
+        smsCredits: parsedCredits,
+      });
+      setStatusMessage(
+        `Updated SMS quota for ${smsQuotaModalSchool.name}: Limit ${res.smsLimit.toLocaleString()} SMS, Available ${res.smsCredits.toLocaleString()} credits.`
+      );
+      setSmsQuotaModalSchool(null);
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to save school SMS quota.');
+    } finally {
+      setSavingSmsQuota(false);
+    }
+  };
+
+  const handleSavePlatformGateways = async (clearFields: string[] = []) => {
+    setSavingGw(true);
+    setStatusMessage('');
+    setGwSaveAlert(null);
+    try {
+      const nextStatus = await savePlatformGatewaySettings({
+        ...(gwForm.arkeselApiKey.trim() ? { arkeselApiKey: gwForm.arkeselApiKey.trim() } : {}),
+        arkeselSandbox: gwForm.arkeselSandbox,
+        ...(gwForm.arkeselDefaultSenderId.trim()
+          ? { arkeselDefaultSenderId: gwForm.arkeselDefaultSenderId.trim() }
+          : {}),
+        ...(gwForm.paystackPublicKey.trim() ? { paystackPublicKey: gwForm.paystackPublicKey.trim() } : {}),
+        ...(gwForm.paystackSecretKey.trim() ? { paystackSecretKey: gwForm.paystackSecretKey.trim() } : {}),
+        ...(gwForm.hubtelClientId.trim() ? { hubtelClientId: gwForm.hubtelClientId.trim() } : {}),
+        ...(gwForm.hubtelClientSecret.trim() ? { hubtelClientSecret: gwForm.hubtelClientSecret.trim() } : {}),
+        ...(gwForm.hubtelPosId.trim() ? { hubtelPosId: gwForm.hubtelPosId.trim() } : {}),
+        ...(gwForm.mtnMomoSubKey.trim() ? { mtnMomoSubKey: gwForm.mtnMomoSubKey.trim() } : {}),
+        ...(gwForm.mtnMomoApiUser.trim() ? { mtnMomoApiUser: gwForm.mtnMomoApiUser.trim() } : {}),
+        ...(gwForm.mtnMomoApiKey.trim() ? { mtnMomoApiKey: gwForm.mtnMomoApiKey.trim() } : {}),
+        mtnMomoEnvironment: gwForm.mtnMomoEnvironment,
+        clearFields,
+      });
+      setPlatformGwStatus(nextStatus);
+      setGwForm((prev) => ({
+        ...prev,
+        arkeselApiKey: '',
+        paystackSecretKey: '',
+        hubtelClientId: '',
+        hubtelClientSecret: '',
+        mtnMomoSubKey: '',
+        mtnMomoApiUser: '',
+        mtnMomoApiKey: '',
+      }));
+      const okMsg =
+        clearFields.length > 0
+          ? 'Cleared selected platform gateway credential(s) from encrypted store.'
+          : 'Saved encrypted Platform Owner SMS API Key and billing gateway credentials.';
+      setGwSaveAlert({ ok: true, text: okMsg });
+      setStatusMessage(okMsg);
+      await loadData();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to save platform gateway credentials.';
+      setGwSaveAlert({ ok: false, text: errMsg });
+      setStatusMessage(errMsg);
+    } finally {
+      setSavingGw(false);
+    }
+  };
+
   const openAssignAdminModal = async (school: School) => {
     setAdminModalSchool(school);
     setLatestAdminUrl('');
+    setLatestAdminTempPassword('');
+    setLatestAdminNote('');
     setAdminInviteForm({
       targetName: school.headteacherName || '',
       targetEmail: school.email || '',
@@ -373,16 +511,27 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         sendSms: adminInviteForm.sendSms && Boolean(adminInviteForm.targetPhone.trim()),
       });
       setLatestAdminUrl(res.signupUrl);
+      setLatestAdminTempPassword(res.temporaryPassword || '');
+      setLatestAdminNote(res.accountDetail || '');
       const list = await listSchoolPortalInvites(adminModalSchool.id);
       setAdminInvites(list);
       const smsNote = res.smsResult
         ? res.smsResult.status === 'delivered'
-          ? ' and sent via SMS'
-          : ' (SMS queued/requires Arkesel key; share the link below)'
+          ? ' · SMS: delivered'
+          : ` · SMS: ${res.smsResult.status}`
+        : '';
+      const emailNote = res.emailResult
+        ? res.emailResult.status === 'sent'
+          ? ' · Email: sent'
+          : ` · Email: ${res.emailResult.status}`
         : '';
       setStatusMessage(
-        `Created School Administrator sign-up invite for ${adminInviteForm.targetName.trim()} at ${adminModalSchool.name}${smsNote}.`
+        `Created School Administrator portal link for ${adminInviteForm.targetName.trim()} at ${adminModalSchool.name}${
+          res.temporaryPassword ? ' with temporary password' : ''
+        }${emailNote}${smsNote}.`
       );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to generate School Administrator invite.');
     } finally {
       setAssigningAdmin(false);
     }
@@ -471,6 +620,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       </div>
 
+      {(setupWarning || loadWarning) && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
+          <div className="font-semibold">Supabase Setup Action Required</div>
+          <p>{setupWarning || loadWarning}</p>
+        </div>
+      )}
+
       {statusMessage && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
           {statusMessage}
@@ -497,8 +653,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <Copy className="h-3.5 w-3.5" /> Copy Admin Link
             </Button>
           </div>
+          {approvedResult.temporaryPassword && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="font-semibold text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
+              <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 font-mono font-bold">
+                {approvedResult.temporaryPassword}
+              </code>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => navigator.clipboard?.writeText(approvedResult.temporaryPassword || '')}
+              >
+                <Copy className="h-3.5 w-3.5" /> Copy Password
+              </Button>
+            </div>
+          )}
           <div className="text-[11px] text-slate-600 dark:text-slate-300">
-            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · SMS Status:{' '}
+            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Email:{' '}
+            <span className="font-mono">{approvedResult.emailStatus || 'skipped'}</span> · SMS:{' '}
             <span className="font-mono">{approvedResult.smsStatus}</span>
           </div>
         </Card>
@@ -767,6 +939,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <div className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                             {formatMoney(quote.finalTotal, 'GHS')} / {s.billingCycle || 'annual'}
                           </div>
+                          <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                            SMS: {s.smsCredits} / {s.smsLimit ?? 100} cr
+                          </div>
                           <div className="text-[11px] text-slate-500">
                             {quote.isOverridden
                               ? 'Custom owner override'
@@ -786,6 +961,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             onClick={() => openAssignAdminModal(s)}
                           >
                             <UserPlus className="h-3.5 w-3.5" /> Assign Admin
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setSmsQuotaModalSchool(s);
+                              setSmsLimitInput(String(s.smsLimit ?? Math.max(100, s.smsCredits)));
+                              setSmsCreditsInput(String(s.smsCredits ?? 100));
+                            }}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" /> SMS Limit
                           </Button>
                           <Button
                             size="sm"
@@ -1199,6 +1385,101 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               ))}
             </div>
           </Card>
+
+          {/* SMS Top-Up Packages (Paid by schools when reaching their SMS limit) */}
+          <Card className="p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">SMS Top-Up Packages (School Self-Service Amounts)</h2>
+                <p className="text-xs text-slate-500">
+                  Set the exact bundle credits and GHS prices offered to schools whenever they hit their assigned SMS limit and trigger a top-up.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const current = editablePricing.smsTopUpPackages || DEFAULT_SMS_TOPUP_PACKAGES;
+                    const nextPkg: SmsTopUpPackage = {
+                      id: `sms_pkg_${Date.now().toString().slice(-5)}`,
+                      name: 'Custom SMS Bundle',
+                      credits: 1000,
+                      priceGhs: 75,
+                    };
+                    setEditablePricing({
+                      ...editablePricing,
+                      smsTopUpPackages: [...current, nextPkg],
+                    });
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add SMS Package
+                </Button>
+                <Button size="sm" onClick={handleSavePackages}>
+                  Save SMS Packages
+                </Button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {(editablePricing.smsTopUpPackages || DEFAULT_SMS_TOPUP_PACKAGES).map((pkg, idx, arr) => (
+                <Card key={pkg.id} className="p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Input
+                      className="h-8 font-semibold"
+                      value={pkg.name}
+                      onChange={(e) => {
+                        const next = [...arr];
+                        next[idx] = { ...pkg, name: e.target.value };
+                        setEditablePricing({ ...editablePricing, smsTopUpPackages: next });
+                      }}
+                    />
+                    {arr.length > 1 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const next = arr.filter((_, i) => i !== idx);
+                          setEditablePricing({ ...editablePricing, smsTopUpPackages: next });
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">SMS Credits</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={pkg.credits}
+                        onChange={(e) => {
+                          const next = [...arr];
+                          next[idx] = { ...pkg, credits: Math.max(1, Number(e.target.value)) };
+                          setEditablePricing({ ...editablePricing, smsTopUpPackages: next });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Top-Up Amount (GHS)</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        step="0.5"
+                        value={pkg.priceGhs}
+                        onChange={(e) => {
+                          const next = [...arr];
+                          next[idx] = { ...pkg, priceGhs: Math.max(1, Number(e.target.value)) };
+                          setEditablePricing({ ...editablePricing, smsTopUpPackages: next });
+                        }}
+                      />
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          </Card>
         </div>
       )}
 
@@ -1312,80 +1593,324 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       )}
 
       {tab === 'gateways' && (
-        <Card className="p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold">Server-Side Gateway Credentials Status</h2>
-              <p className="text-xs text-slate-500">
-                External SMS and payment keys live strictly on the Express backend via environment secrets (`ARKESEL_API_KEY`, `PAYSTACK_SECRET_KEY`, `HUBTEL_CLIENT_ID`, `HUBTEL_CLIENT_SECRET`, `MTN_MOMO_SUBSCRIPTION_KEY`, `MTN_MOMO_API_USER`, `MTN_MOMO_API_KEY`).
+        <div className="space-y-6">
+          {gatewayStatus.gatewaySchemaReady === false && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
+              <div className="font-semibold">Action Required: Encrypted Gateway Vault Table Not Initialized in Supabase</div>
+              <p>
+                Your Supabase database does not have <code className="font-mono font-semibold">public.gateway_secrets</code> yet, so saving keys from this page cannot persist until you run{' '}
+                <code className="font-mono font-semibold">supabase/migrations/002_gateway_secrets_and_sms_topup.sql</code> in your Supabase SQL Editor (or set <code className="font-mono font-semibold">ARKESEL_API_KEY</code> in this server&apos;s environment secrets).
               </p>
             </div>
-            <Button size="sm" variant="outline" onClick={loadData}>
-              <RefreshCw className="h-3.5 w-3.5" /> Re-check Env
-            </Button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              {
-                key: 'arkesel' as const,
-                label: 'Arkesel Bulk SMS',
-                env: 'ARKESEL_API_KEY',
-                modeLabel: gatewayStatus.modes?.arkeselSandbox ? 'Mode: Free Sandbox' : 'Mode: Live SMS',
-              },
-              {
-                key: 'paystack' as const,
-                label: 'Paystack Gateway',
-                env: 'PAYSTACK_SECRET_KEY',
-                modeLabel: `Mode: ${gatewayStatus.modes?.paystackMode || 'unconfigured'}`,
-              },
-              {
-                key: 'hubtel' as const,
-                label: 'Hubtel Payments',
-                env: 'HUBTEL_CLIENT_ID / SECRET',
-                modeLabel: gatewayStatus.modes?.hubtelPosEnvConfigured
-                  ? 'Fallback POS ID: Set'
-                  : 'POS ID: Per-School Settings',
-              },
-              {
-                key: 'mtnMomo' as const,
-                label: 'MTN Mobile Money',
-                env: 'MTN_MOMO_SUBSCRIPTION_KEY / API_USER / API_KEY',
-                modeLabel: `Env: ${gatewayStatus.modes?.mtnMomoEnvironment || 'sandbox'}`,
-              },
-            ].map((gw) => {
-              const configured = Boolean(gatewayStatus[gw.key]);
-              const probe = gatewayProbeResults[gw.key];
-              return (
-                <Card key={gw.key} className="p-4 space-y-2.5 flex flex-col justify-between">
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold">{gw.label}</div>
-                    <div className={`text-xs font-medium ${configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
-                      {configured ? 'Configured on Server' : 'Requires Server Secret'}
+          )}
+
+          {gwSaveAlert && (
+            <div
+              className={`rounded-xl border p-4 text-xs font-medium ${
+                gwSaveAlert.ok
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                  : 'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200'
+              }`}
+            >
+              {gwSaveAlert.text}
+            </div>
+          )}
+
+          {/* Status Overview + Live Auth Probe */}
+          <Card className="p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">Central Platform SMS Key &amp; Billing Gateways</h2>
+                <p className="text-xs text-slate-500">
+                  Configure <strong>one central Arkesel SMS API key</strong> for all schools (schools only choose their Sender ID and buy SMS packages from you). School tuition fee collection uses each school&apos;s own payment keys configured in their School Settings.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={loadData}>
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh Status
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  key: 'arkesel' as const,
+                  label: 'Platform Arkesel SMS',
+                  source: platformGwStatus?.arkeselSource || (gatewayStatus.arkesel ? 'env' : 'none'),
+                  masked: platformGwStatus?.arkeselApiKeyMasked || '',
+                  modeLabel: gatewayStatus.modes?.arkeselSandbox ? 'Mode: Free Sandbox' : 'Mode: Live SMS',
+                },
+                {
+                  key: 'paystack' as const,
+                  label: 'Platform Paystack (Top-Ups)',
+                  source: platformGwStatus?.billing.paystackSource || 'none',
+                  masked: platformGwStatus?.billing.paystackSecretMasked || '',
+                  modeLabel: `Mode: ${platformGwStatus?.billing.paystackMode || gatewayStatus.modes?.paystackMode || 'unconfigured'}`,
+                },
+                {
+                  key: 'hubtel' as const,
+                  label: 'Platform Hubtel (Top-Ups)',
+                  source: platformGwStatus?.billing.hubtelSource || 'none',
+                  masked: platformGwStatus?.billing.hubtelClientSecretMasked || '',
+                  modeLabel: platformGwStatus?.billing.hubtelPosId
+                    ? `POS ID: ${platformGwStatus.billing.hubtelPosId}`
+                    : 'POS ID: Not set',
+                },
+                {
+                  key: 'mtnMomo' as const,
+                  label: 'Platform MTN MoMo (Top-Ups)',
+                  source: platformGwStatus?.billing.mtnMomoSource || 'none',
+                  masked: platformGwStatus?.billing.mtnMomoApiKeyMasked || '',
+                  modeLabel: `Env: ${platformGwStatus?.billing.mtnMomoEnvironment || gatewayStatus.modes?.mtnMomoEnvironment || 'sandbox'}`,
+                },
+              ].map((gw) => {
+                const configured =
+                  Boolean(gatewayStatus[gw.key]) ||
+                  (gw.key === 'arkesel' && Boolean(platformGwStatus?.arkeselConfigured));
+                const probe = gatewayProbeResults[gw.key];
+                return (
+                  <Card key={gw.key} className="p-4 space-y-2.5 flex flex-col justify-between">
+                    <div className="space-y-1">
+                      <div className="text-sm font-semibold">{gw.label}</div>
+                      <div className={`text-xs font-medium ${configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                        {configured ? `Configured (${gw.source})` : 'Not Configured'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">{gw.modeLabel}</div>
+                      {gw.masked && (
+                        <div className="text-[11px] font-mono text-slate-500">Key: {gw.masked}</div>
+                      )}
                     </div>
-                    <div className="text-[11px] text-slate-500">{gw.modeLabel}</div>
-                    <div className="text-[11px] font-mono text-slate-500 break-all">{gw.env}</div>
-                  </div>
-                  <div className="space-y-1.5 pt-1">
+                    <div className="space-y-1.5 pt-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-full"
+                        disabled={probe?.testing}
+                        onClick={() => handleProbeGateway(gw.key)}
+                      >
+                        {probe?.testing ? 'Testing Auth...' : 'Test API Auth'}
+                      </Button>
+                      {probe && !probe.testing && probe.message && (
+                        <p className={`text-[11px] leading-snug ${probe.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
+                          {probe.message}
+                        </p>
+                      )}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          </Card>
+
+          {/* Single Central Arkesel SMS API Key Form */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <Card className="lg:col-span-5 p-6 space-y-4">
+              <div className="flex items-start gap-2.5">
+                <MessageSquare className="h-5 w-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-base font-semibold">Single Platform SMS API Key (Arkesel)</h3>
+                  <p className="text-xs text-slate-500">
+                    Encrypted at rest on the backend. Schools never view or configure an SMS API key—they only set their school&apos;s SMS Sender ID and consume credits up to the limit you assign.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">
+                    Arkesel API Key {platformGwStatus?.arkeselApiKeyMasked ? `(Saved: ${platformGwStatus.arkeselApiKeyMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Paste new ARKESEL_API_KEY to set or rotate"
+                    value={gwForm.arkeselApiKey}
+                    onChange={(e) => setGwForm({ ...gwForm, arkeselApiKey: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Default Fallback Sender ID (Max 11 chars)</label>
+                  <Input
+                    maxLength={11}
+                    placeholder="e.g. EDUGAP"
+                    value={gwForm.arkeselDefaultSenderId}
+                    onChange={(e) =>
+                      setGwForm({
+                        ...gwForm,
+                        arkeselDefaultSenderId: e.target.value.replace(/[^a-zA-Z0-9 ]/g, '').toUpperCase(),
+                      })
+                    }
+                  />
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gwForm.arkeselSandbox}
+                    onChange={(e) => setGwForm({ ...gwForm, arkeselSandbox: e.target.checked })}
+                  />
+                  <span>Enable Arkesel Free Sandbox Mode (test only without live handset delivery)</span>
+                </label>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingGw}
+                    onClick={() => handleSavePlatformGateways()}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {savingGw ? 'Saving...' : 'Save Platform SMS Key'}
+                  </Button>
+                  {platformGwStatus?.arkeselSource === 'database' && (
                     <Button
+                      type="button"
                       size="sm"
                       variant="outline"
-                      className="w-full"
-                      disabled={probe?.testing}
-                      onClick={() => handleProbeGateway(gw.key)}
+                      disabled={savingGw}
+                      onClick={() => handleSavePlatformGateways(['arkeselApiKey'])}
                     >
-                      {probe?.testing ? 'Testing Auth...' : 'Test API Auth'}
+                      Clear DB Key
                     </Button>
-                    {probe && !probe.testing && probe.message && (
-                      <p className={`text-[11px] leading-snug ${probe.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
-                        {probe.message}
-                      </p>
-                    )}
-                  </div>
-                </Card>
-              );
-            })}
+                  )}
+                </div>
+              </div>
+            </Card>
+
+            {/* Platform Owner Billing Gateways (for SMS Top-Ups) */}
+            <Card className="lg:col-span-7 p-6 space-y-4">
+              <div>
+                <h3 className="text-base font-semibold">Platform Billing Gateways (For SMS Package Top-Ups)</h3>
+                <p className="text-xs text-slate-500">
+                  Payments made by schools when buying SMS top-up packages settle directly to these Platform Owner merchant credentials (separate from school student fee accounts).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Paystack Public Key</label>
+                  <Input
+                    placeholder="pk_test_... or pk_live_..."
+                    value={gwForm.paystackPublicKey}
+                    onChange={(e) => setGwForm({ ...gwForm, paystackPublicKey: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    Paystack Secret Key {platformGwStatus?.billing.paystackSecretMasked ? `(${platformGwStatus.billing.paystackSecretMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="sk_test_... or sk_live_..."
+                    value={gwForm.paystackSecretKey}
+                    onChange={(e) => setGwForm({ ...gwForm, paystackSecretKey: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    Hubtel Client ID {platformGwStatus?.billing.hubtelClientIdMasked ? `(${platformGwStatus.billing.hubtelClientIdMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Enter Hubtel Client ID"
+                    value={gwForm.hubtelClientId}
+                    onChange={(e) => setGwForm({ ...gwForm, hubtelClientId: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    Hubtel Client Secret {platformGwStatus?.billing.hubtelClientSecretMasked ? `(${platformGwStatus.billing.hubtelClientSecretMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Enter Hubtel Client Secret"
+                    value={gwForm.hubtelClientSecret}
+                    onChange={(e) => setGwForm({ ...gwForm, hubtelClientSecret: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Hubtel Merchant POS Sales ID</label>
+                  <Input
+                    placeholder="e.g. 2021234"
+                    value={gwForm.hubtelPosId}
+                    onChange={(e) => setGwForm({ ...gwForm, hubtelPosId: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">MTN MoMo Environment</label>
+                  <Select
+                    value={gwForm.mtnMomoEnvironment}
+                    onChange={(e) => setGwForm({ ...gwForm, mtnMomoEnvironment: e.target.value as 'sandbox' | 'live' })}
+                  >
+                    <option value="sandbox">Sandbox (Free Testing)</option>
+                    <option value="live">Live Production</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    MTN MoMo Subscription Key {platformGwStatus?.billing.mtnMomoSubKeyMasked ? `(${platformGwStatus.billing.mtnMomoSubKeyMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Ocp-Apim-Subscription-Key"
+                    value={gwForm.mtnMomoSubKey}
+                    onChange={(e) => setGwForm({ ...gwForm, mtnMomoSubKey: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    MTN MoMo API User {platformGwStatus?.billing.mtnMomoApiUserMasked ? `(${platformGwStatus.billing.mtnMomoApiUserMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="UUID API User"
+                    value={gwForm.mtnMomoApiUser}
+                    onChange={(e) => setGwForm({ ...gwForm, mtnMomoApiUser: e.target.value })}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1">
+                    MTN MoMo API Key {platformGwStatus?.billing.mtnMomoApiKeyMasked ? `(${platformGwStatus.billing.mtnMomoApiKeyMasked})` : ''}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="MTN MoMo API Key"
+                    value={gwForm.mtnMomoApiKey}
+                    onChange={(e) => setGwForm({ ...gwForm, mtnMomoApiKey: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingGw}
+                  onClick={() => handleSavePlatformGateways()}
+                >
+                  {savingGw ? 'Saving...' : 'Save Platform Billing Gateways'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={savingGw}
+                  onClick={() =>
+                    handleSavePlatformGateways([
+                      'paystackSecretKey',
+                      'hubtelClientId',
+                      'hubtelClientSecret',
+                      'mtnMomoSubKey',
+                      'mtnMomoApiUser',
+                      'mtnMomoApiKey',
+                    ])
+                  }
+                >
+                  Clear DB Billing Keys
+                </Button>
+              </div>
+            </Card>
           </div>
-        </Card>
+        </div>
       )}
 
       {tab === 'migration' && (
@@ -1707,6 +2232,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     <Copy className="h-3.5 w-3.5" /> Copy
                   </Button>
                 </div>
+                {latestAdminTempPassword ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                    <span className="font-semibold text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
+                    <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 font-mono font-bold">
+                      {latestAdminTempPassword}
+                    </code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigator.clipboard?.writeText(latestAdminTempPassword)}
+                    >
+                      <Copy className="h-3 w-3" /> Copy Password
+                    </Button>
+                  </div>
+                ) : latestAdminNote ? (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">{latestAdminNote}</p>
+                ) : null}
               </div>
             )}
 
@@ -1759,6 +2302,61 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               )}
             </div>
           </div>
+        )}
+      </Modal>
+      {/* Per-School SMS Limit & Credits Quota Modal */}
+      <Modal
+        open={Boolean(smsQuotaModalSchool)}
+        onClose={() => setSmsQuotaModalSchool(null)}
+        title={`School SMS Quota & Limit · ${smsQuotaModalSchool?.name || ''}`}
+        subtitle="Set the maximum SMS credit allocation before the school is prompted to purchase a top-up package"
+        maxWidth="max-w-md"
+      >
+        {smsQuotaModalSchool && (
+          <form onSubmit={handleSaveSchoolSmsQuota} className="space-y-4 text-xs">
+            <div className="rounded-lg bg-slate-100 p-3 dark:bg-slate-800 space-y-1">
+              <div>Current Available Credits: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsCredits}</strong></div>
+              <div>Current Assigned Limit: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsLimit ?? 100}</strong></div>
+              <div>Lifetime SMS Sent: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsTotalUsed ?? 0}</strong></div>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">SMS Quota Limit (Max Credits)</label>
+              <Input
+                type="number"
+                min={0}
+                required
+                value={smsLimitInput}
+                onChange={(e) => setSmsLimitInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-medium">Available SMS Credits</label>
+                <button
+                  type="button"
+                  className="text-[11px] text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
+                  onClick={() => setSmsCreditsInput(smsLimitInput)}
+                >
+                  Match Available to Limit
+                </button>
+              </div>
+              <Input
+                type="number"
+                min={0}
+                required
+                value={smsCreditsInput}
+                onChange={(e) => setSmsCreditsInput(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setSmsQuotaModalSchool(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingSmsQuota}>
+                {savingSmsQuota ? 'Saving...' : 'Save SMS Quota'}
+              </Button>
+            </div>
+          </form>
         )}
       </Modal>
     </div>

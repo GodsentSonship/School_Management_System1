@@ -227,19 +227,36 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
     setAuthBusy(true);
     setAuthError('');
     try {
-      const { data, error } = await supabase.auth.refreshSession();
-      if (error && !data.session) {
-        const currentUserRes = await supabase.auth.getUser();
-        if (!currentUserRes.data.user?.email_confirmed_at) {
-          setAuthError('Email not verified yet. Open the confirmation link in your inbox or sign in again.');
-          return;
+      let verifiedUser: User | null = null;
+      const { data: sessData } = await supabase.auth.getSession();
+
+      if (sessData.session) {
+        const { data } = await supabase.auth.refreshSession();
+        verifiedUser = data.user || (await supabase.auth.getUser()).data.user;
+      } else if (authEmail.trim() && authPassword) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim().toLowerCase(),
+          password: authPassword,
+        });
+        if (error) {
+          if (error.message.toLowerCase().includes('email not confirmed')) {
+            setAuthError(
+              'Email not confirmed yet. Click the confirmation link in your inbox first (even if it redirects to localhost:3000, your email will be confirmed — then return here and click Continue).'
+            );
+            return;
+          }
+          throw error;
         }
+        verifiedUser = data.user;
       }
-      const verifiedUser = data.user || (await supabase.auth.getUser()).data.user;
+
       if (!verifiedUser?.email_confirmed_at) {
-        setAuthError('Email not verified yet. Please open your inbox and click the verification link.');
+        setAuthError(
+          'Email not verified yet. Open the confirmation link in your inbox, then click "I Have Verified — Continue" or use "Back to Sign In".'
+        );
         return;
       }
+
       await syncUserProfile({
         uid: verifiedUser.id,
         email: verifiedUser.email || '',
@@ -260,9 +277,14 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
     setAuthBusy(true);
     setAuthError('');
     try {
+      const redirectTo =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/join-school/${encodeURIComponent(token)}`
+          : undefined;
       const { error } = await supabase.auth.resend({
         type: 'signup',
         email: targetEmail,
+        options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
       });
       if (error) throw error;
       setAuthNotice(`Confirmation email re-sent to ${targetEmail}.`);
@@ -369,7 +391,7 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
               Thank you, <strong>{submittedApp.fullName}</strong>. Your staff profile for{' '}
-              <strong>{meta.schoolName}</strong> ({meta.schoolCode}) has been received. Your account remains locked until the School Administrator verifies and approves your registration.
+              <strong>{meta.schoolName}</strong> ({meta.schoolCode}) has been received. Your account remains locked until the School Administrator verifies and approves your registration, at which point your personal portal sign-in link will be sent to your Email and SMS.
             </p>
             <div className="rounded-xl bg-slate-100 dark:bg-slate-900 p-4 text-xs text-left max-w-md mx-auto space-y-1">
               <div><strong>Application ID:</strong> <span className="font-mono">{submittedApp.id}</span></div>
@@ -430,9 +452,14 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 space-y-3">
                     <div className="flex items-start gap-2">
                       <Mail className="h-4 w-4 shrink-0 mt-0.5" />
-                      <div>
+                      <div className="space-y-1">
                         <div className="font-semibold">Confirm your email ({user?.email || authEmail})</div>
-                        <p className="mt-1">Open the confirmation link in your inbox, then click Continue below.</p>
+                        <p>
+                          Open the confirmation link in your inbox, then click <strong>I Have Verified — Continue</strong>.
+                        </p>
+                        <p className="text-[11px] opacity-90">
+                          If the link opens a <code className="font-mono">localhost:3000</code> page, Supabase has already confirmed your email — return here and click Continue or Back to Sign In.
+                        </p>
                       </div>
                     </div>
                     {authError && (
@@ -451,6 +478,18 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                       </Button>
                       <Button size="sm" variant="outline" disabled={authBusy} onClick={handleResendConfirmation}>
                         Resend Link
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={authBusy}
+                        onClick={() => {
+                          setAwaitingVerification(false);
+                          setEmailMode('signin');
+                          setAuthError('');
+                        }}
+                      >
+                        Back to Sign In
                       </Button>
                       <Button
                         size="sm"
@@ -550,179 +589,224 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                 )}
               </Card>
             ) : (
-              /* Step 2: Staff Application Form */
-              <Card className="p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+              /* Step 2: Detailed Multi-Section Staff Registration Form */
+              <div className="space-y-6">
+                <Card className="p-6 flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <h2 className="text-base font-bold">Step 2: Complete Staff Profile Form</h2>
-                    <p className="text-xs text-slate-500">
-                      Signed in as <span className="font-mono">{user?.email}</span>
+                    <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
+                      Step 2: Complete Staff Registration Form
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Signed in as <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{user?.email}</span> · Complete all sections below to submit your profile for School Administrator approval.
                     </p>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={onSignedOut}>
+                  <Button size="sm" variant="outline" onClick={onSignedOut}>
                     <LogOut className="h-3.5 w-3.5" /> Switch Account
                   </Button>
-                </div>
+                </Card>
 
-                <form onSubmit={handleSubmitApplication} className="space-y-4 text-xs">
-                  {/* Profile Photo */}
-                  <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50">
-                    {form.photoUrl ? (
-                      <img
-                        src={form.photoUrl}
-                        alt="Staff preview"
-                        className="h-16 w-16 rounded-xl object-cover border border-slate-200 shrink-0"
-                      />
-                    ) : (
-                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-400 dark:border-slate-700 dark:bg-slate-950">
-                        {form.fullName ? getInitials(form.fullName) : 'PHOTO'}
+                <form onSubmit={handleSubmitApplication} className="space-y-6 text-xs">
+                  {/* Section 01: Profile Photo & Personal Identity */}
+                  <Card className="p-6 space-y-5">
+                    <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                      <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Personal Identity &amp; Profile Photograph</h3>
+                      <p className="text-xs text-slate-500">
+                        Your legal name, photograph, and identification details for staff records and payslips.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/50">
+                      {form.photoUrl ? (
+                        <img
+                          src={form.photoUrl}
+                          alt="Staff preview"
+                          referrerPolicy="no-referrer"
+                          className="h-20 w-20 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-400 dark:border-slate-700 dark:bg-slate-950">
+                          {form.fullName ? getInitials(form.fullName) : 'PHOTO'}
+                        </div>
+                      )}
+                      <div className="space-y-1.5 flex-1 min-w-[200px]">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          Staff Passport / Profile Photograph {isFieldRequired('photoUrl') ? '*' : '(Optional)'}
+                        </div>
+                        <p className="text-slate-500">
+                          Clear headshot portrait on a neutral background for your staff profile and school directory.
+                        </p>
+                        <div className="flex items-center gap-2 pt-1">
+                          <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                            <Camera className="h-3.5 w-3.5" />
+                            <span>{uploadingPhoto ? 'Uploading Photo...' : form.photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                            <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+                          </label>
+                          {form.photoUrl && (
+                            <Button type="button" size="sm" variant="ghost" onClick={() => setForm({ ...form, photoUrl: '' })}>
+                              <Trash2 className="h-3.5 w-3.5" /> Remove
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    )}
-                    <div className="space-y-1.5">
-                      <div className="font-semibold">
-                        Profile Photograph {isFieldRequired('photoUrl') ? '*' : '(Optional)'}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-medium mb-1.5">Full Legal Name *</label>
+                        <Input required placeholder="e.g. Mr. Samuel Osei-Bonsu" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
                       </div>
-                      <div className="flex items-center gap-2">
-                        <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
-                          <Camera className="h-3.5 w-3.5" />
-                          <span>{uploadingPhoto ? 'Uploading...' : form.photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
-                          <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+                      <div>
+                        <label className="block font-medium mb-1.5">Gender *</label>
+                        <Select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as 'Male' | 'Female' })}>
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">
+                          Date of Birth {isFieldRequired('dateOfBirth') ? '*' : '(Optional)'}
                         </label>
-                        {form.photoUrl && (
-                          <Button type="button" size="sm" variant="ghost" onClick={() => setForm({ ...form, photoUrl: '' })}>
-                            <Trash2 className="h-3.5 w-3.5" /> Remove
-                          </Button>
-                        )}
+                        <Input
+                          type="date"
+                          required={isFieldRequired('dateOfBirth')}
+                          value={form.dateOfBirth}
+                          onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">
+                          Existing Staff ID {isFieldRequired('staffIdCode') ? '*' : '(If Already Assigned)'}
+                        </label>
+                        <Input
+                          required={isFieldRequired('staffIdCode')}
+                          placeholder="Optional existing staff ID code"
+                          value={form.staffIdCode}
+                          onChange={(e) => setForm({ ...form, staffIdCode: e.target.value })}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block font-medium mb-1.5">
+                          Residential / Digital Address {isFieldRequired('address') ? '*' : '(Optional)'}
+                        </label>
+                        <Input
+                          required={isFieldRequired('address')}
+                          placeholder="Town, Street / House Number or GhanaPost GPS"
+                          value={form.address}
+                          onChange={(e) => setForm({ ...form, address: e.target.value })}
+                        />
                       </div>
                     </div>
-                  </div>
+                  </Card>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-medium mb-1">Full Name *</label>
-                      <Input required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
+                  {/* Section 02: Contact Information */}
+                  <Card className="p-6 space-y-4">
+                    <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                      <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Contact &amp; Notification Details</h3>
+                      <p className="text-xs text-slate-500">
+                        Used by the school administration for official communications and account security alerts.
+                      </p>
                     </div>
-                    <div>
-                      <label className="block font-medium mb-1">Gender *</label>
-                      <Select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as 'Male' | 'Female' })}>
-                        <option value="Male">Male</option>
-                        <option value="Female">Female</option>
-                      </Select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-medium mb-1.5">Mobile Phone / WhatsApp Number *</label>
+                        <Input
+                          required
+                          placeholder="e.g. +233 24 400 0000"
+                          value={form.phone}
+                          onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">Official / Login Email Address *</label>
+                        <Input
+                          type="email"
+                          required
+                          placeholder="staff@school.edu.gh"
+                          value={form.email}
+                          onChange={(e) => setForm({ ...form, email: e.target.value })}
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block font-medium mb-1">
-                        Date of Birth {isFieldRequired('dateOfBirth') ? '*' : ''}
-                      </label>
-                      <Input
-                        type="date"
-                        required={isFieldRequired('dateOfBirth')}
-                        value={form.dateOfBirth}
-                        onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
-                      />
+                  </Card>
+
+                  {/* Section 03: Role, Department & Qualifications */}
+                  <Card className="p-6 space-y-4">
+                    <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                      <h3 className="text-base font-bold text-slate-950 dark:text-white">03. Employment Category, Role &amp; Qualifications</h3>
+                      <p className="text-xs text-slate-500">
+                        Specify your staff category, primary department, role title, and highest academic qualification.
+                      </p>
                     </div>
-                    <div>
-                      <label className="block font-medium mb-1">Phone Number *</label>
-                      <Input
-                        required
-                        placeholder="e.g. 0244000000"
-                        value={form.phone}
-                        onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-medium mb-1.5">Employment Category *</label>
+                        <Select
+                          value={form.employmentCategory}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              employmentCategory: e.target.value as 'Teaching' | 'Non-Teaching',
+                            })
+                          }
+                        >
+                          <option value="Teaching">Teaching Staff</option>
+                          <option value="Non-Teaching">Non-Teaching / Administrative Staff</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">Department / Unit *</label>
+                        <Input
+                          required
+                          placeholder="e.g. Mathematics, Primary, Finance, Library"
+                          value={form.department}
+                          onChange={(e) => setForm({ ...form, department: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">Position / Role Title *</label>
+                        <Input
+                          required
+                          placeholder="e.g. Subject Teacher, Class Teacher, Bursar"
+                          value={form.position}
+                          onChange={(e) => setForm({ ...form, position: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1.5">
+                          Highest Academic / Professional Qualification {isFieldRequired('qualification') ? '*' : '(Optional)'}
+                        </label>
+                        <Input
+                          required={isFieldRequired('qualification')}
+                          placeholder="e.g. B.Ed Mathematics, HND Accounting, Diploma in Education"
+                          value={form.qualification}
+                          onChange={(e) => setForm({ ...form, qualification: e.target.value })}
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block font-medium mb-1">Email Address *</label>
-                      <Input
-                        type="email"
-                        required
-                        value={form.email}
-                        onChange={(e) => setForm({ ...form, email: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">
-                        Staff ID (If Assigned) {isFieldRequired('staffIdCode') ? '*' : ''}
-                      </label>
-                      <Input
-                        required={isFieldRequired('staffIdCode')}
-                        placeholder="Optional existing staff ID"
-                        value={form.staffIdCode}
-                        onChange={(e) => setForm({ ...form, staffIdCode: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">Employment Category *</label>
-                      <Select
-                        value={form.employmentCategory}
-                        onChange={(e) =>
-                          setForm({
-                            ...form,
-                            employmentCategory: e.target.value as 'Teaching' | 'Non-Teaching',
-                          })
-                        }
-                      >
-                        <option value="Teaching">Teaching Staff</option>
-                        <option value="Non-Teaching">Non-Teaching Staff</option>
-                      </Select>
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">Department *</label>
-                      <Input
-                        required
-                        placeholder="e.g. Mathematics, Primary, Finance"
-                        value={form.department}
-                        onChange={(e) => setForm({ ...form, department: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">Position / Role Title *</label>
-                      <Input
-                        required
-                        placeholder="e.g. Subject Teacher, Bursar"
-                        value={form.position}
-                        onChange={(e) => setForm({ ...form, position: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">
-                        Highest Qualification {isFieldRequired('qualification') ? '*' : ''}
-                      </label>
-                      <Input
-                        required={isFieldRequired('qualification')}
-                        placeholder="e.g. B.Ed Science, HND Accounting"
-                        value={form.qualification}
-                        onChange={(e) => setForm({ ...form, qualification: e.target.value })}
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block font-medium mb-1">
-                        Residential Address {isFieldRequired('address') ? '*' : ''}
-                      </label>
-                      <Input
-                        required={isFieldRequired('address')}
-                        placeholder="Town, Street / House Address"
-                        value={form.address}
-                        onChange={(e) => setForm({ ...form, address: e.target.value })}
-                      />
-                    </div>
-                  </div>
+                  </Card>
 
                   {submitError && (
-                    <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
                       {submitError}
                     </div>
                   )}
 
-                  <div className="flex justify-end gap-2 pt-2">
-                    <Button type="button" variant="outline" onClick={onExitToHome}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={submitting}>
-                      <CheckCircle2 className="h-4 w-4" />
-                      {submitting ? 'Submitting Registration...' : 'Submit for Admin Approval'}
-                    </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                    <p className="text-xs text-slate-500">
+                      Submitting places your registration in the School Administrator approval queue for portal role activation.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button type="button" variant="outline" onClick={onExitToHome}>
+                        Cancel &amp; Exit
+                      </Button>
+                      <Button type="submit" disabled={submitting}>
+                        <CheckCircle2 className="h-4 w-4" />
+                        {submitting ? 'Submitting Registration...' : 'Submit for Admin Approval'}
+                      </Button>
+                    </div>
                   </div>
                 </form>
-              </Card>
+              </div>
             )}
           </div>
         )}

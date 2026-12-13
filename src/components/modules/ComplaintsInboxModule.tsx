@@ -60,6 +60,8 @@ export const ComplaintsInboxModule: React.FC<ComplaintsInboxModuleProps> = ({
       await updateTenantRecord(school.id, 'complaints', item.id, {
         status: nextStatus,
         adminReply: nextReply,
+        replyByName: school.headteacherName || actorEmail,
+        replyByRole: 'School Administrator',
         resolvedByEmail: actorEmail,
         resolvedAt: new Date().toISOString(),
       });
@@ -146,6 +148,12 @@ export const ComplaintsInboxModule: React.FC<ComplaintsInboxModuleProps> = ({
                       </span>
                     </div>
                     <div className="text-xs text-slate-500">
+                      <strong className="text-[#081B5E] dark:text-blue-400">
+                        {item.recipientType === 'teacher' && item.targetTeacherName
+                          ? `To: ${item.targetTeacherName} (${item.targetTeacherRole || 'Teacher'})`
+                          : 'To: School Administrator'}
+                      </strong>
+                      <span className="mx-1.5" aria-hidden="true">·</span>
                       Parent: <strong className="text-slate-700 dark:text-slate-200">{item.parentName}</strong> ({item.parentPhone || item.submittedByEmail})
                       <span className="mx-1.5" aria-hidden="true">·</span>
                       Student: <strong className="text-slate-700 dark:text-slate-200">{item.studentName}</strong> ({item.studentCode} · {item.className})

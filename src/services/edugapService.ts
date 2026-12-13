@@ -14,8 +14,11 @@ import type {
   Invoice,
   ModuleKey,
   PatronageLead,
+  ParentComplaint,
+  ParentWardContextPayload,
   PaymentRecord,
   PlatformActivity,
+  PlatformGatewaySettingsStatus,
   PlatformPricingRules,
   PortalInvite,
   PricingModelType,
@@ -23,8 +26,11 @@ import type {
   School,
   SchoolApplication,
   SchoolMember,
+  SchoolPaymentGatewayStatus,
   SchoolType,
   SmsLog,
+  SmsTopUpPackage,
+  SmsTopUpRecord,
   StaffApplication,
   Student,
   Subject,
@@ -60,6 +66,13 @@ export const ALL_MODULES: { key: ModuleKey; label: string }[] = [
   { key: 'settings', label: 'System Settings & RBAC' },
 ];
 
+export const DEFAULT_SMS_TOPUP_PACKAGES: SmsTopUpPackage[] = [
+  { id: 'sms_starter_500', name: 'Starter Bundle (500 SMS)', credits: 500, priceGhs: 40 },
+  { id: 'sms_standard_1500', name: 'Standard Bundle (1,500 SMS)', credits: 1500, priceGhs: 110 },
+  { id: 'sms_growth_5000', name: 'Campus Growth (5,000 SMS)', credits: 5000, priceGhs: 325 },
+  { id: 'sms_enterprise_15000', name: 'Institution Mega (15,000 SMS)', credits: 15000, priceGhs: 900 },
+];
+
 export const DEFAULT_PLATFORM_PRICING_RULES: PlatformPricingRules = {
   pricingModel: 'hybrid',
   currency: 'GHS',
@@ -67,6 +80,7 @@ export const DEFAULT_PLATFORM_PRICING_RULES: PlatformPricingRules = {
   perStudentQuarterlyGhs: 8,
   perStudentAnnualGhs: 30,
   smsCreditPriceGhs: 0.08,
+  smsTopUpPackages: DEFAULT_SMS_TOPUP_PACKAGES,
   moduleMonthlyPricesGhs: {
     dashboard: 0,
     students: 40,
@@ -332,6 +346,8 @@ function mapSchoolRow(row: Record<string, unknown>): School {
     dateFormat: String(extra.dateFormat || 'DD/MM/YYYY'),
     timezone: String(extra.timezone || 'Africa/Accra'),
     smsCredits: Number(extra.smsCredits ?? 100),
+    smsLimit: Number(extra.smsLimit ?? Math.max(100, Number(extra.smsCredits ?? 100))),
+    smsTotalUsed: Number(extra.smsTotalUsed ?? 0),
     graceDays: Number(extra.graceDays ?? 7),
     createdAt: toIsoString(row.created_at || extra.createdAt),
     updatedAt: toIsoString(row.updated_at || extra.updatedAt),
@@ -441,11 +457,15 @@ export async function getPlatformConfig(): Promise<{
     if (data) {
       const plans = Array.isArray(data.plans) && data.plans.length ? (data.plans as SubscriptionPlanConfig[]) : DEFAULT_SUBSCRIPTION_PLANS;
       const rawRules = (data.pricing_rules || {}) as Partial<PlatformPricingRules>;
+      const rawTopUpPkgs = Array.isArray(rawRules.smsTopUpPackages) && rawRules.smsTopUpPackages.length > 0
+        ? rawRules.smsTopUpPackages
+        : DEFAULT_SMS_TOPUP_PACKAGES;
       return {
         plans,
         pricingRules: {
           ...DEFAULT_PLATFORM_PRICING_RULES,
           ...rawRules,
+          smsTopUpPackages: rawTopUpPkgs,
           moduleMonthlyPricesGhs: {
             ...DEFAULT_PLATFORM_PRICING_RULES.moduleMonthlyPricesGhs,
             ...(rawRules.moduleMonthlyPricesGhs || {}),
@@ -505,9 +525,16 @@ export async function hydrateSupabaseSession(displayName?: string): Promise<{
     schools?: School[];
     memberships?: SchoolMember[];
     error?: string;
+    code?: string;
   };
   if (!res.ok || !payload.profile) {
-    throw new Error(payload.error || 'Failed to synchronize Supabase session.');
+    const err = new Error(payload.error || 'Failed to synchronize Supabase session.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = payload.code;
+    throw err;
   }
   return {
     profile: payload.profile,
@@ -533,9 +560,84 @@ export async function verifyPlatformOwnerSession(): Promise<{ ok: boolean; owner
   });
   const payload = (await res.json()) as { ok?: boolean; ownerEmail?: string; error?: string };
   if (!res.ok || !payload.ok) {
-    throw new Error(payload.error || 'Platform Owner access denied.');
+    const err = new Error(payload.error || 'Platform Owner access denied.') as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return { ok: true, ownerEmail: payload.ownerEmail };
+}
+
+export async function checkOwnerInitAllowed(email?: string): Promise<{
+  allowed: boolean;
+  ownerAccountExists: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/auth/owner-init-check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email || '' }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as {
+    allowed?: boolean;
+    ownerAccountExists?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !payload.allowed) {
+    return {
+      allowed: false,
+      ownerAccountExists: Boolean(payload.ownerAccountExists),
+      error:
+        payload.error ||
+        'An application owner already exists. Creating another owner account is permanently disabled.',
+    };
+  }
+  return { allowed: true, ownerAccountExists: false };
+}
+
+export async function dispatchInviteEmail(params: {
+  schoolId: string;
+  inviteId: string;
+  email: string;
+  fullName?: string;
+  role?: string;
+  signupUrl?: string;
+}): Promise<{ status: 'sent' | 'skipped' | 'failed'; detail?: string }> {
+  const cleanEmail = (params.email || '').trim();
+  if (!cleanEmail) {
+    return { status: 'skipped', detail: 'No email provided' };
+  }
+  try {
+    const res = await authenticatedFetch('/api/invites/dispatch-email', {
+      method: 'POST',
+      body: JSON.stringify({
+        schoolId: params.schoolId,
+        inviteId: params.inviteId,
+        email: cleanEmail,
+        fullName: params.fullName,
+        role: params.role,
+        signupUrl: params.signupUrl,
+      }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      status?: 'sent' | 'skipped' | 'failed';
+      detail?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { status: 'failed', detail: payload.error || payload.detail || `HTTP ${res.status}` };
+    }
+    return {
+      status: payload.status || 'sent',
+      detail: payload.detail,
+    };
+  } catch (err) {
+    return {
+      status: 'failed',
+      detail: err instanceof Error ? err.message : 'Email dispatch failed',
+    };
+  }
 }
 
 export async function getSchoolMemberProfile(schoolId: string, uid: string): Promise<SchoolMember | null> {
@@ -616,6 +718,7 @@ export async function sendPlatformSmsNotification(params: {
   recipients: string[];
   message: string;
   senderId?: string;
+  applicationReference?: string;
 }): Promise<{ status: SmsLog['status']; error?: string }> {
   const cleanedSenderId =
     (params.senderId || 'EDUGAP').replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase() || 'EDUGAP';
@@ -624,13 +727,22 @@ export async function sendPlatformSmsNotification(params: {
     return { status: 'failed', error: 'No valid phone recipients supplied.' };
   }
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // Unauthenticated public onboarding fallback relies on applicationReference check on server
+    }
     const res = await fetch('/api/sms/send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         senderId: cleanedSenderId,
         recipients: validRecipients,
         message: params.message.trim(),
+        applicationReference: params.applicationReference,
       }),
     });
     const payload = (await res.json()) as { configured?: boolean; error?: string };
@@ -647,6 +759,119 @@ export async function sendPlatformSmsNotification(params: {
   }
 }
 
+export interface SenderSyncResponse {
+  configured: boolean;
+  senderId: string;
+  status?: School['smsSenderStatus'];
+  registered?: boolean;
+  approved?: boolean;
+  autoSubmitted?: boolean;
+  newlyApproved?: boolean;
+  verificationStatus?: string;
+  defaultSenderId?: string;
+  message: string;
+}
+
+export async function checkSchoolSenderIdStatus(
+  schoolId: string,
+  senderId: string
+): Promise<SenderSyncResponse> {
+  const res = await authenticatedFetch('/api/sms/sender-status', {
+    method: 'POST',
+    body: JSON.stringify({ schoolId, senderId }),
+  });
+  const data = (await res.json()) as SenderSyncResponse & { error?: string };
+  return {
+    configured: Boolean(data.configured),
+    senderId: data.senderId || senderId,
+    registered: data.registered,
+    approved: data.approved,
+    newlyApproved: data.newlyApproved,
+    verificationStatus: data.verificationStatus,
+    defaultSenderId: data.defaultSenderId,
+    message: data.message || data.error || `Sender check returned HTTP ${res.status}`,
+  };
+}
+
+export async function syncSchoolSenderStatus(
+  schoolId: string,
+  autoRegisterIfMissing = true
+): Promise<SenderSyncResponse> {
+  const res = await authenticatedFetch('/api/sms/sender-sync', {
+    method: 'POST',
+    body: JSON.stringify({ schoolId, autoRegisterIfMissing }),
+  });
+  const data = (await res.json()) as SenderSyncResponse & { error?: string };
+  return {
+    configured: Boolean(data.configured),
+    senderId: data.senderId || '',
+    status: data.status,
+    registered: data.registered,
+    approved: data.approved,
+    autoSubmitted: data.autoSubmitted,
+    newlyApproved: data.newlyApproved,
+    defaultSenderId: data.defaultSenderId,
+    message: data.message || data.error || `Sender sync returned HTTP ${res.status}`,
+  };
+}
+
+export async function registerSchoolSenderId(
+  schoolId: string,
+  senderId: string,
+  description?: string
+): Promise<{ ok: boolean; senderId: string; approved?: boolean; defaultSenderId?: string; message: string }> {
+  const res = await authenticatedFetch('/api/sms/sender-register', {
+    method: 'POST',
+    body: JSON.stringify({ schoolId, senderId, description }),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    senderId?: string;
+    approved?: boolean;
+    defaultSenderId?: string;
+    message?: string;
+    error?: string;
+  };
+  return {
+    ok: Boolean(data.ok),
+    senderId: data.senderId || senderId,
+    approved: data.approved,
+    defaultSenderId: data.defaultSenderId,
+    message: data.message || data.error || `Registration returned HTTP ${res.status}`,
+  };
+}
+
+export async function saveSchoolSmsSettings(
+  schoolId: string,
+  payload: {
+    smsSenderId: string;
+    smsEnabled?: boolean;
+    smsNotificationTargets?: string[];
+  }
+): Promise<{ school?: School; senderSync: SenderSyncResponse }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/sms-settings`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    school?: School;
+    senderSync?: SenderSyncResponse;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to save SMS Sender settings (HTTP ${res.status}).`);
+  }
+  return {
+    school: data.school,
+    senderSync: data.senderSync || {
+      configured: true,
+      senderId: payload.smsSenderId,
+      message: `Saved Sender ID "${payload.smsSenderId}".`,
+    },
+  };
+}
+
 export async function sendSchoolSmsDispatch(params: {
   school: School;
   senderId?: string;
@@ -660,7 +885,18 @@ export async function sendSchoolSmsDispatch(params: {
   relatedStudentId?: string;
   relatedStaffId?: string;
   recipientPhone?: string;
-}): Promise<{ status: SmsLog['status']; error?: string; creditsUsed: number }> {
+}): Promise<{
+  status: SmsLog['status'];
+  error?: string;
+  creditsUsed: number;
+  limitReached?: boolean;
+  remainingCredits?: number;
+  neededCredits?: number;
+  smsLimit?: number;
+  senderIdUsed?: string;
+  fallbackApplied?: boolean;
+  notice?: string;
+}> {
   const cleanedSenderId =
     (params.senderId || params.school.smsSenderId || 'EDUGAP')
       .replace(/[^a-zA-Z0-9 ]/g, '')
@@ -673,29 +909,65 @@ export async function sendSchoolSmsDispatch(params: {
 
   let logStatus: SmsLog['status'] = 'failed';
   let errorMsg: string | undefined;
+  let limitReached = false;
+  let remainingCredits: number | undefined;
+  let neededCredits: number | undefined;
+  let smsLimit: number | undefined;
+  let creditsUsed = 0;
+  let senderIdUsed = cleanedSenderId;
+  let fallbackApplied = false;
+  let dispatchNotice: string | undefined;
 
   try {
-    const res = await fetch('/api/sms/send', {
+    const res = await authenticatedFetch('/api/sms/send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        schoolId: params.school.id,
         senderId: cleanedSenderId,
         ...(params.messages && params.messages.length > 0
           ? { messages: params.messages }
           : { recipients: params.recipients || [], message: params.message || params.logPreviewMessage }),
       }),
     });
-    const payload = (await res.json()) as { configured?: boolean; error?: string };
-    logStatus = res.ok ? 'delivered' : payload.configured === false ? 'requires_credentials' : 'failed';
-    if (!res.ok) {
-      errorMsg = payload.error || 'SMS requires server Arkesel API key configuration.';
+    const payload = (await res.json()) as {
+      configured?: boolean;
+      code?: string;
+      error?: string;
+      creditsUsed?: number;
+      remainingCredits?: number;
+      neededCredits?: number;
+      smsLimit?: number;
+      senderIdUsed?: string;
+      fallbackApplied?: boolean;
+      notice?: string;
+    };
+
+    if (res.status === 402 || payload.code === 'SMS_LIMIT_REACHED') {
+      limitReached = true;
+      logStatus = 'failed';
+      remainingCredits = payload.remainingCredits ?? params.school.smsCredits;
+      neededCredits = payload.neededCredits ?? estimatedCredits;
+      smsLimit = payload.smsLimit ?? (params.school.smsLimit ?? 100);
+      errorMsg =
+        payload.error ||
+        'Your school has reached its SMS limit. Top up an SMS package to continue sending.';
+    } else if (res.ok) {
+      logStatus = 'delivered';
+      creditsUsed = typeof payload.creditsUsed === 'number' ? payload.creditsUsed : estimatedCredits;
+      remainingCredits = payload.remainingCredits;
+      smsLimit = payload.smsLimit;
+      senderIdUsed = payload.senderIdUsed || cleanedSenderId;
+      fallbackApplied = Boolean(payload.fallbackApplied);
+      dispatchNotice = payload.notice;
+    } else {
+      logStatus = payload.configured === false ? 'requires_credentials' : 'failed';
+      errorMsg = payload.error || 'SMS requires Platform Owner Arkesel API key configuration.';
     }
   } catch (err) {
     logStatus = 'failed';
     errorMsg = err instanceof Error ? err.message : 'SMS gateway unreachable';
   }
 
-  const creditsUsed = logStatus === 'delivered' ? estimatedCredits : 0;
   try {
     await createTenantRecord(params.school.id, 'smsLogs', {
       recipientCount: params.logRecipientCount,
@@ -704,13 +976,14 @@ export async function sendSchoolSmsDispatch(params: {
       ...(params.relatedStudentId ? { relatedStudentId: params.relatedStudentId } : {}),
       ...(params.relatedStaffId ? { relatedStaffId: params.relatedStaffId } : {}),
       message: params.logPreviewMessage,
-      senderId: cleanedSenderId,
+      senderId: senderIdUsed,
       creditsUsed,
       status: logStatus,
       ...(errorMsg ? { errorReason: errorMsg.slice(0, 240) } : {}),
       category: params.category,
     });
-    if (creditsUsed > 0) {
+    // Only decrement client-side if server didn't already persist remainingCredits
+    if (creditsUsed > 0 && remainingCredits === undefined) {
       await updateSchoolProfile(params.school.id, {
         smsCredits: Math.max(0, (params.school.smsCredits || 0) - creditsUsed),
       });
@@ -719,12 +992,32 @@ export async function sendSchoolSmsDispatch(params: {
     console.warn('Could not persist SMS log:', err);
   }
 
-  return { status: logStatus, error: errorMsg, creditsUsed };
+  return {
+    status: logStatus,
+    error: errorMsg,
+    creditsUsed,
+    limitReached,
+    remainingCredits,
+    neededCredits,
+    smsLimit,
+    senderIdUsed,
+    fallbackApplied,
+    notice: dispatchNotice,
+  };
 }
 
 // ============================================================
 // INVITATIONS, PARENT AUTO-ONBOARDING & STAFF RECRUITMENT
 // ============================================================
+
+export type ProvisionAccountStatus =
+  | 'created_with_temp_password'
+  | 'updated_unactivated_with_temp_password'
+  | 'existing_active_account'
+  | 'existing_protected'
+  | 'no_email_provided'
+  | 'skipped'
+  | 'failed';
 
 export async function createPortalInvite(params: {
   school: School;
@@ -741,91 +1034,78 @@ export async function createPortalInvite(params: {
   inviteType?: 'direct' | 'staff_join_link';
   maxUses?: number | null;
   requiredFields?: string[];
-}): Promise<{ invite: PortalInvite; signupUrl: string; smsResult?: { status: SmsLog['status']; error?: string } }> {
-  const inviteId = generateId(params.inviteType === 'staff_join_link' ? 'join' : 'inv');
-  const activationCode = `EDG-${Math.floor(100000 + Math.random() * 900000)}`;
-  const expiresInDays = params.expiresInDays ?? 14;
-  const expiresAt = new Date(Date.now() + expiresInDays * 86400000).toISOString();
-  const nowIso = new Date().toISOString();
+}): Promise<{
+  invite: PortalInvite;
+  signupUrl: string;
+  temporaryPassword?: string;
+  accountStatus?: ProvisionAccountStatus;
+  accountDetail?: string;
+  smsResult?: { status: SmsLog['status']; error?: string };
+  emailResult?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
+}> {
+  const origin = params.appOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const cleanEmail = params.targetEmail?.trim().toLowerCase() || '';
 
-  const inviteData: PortalInvite = {
-    id: inviteId,
-    inviteCode: inviteId,
-    schoolId: params.school.id,
-    schoolName: params.school.name,
-    schoolCode: params.school.schoolCode,
-    role: params.role,
-    targetName: params.targetName.trim(),
-    targetPhone: params.targetPhone?.trim(),
-    targetEmail: params.targetEmail?.trim(),
-    linkedStudentIds: params.linkedStudentIds,
-    employeeId: params.employeeId?.trim(),
-    inviteType: params.inviteType || 'direct',
-    expiresAt,
-    maxUses: params.maxUses ?? null,
-    usageCount: params.inviteType === 'staff_join_link' ? 0 : undefined,
-    requiredFields: params.requiredFields,
-    activationCode,
-    status: 'pending',
-    createdByUid: params.createdByUid,
-    createdAt: nowIso,
+  const provRes = await authenticatedFetch('/api/invites/provision', {
+    method: 'POST',
+    body: JSON.stringify({
+      schoolId: params.school.id,
+      role: params.role,
+      targetName: params.targetName.trim(),
+      targetPhone: params.targetPhone?.trim() || undefined,
+      targetEmail: cleanEmail || undefined,
+      linkedStudentIds: params.linkedStudentIds,
+      employeeId: params.employeeId?.trim() || undefined,
+      expiresInDays: params.expiresInDays ?? 14,
+      inviteType: params.inviteType || 'direct',
+      maxUses: params.maxUses ?? null,
+      requiredFields: params.requiredFields,
+      appOrigin: origin || undefined,
+    }),
+  });
+
+  const provPayload = (await provRes.json().catch(() => ({}))) as {
+    invite?: PortalInvite;
+    signupUrl?: string;
+    temporaryPassword?: string;
+    accountStatus?: ProvisionAccountStatus;
+    accountDetail?: string;
+    emailResult?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
+    error?: string;
   };
 
-  try {
-    const { error } = await supabase.from('portal_invites').insert({
-      id: inviteId,
-      invite_code: inviteId,
-      school_id: params.school.id,
-      role: params.role,
-      invite_type: params.inviteType || 'direct',
-      status: 'pending',
-      target_name: params.targetName.trim(),
-      target_phone: params.targetPhone?.trim() || null,
-      target_email: params.targetEmail?.trim() || null,
-      linked_student_ids: params.linkedStudentIds || [],
-      employee_id: params.employeeId?.trim() || null,
-      expires_at: expiresAt,
-      max_uses: typeof params.maxUses === 'number' ? params.maxUses : null,
-      usage_count: params.inviteType === 'staff_join_link' ? 0 : 0,
-      required_fields: params.requiredFields || [],
-      activation_code: activationCode,
-      created_by_uid: params.createdByUid,
-      data: inviteData,
-    });
-    if (error) throw error;
-
-    await supabase.from('public_invite_meta').insert({
-      id: inviteId,
-      invite_code: inviteId,
-      school_id: params.school.id,
-      school_name: params.school.name,
-      school_code: params.school.schoolCode,
-      logo_url: params.school.logoUrl && params.school.logoUrl.length <= 300000 ? params.school.logoUrl : '',
-      invite_type: params.inviteType || 'direct',
-      status: 'pending',
-      expires_at: expiresAt,
-      max_uses: typeof params.maxUses === 'number' ? params.maxUses : null,
-      usage_count: 0,
-      required_fields: params.requiredFields || [],
-      default_role_hint: params.role,
-    });
-  } catch (error) {
-    handleSupabaseError(error, OperationType.CREATE, `portal_invites/${inviteId}`);
+  if (!provRes.ok || !provPayload.invite) {
+    throw new Error(provPayload.error || 'Failed to generate portal invitation link.');
   }
 
-  const origin = params.appOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const inviteData = provPayload.invite;
   const signupUrl =
-    params.inviteType === 'staff_join_link' ? `${origin}/join-school/${inviteId}` : `${origin}/?invite=${inviteId}`;
+    provPayload.signupUrl ||
+    (params.inviteType === 'staff_join_link'
+      ? `${origin}/join-school/${inviteData.id}`
+      : `${origin}/?invite=${inviteData.id}&role=${encodeURIComponent(params.role)}`);
+  const temporaryPassword = provPayload.temporaryPassword;
+  const accountStatus = provPayload.accountStatus;
 
   let smsResult: { status: SmsLog['status']; error?: string } | undefined;
   if (params.sendSms && params.targetPhone?.trim()) {
-    const text = `Hello ${params.targetName.trim()}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Activate via: ${signupUrl} (Code: ${inviteId})`;
+    const cleanName = params.targetName.trim();
+    const smsText = temporaryPassword
+      ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: ${temporaryPassword} (Change password after login)`
+      : accountStatus === 'existing_active_account'
+        ? `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link using your existing password: ${signupUrl}`
+        : `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link: ${signupUrl}`;
+
+    const redactedPreview = temporaryPassword
+      ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: [REDACTED]`
+      : smsText;
+
     smsResult = await sendSchoolSmsDispatch({
       school: params.school,
       recipients: [params.targetPhone.trim()],
-      message: text,
+      message: smsText,
       category: 'portal_invite',
-      logPreviewMessage: text,
+      logPreviewMessage: redactedPreview,
       logRecipientCount: 1,
       logRecipientsPreview: params.targetPhone.trim(),
       recipientPhone: params.targetPhone.trim(),
@@ -833,7 +1113,15 @@ export async function createPortalInvite(params: {
     });
   }
 
-  return { invite: inviteData, signupUrl, smsResult };
+  return {
+    invite: inviteData,
+    signupUrl,
+    temporaryPassword,
+    accountStatus,
+    accountDetail: provPayload.accountDetail,
+    smsResult,
+    emailResult: provPayload.emailResult,
+  };
 }
 
 export async function createOrUpdateParentInviteOnStudentAdmission(params: {
@@ -853,16 +1141,21 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
   alreadyActiveParent: boolean;
   smsStatus: SmsLog['status'];
   smsError?: string;
+  emailStatus?: 'sent' | 'skipped' | 'failed';
+  emailError?: string;
   results?: {
     fullName: string;
     relationship: string;
     phone: string;
+    email?: string;
     inviteId: string;
     signupUrl: string;
     activationCode?: string;
     alreadyActiveParent: boolean;
     smsStatus: SmsLog['status'];
     smsError?: string;
+    emailStatus?: 'sent' | 'skipped' | 'failed';
+    emailError?: string;
   }[];
 }> {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -923,38 +1216,85 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
       ) || null;
 
     if (existingParentMember) {
-      const mergedIds = Array.from(new Set([...(existingParentMember.linkedStudentIds || []), params.studentId]));
-      await supabase
-        .from('school_members')
-        .update({ linked_student_ids: mergedIds })
-        .eq('school_id', params.school.id)
-        .eq('uid', existingParentMember.uid);
+      let ensuredInviteId = existingParentMember.inviteId || '';
+      let portalUrl = ensuredInviteId
+        ? `${origin}/?invite=${encodeURIComponent(ensuredInviteId)}&role=Parent`
+        : '';
 
-      const portalUrl = `${origin}/?role=Parent&school=${params.school.schoolCode}`;
-      const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has successfully been admitted to ${params.school.name}. They have been linked to your existing EDUGAP Parent Portal account. Sign in here: ${portalUrl}.`;
-      const smsRes = parent.phone
-        ? await sendSchoolSmsDispatch({
-            school: params.school,
-            recipients: [parent.phone],
-            message: smsText,
-            category: 'parent_child_linked',
-            logPreviewMessage: smsText,
-            logRecipientCount: 1,
-            logRecipientsPreview: parent.phone,
-            recipientPhone: parent.phone,
-            relatedStudentId: params.studentId,
-          })
-        : { status: 'failed' as const, error: 'No parent phone number provided', creditsUsed: 0 };
+      try {
+        const ensureRes = await authenticatedFetch('/api/invites/ensure-parent-link', {
+          method: 'POST',
+          body: JSON.stringify({
+            schoolId: params.school.id,
+            parentUid: existingParentMember.uid,
+            studentId: params.studentId,
+          }),
+        });
+        if (ensureRes.ok) {
+          const ensurePayload = (await ensureRes.json()) as { inviteId?: string; signupUrl?: string };
+          if (ensurePayload.inviteId) ensuredInviteId = ensurePayload.inviteId;
+          if (ensurePayload.signupUrl) portalUrl = ensurePayload.signupUrl;
+        }
+      } catch {
+        // fallback below
+      }
+
+      if (!ensuredInviteId) {
+        const created = await createPortalInvite({
+          school: params.school,
+          role: 'Parent',
+          targetName: parent.fullName,
+          targetPhone: parent.phone,
+          targetEmail: parent.email || existingParentMember.email,
+          linkedStudentIds: [params.studentId],
+          createdByUid: params.createdByUid,
+          sendSms: false,
+          expiresInDays: 365,
+        });
+        ensuredInviteId = created.invite.id;
+        portalUrl = created.signupUrl;
+      }
+
+      const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has been admitted to ${params.school.name} and linked to your Parent Portal. Sign in via your personal link: ${portalUrl}`;
+      const targetEmail = parent.email || existingParentMember.email;
+      const [smsRes, emailRes] = await Promise.all([
+        parent.phone
+          ? sendSchoolSmsDispatch({
+              school: params.school,
+              recipients: [parent.phone],
+              message: smsText,
+              category: 'parent_child_linked',
+              logPreviewMessage: smsText,
+              logRecipientCount: 1,
+              logRecipientsPreview: parent.phone,
+              recipientPhone: parent.phone,
+              relatedStudentId: params.studentId,
+            })
+          : Promise.resolve({ status: 'failed' as const, error: 'No parent phone number provided', creditsUsed: 0 }),
+        targetEmail && ensuredInviteId
+          ? dispatchInviteEmail({
+              schoolId: params.school.id,
+              inviteId: ensuredInviteId,
+              email: targetEmail,
+              fullName: parent.fullName,
+              role: 'Parent',
+              signupUrl: portalUrl,
+            })
+          : Promise.resolve({ status: 'skipped' as const, detail: 'No email provided' }),
+      ]);
 
       results.push({
         fullName: parent.fullName,
         relationship: parent.relationship,
         phone: parent.phone,
-        inviteId: existingParentMember.inviteId || '',
+        email: targetEmail || undefined,
+        inviteId: ensuredInviteId,
         signupUrl: portalUrl,
         alreadyActiveParent: true,
         smsStatus: smsRes.status,
         smsError: smsRes.error,
+        emailStatus: emailRes.status,
+        emailError: emailRes.status === 'failed' ? emailRes.detail : undefined,
       });
       continue;
     }
@@ -998,43 +1338,60 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
       activationCode = created.invite.activationCode || '';
     }
 
-    const signupUrl = `${origin}/?invite=${inviteId}`;
-    const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has successfully been admitted to ${params.school.name}. Your EDUGAP Parent Portal account is ready. Activate here: ${signupUrl}`;
-    const smsRes = parent.phone
-      ? await sendSchoolSmsDispatch({
-          school: params.school,
-          recipients: [parent.phone],
-          message: smsText,
-          category: 'parent_signup_invite',
-          logPreviewMessage: smsText,
-          logRecipientCount: 1,
-          logRecipientsPreview: parent.phone,
-          recipientPhone: parent.phone,
-          relatedStudentId: params.studentId,
-        })
-      : { status: 'failed' as const, error: 'No parent phone number provided', creditsUsed: 0 };
+    const signupUrl = `${origin}/?invite=${inviteId}&role=Parent`;
+    const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has successfully been admitted to ${params.school.name}. Your EDUGAP Parent Portal account is ready. Sign in via your personal link: ${signupUrl}`;
+    const [smsRes, emailRes] = await Promise.all([
+      parent.phone
+        ? sendSchoolSmsDispatch({
+            school: params.school,
+            recipients: [parent.phone],
+            message: smsText,
+            category: 'parent_signup_invite',
+            logPreviewMessage: smsText,
+            logRecipientCount: 1,
+            logRecipientsPreview: parent.phone,
+            recipientPhone: parent.phone,
+            relatedStudentId: params.studentId,
+          })
+        : Promise.resolve({ status: 'failed' as const, error: 'No parent phone number provided', creditsUsed: 0 }),
+      parent.email
+        ? dispatchInviteEmail({
+            schoolId: params.school.id,
+            inviteId,
+            email: parent.email,
+            fullName: parent.fullName,
+            role: 'Parent',
+            signupUrl,
+          })
+        : Promise.resolve({ status: 'skipped' as const, detail: 'No email provided' }),
+    ]);
 
     results.push({
       fullName: parent.fullName,
       relationship: parent.relationship,
       phone: parent.phone,
+      email: parent.email,
       inviteId,
       signupUrl,
       activationCode,
       alreadyActiveParent: false,
       smsStatus: smsRes.status,
       smsError: smsRes.error,
+      emailStatus: emailRes.status,
+      emailError: emailRes.status === 'failed' ? emailRes.detail : undefined,
     });
   }
 
   const primary = results[0];
   return {
     inviteId: primary?.inviteId || '',
-    signupUrl: primary?.signupUrl || `${origin}/?role=Parent`,
+    signupUrl: primary?.signupUrl || '',
     activationCode: primary?.activationCode,
     alreadyActiveParent: primary?.alreadyActiveParent || false,
     smsStatus: primary?.smsStatus || 'failed',
     smsError: primary?.smsError,
+    emailStatus: primary?.emailStatus,
+    emailError: primary?.emailError,
     results,
   };
 }
@@ -1387,6 +1744,210 @@ export function subscribeScopedByStudentIds<T>(
       { event: '*', schema: 'public', table, filter: `school_id=eq.${schoolId}` },
       () => {
         fetchScoped();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    supabase.removeChannel(channel);
+  };
+}
+
+export function subscribeScopedByClassIds<T>(
+  schoolId: string,
+  subcollection: string,
+  classIds: string[],
+  onData: (items: T[]) => void,
+  options?: {
+    studentIds?: string[];
+    staffSelfId?: string;
+    includeOpenMaterials?: boolean;
+  }
+): Unsubscribe {
+  const cleanClassIds = Array.from(
+    new Set(classIds.map((id) => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  const cleanStudentIds = Array.from(
+    new Set((options?.studentIds || []).map((id) => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  const cleanStaffId = options?.staffSelfId ? String(options.staffSelfId).replace(/[^a-zA-Z0-9_-]/g, '') : '';
+
+  if (
+    !isSupabaseConfigured ||
+    !schoolId ||
+    (cleanClassIds.length === 0 && cleanStudentIds.length === 0 && !cleanStaffId)
+  ) {
+    onData([]);
+    return () => {};
+  }
+
+  const table = getSqlTableName(subcollection);
+  let active = true;
+
+  const fetchScoped = async () => {
+    const orClauses: string[] = [];
+    if (cleanClassIds.length > 0) {
+      orClauses.push(`data->>classId.in.(${cleanClassIds.join(',')})`);
+    }
+    if (options?.includeOpenMaterials && table === 'learning_materials') {
+      orClauses.push('data->>classId.is.null');
+      orClauses.push('data->>classId.eq.');
+    }
+    if (cleanStudentIds.length > 0) {
+      if (table === 'marks' || table === 'invoices' || table === 'payments') {
+        orClauses.push(`student_id.in.(${cleanStudentIds.join(',')})`);
+      } else if (table === 'attendance') {
+        orClauses.push(`target_id.in.(${cleanStudentIds.join(',')})`);
+      } else if (table === 'students') {
+        orClauses.push(`id.in.(${cleanStudentIds.join(',')})`);
+      }
+    }
+    if (cleanStaffId) {
+      if (table === 'attendance') {
+        orClauses.push(`target_id.eq.${cleanStaffId}`);
+      } else if (table === 'timetables') {
+        orClauses.push(`data->>teacherId.eq.${cleanStaffId}`);
+      }
+    }
+
+    if (orClauses.length === 0) {
+      if (active) onData([]);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .eq('school_id', schoolId)
+      .or(orClauses.join(','));
+
+    if (error) {
+      console.warn(`Scoped class read error (${table}):`, error.message);
+      return;
+    }
+    if (active) {
+      onData((data || []).map((r) => mapTenantRow<T>(r as Record<string, unknown>)));
+    }
+  };
+
+  fetchScoped();
+
+  const channel = supabase
+    .channel(`scoped-cls-${table}-${schoolId}-${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table, filter: `school_id=eq.${schoolId}` },
+      () => {
+        fetchScoped();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    supabase.removeChannel(channel);
+  };
+}
+
+export function subscribeScopedEmployees<T>(
+  schoolId: string,
+  onData: (items: T[]) => void,
+  options?: {
+    stripCompensation?: boolean;
+    selfEmployeeId?: string;
+    selfEmail?: string;
+  }
+): Unsubscribe {
+  if (!isSupabaseConfigured || !schoolId) {
+    onData([]);
+    return () => {};
+  }
+  let active = true;
+
+  const sanitizeRow = (row: Record<string, unknown>): T => {
+    const mapped = mapTenantRow<Record<string, unknown>>(row);
+    if (options?.stripCompensation) {
+      const {
+        basicSalary: _basic,
+        allowances: _allow,
+        bankName: _bank,
+        bankAccountNumber: _acct,
+        ssnitNumber: _ssnit,
+        ...safeFields
+      } = mapped;
+      return safeFields as unknown as T;
+    }
+    return mapped as unknown as T;
+  };
+
+  const fetchEmployees = async () => {
+    let q = supabase.from('employees').select('*').eq('school_id', schoolId);
+    const cleanSelfId = options?.selfEmployeeId ? String(options.selfEmployeeId).replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const cleanSelfEmail = options?.selfEmail ? String(options.selfEmail).trim().toLowerCase() : '';
+    if (cleanSelfId && cleanSelfEmail) {
+      q = q.or(`id.eq.${cleanSelfId},email.ilike.${cleanSelfEmail}`);
+    } else if (cleanSelfId) {
+      q = q.eq('id', cleanSelfId);
+    } else if (cleanSelfEmail) {
+      q = q.ilike('email', cleanSelfEmail);
+    }
+
+    const { data, error } = await q;
+    if (error) {
+      console.warn('Scoped employees read error:', error.message);
+      return;
+    }
+
+    const mappedRows = (data || []).map((r) => sanitizeRow(r as Record<string, unknown>));
+
+    if (options?.stripCompensation && !cleanSelfId && !cleanSelfEmail) {
+      try {
+        const { data: pubDir, error: rpcErr } = await supabase.rpc('list_staff_directory_public', {
+          p_school_id: schoolId,
+        });
+        if (!rpcErr && Array.isArray(pubDir)) {
+          const byId = new Map<string, T>();
+          pubDir.forEach((entry: Record<string, unknown>) => {
+            const eid = String(entry.id || '');
+            if (!eid) return;
+            byId.set(eid, {
+              id: eid,
+              schoolId: String(entry.school_id || schoolId),
+              fullName: String(entry.full_name || ''),
+              roleTitle: String(entry.role_title || ''),
+              category: String(entry.category || 'Teaching') as 'Teaching' | 'Non-Teaching',
+              email: entry.email ? String(entry.email) : '',
+              status: String(entry.status || 'active') as 'active' | 'on_leave' | 'suspended',
+            } as unknown as T);
+          });
+          // Merge the caller's own full non-compensation employee fields (e.g. assignedClassIds, employeeCode)
+          mappedRows.forEach((row) => {
+            const rid = String((row as unknown as { id?: string }).id || '');
+            if (rid) byId.set(rid, row);
+          });
+          if (active) onData(Array.from(byId.values()));
+          return;
+        }
+      } catch {
+        // Pre-migration fallback uses mappedRows directly
+      }
+    }
+
+    if (active) {
+      onData(mappedRows);
+    }
+  };
+
+  fetchEmployees();
+
+  const channel = supabase
+    .channel(`scoped-emp-${schoolId}-${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'employees', filter: `school_id=eq.${schoolId}` },
+      () => {
+        fetchEmployees();
       }
     )
     .subscribe();
@@ -2469,6 +3030,7 @@ export async function submitSchoolApplication(params: {
     senderId: 'EDUGAP',
     recipients: [fullApp.proposedAdminPhone || fullApp.phone],
     message: smsMessage,
+    applicationReference: referenceNumber,
   });
 
   return { application: fullApp, smsResult };
@@ -2536,7 +3098,11 @@ export async function approveSchoolApplication(params: {
   inviteId: string;
   activationUrl: string;
   activationCode: string;
+  temporaryPassword?: string;
+  accountStatus?: ProvisionAccountStatus;
   smsResult: { status: SmsLog['status']; error?: string };
+  emailStatus?: 'sent' | 'skipped' | 'failed';
+  emailDetail?: string;
 }> {
   const res = await authenticatedFetch('/api/admin/applications/approve', {
     method: 'POST',
@@ -2547,7 +3113,11 @@ export async function approveSchoolApplication(params: {
     inviteId?: string;
     activationCode?: string;
     activationLink?: string;
+    temporaryPassword?: string;
+    accountStatus?: ProvisionAccountStatus;
     smsStatus?: SmsLog['status'];
+    emailStatus?: 'sent' | 'skipped' | 'failed';
+    emailDetail?: string;
     error?: string;
   };
   if (!res.ok || !payload.school || !payload.inviteId) {
@@ -2558,7 +3128,11 @@ export async function approveSchoolApplication(params: {
     inviteId: payload.inviteId,
     activationUrl: payload.activationLink || '',
     activationCode: payload.activationCode || '',
+    temporaryPassword: payload.temporaryPassword,
+    accountStatus: payload.accountStatus,
     smsResult: { status: payload.smsStatus || 'requires_credentials' },
+    emailStatus: payload.emailStatus,
+    emailDetail: payload.emailDetail,
   };
 }
 
@@ -2795,7 +3369,13 @@ export async function approveStaffApplication(params: {
   existingEmployeeCount: number;
   actorUid: string;
   actorEmail: string;
-}): Promise<{ employeeId: string; smsResult: { status: SmsLog['status']; error?: string } }> {
+}): Promise<{
+  employeeId: string;
+  inviteId?: string;
+  portalLink?: string;
+  smsResult: { status: SmsLog['status']; error?: string };
+  emailResult?: { status: 'sent' | 'skipped' | 'failed'; error?: string };
+}> {
   const res = await authenticatedFetch('/api/staff/review', {
     method: 'POST',
     body: JSON.stringify({
@@ -2807,7 +3387,10 @@ export async function approveStaffApplication(params: {
   });
   const payload = (await res.json()) as {
     employeeId?: string;
+    inviteId?: string;
+    portalLink?: string;
     sms?: { status: SmsLog['status']; detail?: string };
+    email?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
     error?: string;
   };
   if (!res.ok || !payload.employeeId) {
@@ -2815,10 +3398,18 @@ export async function approveStaffApplication(params: {
   }
   return {
     employeeId: payload.employeeId,
+    inviteId: payload.inviteId,
+    portalLink: payload.portalLink,
     smsResult: {
       status: payload.sms?.status || 'requires_credentials',
       error: payload.sms?.detail,
     },
+    emailResult: payload.email
+      ? {
+          status: payload.email.status,
+          error: payload.email.detail,
+        }
+      : undefined,
   };
 }
 
@@ -2883,4 +3474,278 @@ export async function sendMemberPasswordResetEmail(schoolId: string, memberUid: 
     throw new Error(payload.error || 'Failed to dispatch password reset email.');
   }
   return payload.message || 'Password reset email sent.';
+}
+
+// ============================================================
+// PLATFORM GATEWAY SECRETS, PER-SCHOOL SMS QUOTA & FEE GATEWAYS
+// ============================================================
+
+export async function getPlatformGatewaySettings(): Promise<PlatformGatewaySettingsStatus> {
+  const res = await authenticatedFetch('/api/admin/gateway-settings');
+  const payload = (await res.json()) as PlatformGatewaySettingsStatus & { error?: string };
+  if (!res.ok) {
+    throw new Error(payload.error || 'Failed to load platform gateway settings.');
+  }
+  return payload;
+}
+
+export async function savePlatformGatewaySettings(payload: {
+  arkeselApiKey?: string;
+  arkeselSandbox?: boolean;
+  arkeselDefaultSenderId?: string;
+  paystackPublicKey?: string;
+  paystackSecretKey?: string;
+  hubtelClientId?: string;
+  hubtelClientSecret?: string;
+  hubtelPosId?: string;
+  mtnMomoSubKey?: string;
+  mtnMomoApiUser?: string;
+  mtnMomoApiKey?: string;
+  mtnMomoEnvironment?: 'sandbox' | 'live';
+  clearFields?: string[];
+}): Promise<PlatformGatewaySettingsStatus> {
+  const res = await authenticatedFetch('/api/admin/gateway-settings', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as { ok?: boolean; status?: PlatformGatewaySettingsStatus; error?: string };
+  if (!res.ok || !data.status) {
+    throw new Error(data.error || 'Failed to save platform gateway credentials.');
+  }
+  return data.status;
+}
+
+export async function updateSchoolSmsQuota(
+  schoolId: string,
+  params: { smsLimit: number; smsCredits?: number }
+): Promise<{ smsLimit: number; smsCredits: number }> {
+  const res = await authenticatedFetch(`/api/admin/schools/${encodeURIComponent(schoolId)}/sms-quota`, {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as { ok?: boolean; smsLimit?: number; smsCredits?: number; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update school SMS quota.');
+  }
+  return {
+    smsLimit: Number(data.smsLimit ?? params.smsLimit),
+    smsCredits: Number(data.smsCredits ?? params.smsCredits ?? 0),
+  };
+}
+
+export async function getSchoolPaymentSettings(
+  schoolId: string
+): Promise<SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/payment-settings`);
+  const data = (await res.json()) as SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load school payment settings.');
+  }
+  return data;
+}
+
+export async function saveSchoolPaymentSettings(
+  schoolId: string,
+  payload: {
+    paystackPublicKey?: string;
+    paystackSecretKey?: string;
+    hubtelClientId?: string;
+    hubtelClientSecret?: string;
+    hubtelPosId?: string;
+    mtnMomoSubKey?: string;
+    mtnMomoApiUser?: string;
+    mtnMomoApiKey?: string;
+    mtnMomoEnvironment?: 'sandbox' | 'live';
+    momoMerchantCode?: string;
+    clearFields?: string[];
+  }
+): Promise<SchoolPaymentGatewayStatus> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/payment-settings`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as { ok?: boolean; status?: SchoolPaymentGatewayStatus; error?: string };
+  if (!res.ok || !data.status) {
+    throw new Error(data.error || 'Failed to save school payment credentials.');
+  }
+  return data.status;
+}
+
+export async function testSchoolPaymentSettings(
+  schoolId: string,
+  gateway: 'paystack' | 'hubtel' | 'mtnMomo'
+): Promise<{ ok: boolean; configured: boolean; message: string }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/payment-settings/test`, {
+    method: 'POST',
+    body: JSON.stringify({ gateway }),
+  });
+  const data = (await res.json()) as { ok?: boolean; configured?: boolean; message?: string; error?: string };
+  return {
+    ok: Boolean(data.ok),
+    configured: Boolean(data.configured),
+    message: data.message || data.error || `Check returned HTTP ${res.status}`,
+  };
+}
+
+export async function getSmsTopUpPackages(): Promise<{
+  packages: SmsTopUpPackage[];
+  perSmsGhs: number;
+  gateways: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
+}> {
+  const res = await fetch('/api/sms/topup/packages');
+  const data = (await res.json()) as {
+    packages?: SmsTopUpPackage[];
+    perSmsGhs?: number;
+    gateways?: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to fetch SMS top-up packages.');
+  }
+  return {
+    packages: data.packages && data.packages.length > 0 ? data.packages : DEFAULT_SMS_TOPUP_PACKAGES,
+    perSmsGhs: Number(data.perSmsGhs ?? 0.08),
+    gateways: data.gateways || { paystack: false, hubtel: false, mtnMomo: false },
+  };
+}
+
+export async function initiateSmsTopUp(params: {
+  schoolId: string;
+  packageId: string;
+  method: 'Paystack' | 'MTN Mobile Money' | 'Hubtel';
+  phone?: string;
+  email?: string;
+}): Promise<{
+  topupId: string;
+  package: SmsTopUpPackage;
+  reference: string;
+  providerReference: string;
+  checkoutUrl?: string;
+  sandboxMode?: boolean;
+  method: string;
+}> {
+  const res = await authenticatedFetch('/api/sms/topup/initiate', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    topupId?: string;
+    package?: SmsTopUpPackage;
+    reference?: string;
+    providerReference?: string;
+    checkoutUrl?: string;
+    sandboxMode?: boolean;
+    method?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.reference || !data.package) {
+    throw new Error(data.error || 'Unable to initiate SMS package top-up.');
+  }
+  return {
+    topupId: data.topupId || data.reference,
+    package: data.package,
+    reference: data.reference,
+    providerReference: data.providerReference || data.reference,
+    checkoutUrl: data.checkoutUrl,
+    sandboxMode: data.sandboxMode,
+    method: data.method || params.method,
+  };
+}
+
+export async function verifySmsTopUp(params: {
+  schoolId: string;
+  reference: string;
+}): Promise<{
+  verified: boolean;
+  transactionStatus: 'verified' | 'pending' | 'failed';
+  creditsAdded?: number;
+  smsCredits?: number;
+  smsLimit?: number;
+  gatewayMessage?: string;
+}> {
+  const res = await authenticatedFetch('/api/sms/topup/verify', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    verified?: boolean;
+    transactionStatus?: 'verified' | 'pending' | 'failed';
+    creditsAdded?: number;
+    smsCredits?: number;
+    smsLimit?: number;
+    gatewayMessage?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || data.gatewayMessage || 'SMS top-up verification failed.');
+  }
+  return {
+    verified: Boolean(data.verified),
+    transactionStatus: data.transactionStatus || (data.verified ? 'verified' : 'pending'),
+    creditsAdded: data.creditsAdded,
+    smsCredits: data.smsCredits,
+    smsLimit: data.smsLimit,
+    gatewayMessage: data.gatewayMessage,
+  };
+}
+
+export async function getSmsTopUpHistory(schoolId: string): Promise<SmsTopUpRecord[]> {
+  const res = await authenticatedFetch(`/api/sms/topup/history?schoolId=${encodeURIComponent(schoolId)}`);
+  const data = (await res.json()) as { topups?: SmsTopUpRecord[]; error?: string };
+  if (!res.ok) return [];
+  return data.topups || [];
+}
+
+export async function fetchParentWardContext(
+  schoolId: string,
+  previewStudentIds?: string[]
+): Promise<ParentWardContextPayload> {
+  const params = new URLSearchParams({ schoolId });
+  if (previewStudentIds && previewStudentIds.length > 0) {
+    params.set('studentIds', previewStudentIds.join(','));
+  }
+  const res = await authenticatedFetch(`/api/parent/ward-context?${params.toString()}`);
+  const data = (await res.json()) as Partial<ParentWardContextPayload> & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load parent ward context.');
+  }
+  return {
+    wardTeachers: Array.isArray(data.wardTeachers) ? data.wardTeachers : [],
+    wardWelfare: Array.isArray(data.wardWelfare) ? data.wardWelfare : [],
+    libraryBooks: Array.isArray(data.libraryBooks) ? data.libraryBooks : [],
+    wardBookIssues: Array.isArray(data.wardBookIssues) ? data.wardBookIssues : [],
+    wardTransport: Array.isArray(data.wardTransport) ? data.wardTransport : [],
+    wardBoarding: Array.isArray(data.wardBoarding) ? data.wardBoarding : [],
+  };
+}
+
+export async function fetchTeacherMessages(
+  schoolId: string,
+  teacherId?: string
+): Promise<ParentComplaint[]> {
+  const params = new URLSearchParams({ schoolId });
+  if (teacherId) params.set('teacherId', teacherId);
+  const res = await authenticatedFetch(`/api/teacher/messages?${params.toString()}`);
+  const data = (await res.json()) as { messages?: ParentComplaint[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load teacher messages.');
+  }
+  return Array.isArray(data.messages) ? data.messages : [];
+}
+
+export async function replyTeacherMessage(payload: {
+  schoolId: string;
+  messageId: string;
+  reply: string;
+  status: ParentComplaint['status'];
+}): Promise<ParentComplaint | null> {
+  const res = await authenticatedFetch('/api/teacher/messages/reply', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as { message?: ParentComplaint; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to send teacher reply.');
+  }
+  return data.message || null;
 }

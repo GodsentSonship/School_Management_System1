@@ -23,4 +23,38 @@
   .no-print {
     display: none !important;
   }
+  body.printing-report-card * {
+    visibility: hidden !important;
+  }
+  body.printing-report-card .report-card-printable,
+  body.printing-report-card .report-card-printable * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-report-card .report-card-printable {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+  body.printing-id-card * {
+    visibility: hidden !important;
+  }
+  body.printing-id-card .id-card-printable,
+  body.printing-id-card .id-card-printable * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-id-card .id-card-printable {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: 16mm auto !important;
+    border: none !important;
+    background: #ffffff !important;
+  }
 }

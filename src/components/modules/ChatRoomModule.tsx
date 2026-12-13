@@ -12,6 +12,7 @@ interface ChatRoomModuleProps {
   actorUid: string;
   actorEmail: string;
   fixedSenderEmployee?: Employee | null;
+  lockIdentity?: boolean;
 }
 
 interface ChatParticipant {
@@ -46,6 +47,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
   actorUid,
   actorEmail,
   fixedSenderEmployee,
+  lockIdentity = false,
 }) => {
   const participants = useMemo<ChatParticipant[]>(() => {
     const adminId = `admin:${school.ownerUid}`;
@@ -193,7 +195,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!fixedSenderEmployee && participants.length > 1 && (
+          {!lockIdentity && !fixedSenderEmployee && participants.length > 1 && (
             <div className="flex items-center gap-2">
               <span className="text-xs text-slate-500 whitespace-nowrap">Chatting as:</span>
               <Select

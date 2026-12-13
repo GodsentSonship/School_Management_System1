@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertCircle,
@@ -7,10 +7,16 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   ShieldCheck,
+  UserPlus,
 } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { SUPER_ADMIN_EMAIL, verifyPlatformOwnerSession } from '../services/edugapService';
+import {
+  checkOwnerInitAllowed,
+  SUPER_ADMIN_EMAIL,
+  verifyPlatformOwnerSession,
+} from '../services/edugapService';
 import { Button, Card, Input } from './ui/Primitives';
 
 interface OwnerLoginPageProps {
@@ -20,18 +26,68 @@ interface OwnerLoginPageProps {
   onSignOut: () => Promise<void>;
 }
 
+interface SupabaseStatusInfo {
+  configured?: boolean;
+  clientConfigured?: boolean;
+  serverConfigured?: boolean;
+  schemaReady?: boolean;
+  ownerAccountExists?: boolean;
+  ownerEmail?: string;
+}
+
 export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
   user,
   onAuthenticated,
   onExitHome,
   onSignOut,
 }) => {
+  const [statusInfo, setStatusInfo] = useState<SupabaseStatusInfo | null>(null);
+  const expectedOwnerEmail = (statusInfo?.ownerEmail || SUPER_ADMIN_EMAIL).trim().toLowerCase();
+
   const [email, setEmail] = useState(SUPER_ADMIN_EMAIL);
   const [password, setPassword] = useState('');
-  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
+  const [mode, setMode] = useState<'signin' | 'init_owner' | 'reset'>('signin');
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/supabase/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: SupabaseStatusInfo | null) => {
+        if (!active || !data) return;
+        setStatusInfo(data);
+        if (data.ownerEmail) {
+          setEmail(data.ownerEmail);
+        }
+        if (data.ownerAccountExists === false) {
+          setMode('init_owner');
+        } else if (data.ownerAccountExists === true) {
+          setMode((prev) => (prev === 'init_owner' ? 'signin' : prev));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const verifyOrProceedAsOwner = async (signedInEmail: string) => {
+    try {
+      await verifyPlatformOwnerSession();
+      await onAuthenticated();
+    } catch (verifyErr) {
+      const httpStatus = (verifyErr as { status?: number })?.status;
+      if (httpStatus === 403 || signedInEmail.toLowerCase() !== expectedOwnerEmail) {
+        await supabase.auth.signOut();
+        throw verifyErr;
+      }
+      // Server env (412) or SQL tables (503) not ready yet, but Supabase Auth verified the owner email.
+      await onAuthenticated();
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,8 +107,16 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
       return;
     }
 
+    if (cleanEmail !== expectedOwnerEmail) {
+      setError(`Only the designated Platform Owner email (${expectedOwnerEmail}) may sign into this portal.`);
+      return;
+    }
+
     setBusy(true);
     try {
+      const ownerRedirectUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}/owner-login` : undefined;
+
       if (mode === 'reset') {
         const redirectTo =
           typeof window !== 'undefined'
@@ -68,8 +132,47 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
         return;
       }
 
-      if (!password) {
-        setError('Please enter your password.');
+      if (!password || password.length < 6) {
+        setError('Please enter a password of at least 6 characters.');
+        return;
+      }
+
+      if (mode === 'init_owner') {
+        if (statusInfo?.ownerAccountExists === true) {
+          setMode('signin');
+          setError('An application owner already exists. Creating another owner account is permanently disabled.');
+          return;
+        }
+        const gate = await checkOwnerInitAllowed(cleanEmail);
+        if (!gate.allowed) {
+          if (gate.ownerAccountExists) {
+            setStatusInfo((prev) => ({ ...(prev || {}), ownerAccountExists: true }));
+            setMode('signin');
+          }
+          setError(
+            gate.error ||
+              'An application owner already exists. Creating another owner account is permanently disabled.'
+          );
+          return;
+        }
+        const { data, error: signUpErr } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            emailRedirectTo: ownerRedirectUrl,
+            data: { displayName: 'Platform Owner' },
+          },
+        });
+        if (signUpErr) throw signUpErr;
+
+        if (data.session && data.user?.email_confirmed_at) {
+          await verifyOrProceedAsOwner(data.user.email || cleanEmail);
+          return;
+        }
+        setAwaitingVerification(true);
+        setNotice(
+          `Owner confirmation link sent to ${cleanEmail}. Open your inbox and click the link, then click "I Have Verified — Enter Console".`
+        );
         return;
       }
 
@@ -77,24 +180,75 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
         email: cleanEmail,
         password,
       });
-      if (signInErr) throw signInErr;
+      if (signInErr) {
+        const lower = signInErr.message.toLowerCase();
+        if (lower.includes('email not confirmed')) {
+          await supabase.auth
+            .resend({
+              type: 'signup',
+              email: cleanEmail,
+              options: ownerRedirectUrl ? { emailRedirectTo: ownerRedirectUrl } : undefined,
+            })
+            .catch(() => {});
+          setAwaitingVerification(true);
+          setNotice(
+            `Confirmation link re-sent to ${cleanEmail}. Click the email link (even if it redirects to localhost:3000), then click "I Have Verified — Enter Console".`
+          );
+          return;
+        }
+        if (lower.includes('invalid login credentials') && statusInfo?.ownerAccountExists === false) {
+          throw new Error(
+            `No Supabase Auth account exists yet for ${expectedOwnerEmail}. Click "Initialize Owner Account" above to create it now.`
+          );
+        }
+        throw signInErr;
+      }
 
       if (!data.user?.email_confirmed_at) {
-        await supabase.auth.signOut();
-        setError('Your owner email address is not confirmed yet. Check your inbox and verify first.');
+        setAwaitingVerification(true);
+        setNotice(`Please confirm ${cleanEmail} via the link in your inbox before entering.`);
         return;
       }
 
-      try {
-        await verifyPlatformOwnerSession();
-      } catch (verifyErr) {
-        await supabase.auth.signOut();
-        throw verifyErr;
-      }
-
-      await onAuthenticated();
+      await verifyOrProceedAsOwner(data.user.email || cleanEmail);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Platform Owner authentication failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckVerifiedAndEnter = async () => {
+    setError('');
+    setNotice('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setError('Enter your password above, then click "I Have Verified — Enter Console".');
+      return;
+    }
+    setBusy(true);
+    try {
+      const { data, error: signInErr } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (signInErr) {
+        if (signInErr.message.toLowerCase().includes('email not confirmed')) {
+          setError(
+            'Your email is not confirmed yet. Click the link in your inbox first (if it opens localhost:3000, your email IS confirmed — return here and click again).'
+          );
+          return;
+        }
+        throw signInErr;
+      }
+      if (!data.user?.email_confirmed_at) {
+        setError('Your email is still pending confirmation.');
+        return;
+      }
+      setAwaitingVerification(false);
+      await verifyOrProceedAsOwner(data.user.email || cleanEmail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to enter Owner Console.');
     } finally {
       setBusy(false);
     }
@@ -138,22 +292,27 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
             </div>
           )}
 
-          {user && user.email_confirmed_at && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 dark:border-slate-800 dark:bg-slate-900">
+          {statusInfo && statusInfo.serverConfigured && statusInfo.schemaReady === false && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              <strong>One-Time Database Setup Needed:</strong> Run{' '}
+              <code className="font-mono">supabase/migrations/001_edugap_schema_and_rls.sql</code> in your Supabase SQL Editor so school &amp; user tables exist.
+            </div>
+          )}
+
+          {user && user.email_confirmed_at && (user.email || '').toLowerCase() === expectedOwnerEmail && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 dark:border-emerald-900 dark:bg-emerald-950/30">
               <span className="truncate">
                 Signed in as <strong className="font-mono">{user.email}</strong>
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <Button
                   size="sm"
-                  variant="outline"
                   disabled={busy}
                   onClick={async () => {
                     setError('');
                     setBusy(true);
                     try {
-                      await verifyPlatformOwnerSession();
-                      await onAuthenticated();
+                      await verifyOrProceedAsOwner(user.email || '');
                     } catch (err) {
                       setError(err instanceof Error ? err.message : 'Access denied.');
                     } finally {
@@ -161,7 +320,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                     }
                   }}
                 >
-                  Open Portal
+                  Open Super Admin Console
                 </Button>
                 <Button size="sm" variant="ghost" onClick={onSignOut}>
                   <LogOut className="h-3.5 w-3.5" />
@@ -170,11 +329,23 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-4 border-b border-slate-200 pb-2 text-xs dark:border-slate-800">
+          {user && user.email_confirmed_at && (user.email || '').toLowerCase() !== expectedOwnerEmail && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <span className="truncate">
+                Signed in as <strong className="font-mono">{user.email}</strong> (not Platform Owner).
+              </span>
+              <Button size="sm" variant="outline" onClick={onSignOut}>
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
+              </Button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-4 border-b border-slate-200 pb-2 text-xs dark:border-slate-800">
             <button
               type="button"
               onClick={() => {
                 setMode('signin');
+                setAwaitingVerification(false);
                 setError('');
                 setNotice('');
               }}
@@ -186,10 +357,29 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
             >
               Owner Sign In
             </button>
+            {statusInfo?.ownerAccountExists === false && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('init_owner');
+                  setAwaitingVerification(false);
+                  setError('');
+                  setNotice('');
+                }}
+                className={`font-semibold cursor-pointer ${
+                  mode === 'init_owner'
+                    ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Initialize Owner Account
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 setMode('reset');
+                setAwaitingVerification(false);
                 setError('');
                 setNotice('');
               }}
@@ -209,22 +399,42 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
               <Input
                 type="email"
                 required
-                placeholder={SUPER_ADMIN_EMAIL}
+                placeholder={expectedOwnerEmail}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
             </div>
 
-            {mode === 'signin' && (
+            {mode !== 'reset' && (
               <div>
-                <label className="block font-medium mb-1">Password</label>
+                <label className="block font-medium mb-1">
+                  {mode === 'init_owner' ? 'Choose Owner Password (min 6 chars)' : 'Password'}
+                </label>
                 <Input
                   type="password"
                   required
+                  minLength={6}
                   placeholder="Enter your Supabase Auth password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
+              </div>
+            )}
+
+            {awaitingVerification && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-2">
+                <div className="flex items-start gap-2">
+                  <Mail className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                  <div className="space-y-1">
+                    <div className="font-semibold">Confirm Your Owner Email</div>
+                    <p className="text-[11px] leading-snug">
+                      If clicking the inbox link opens <code className="font-mono">localhost:3000</code>, Supabase has already confirmed your email — return here and click the button below.
+                    </p>
+                  </div>
+                </div>
+                <Button type="button" size="sm" disabled={busy} onClick={handleCheckVerifiedAndEnter}>
+                  {busy ? 'Signing In...' : 'I Have Verified — Enter Console'}
+                </Button>
               </div>
             )}
 
@@ -248,6 +458,11 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                   <KeyRound className="h-4 w-4" />
                   {busy ? 'Sending Recovery Link...' : 'Send Owner Password Setup / Reset Link'}
                 </>
+              ) : mode === 'init_owner' ? (
+                <>
+                  <UserPlus className="h-4 w-4" />
+                  {busy ? 'Creating Owner Account...' : 'Create Platform Owner Account'}
+                </>
               ) : (
                 <>
                   <Lock className="h-4 w-4" />
@@ -258,7 +473,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
           </form>
 
           <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-            First time signing in on a fresh Supabase project? Create your owner user (<strong>{SUPER_ADMIN_EMAIL}</strong>) once in Supabase Dashboard → Authentication → Users (with Auto Confirm enabled), then sign in here.
+            Reserved strictly for <strong>{expectedOwnerEmail}</strong>. You can also sign in directly from the home page <strong>School Login</strong> modal using your verified owner email.
           </p>
         </Card>
       </div>

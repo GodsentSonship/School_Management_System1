@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Building2,
   CheckCircle2,
   Clock,
+  Coins,
   Copy,
+  CreditCard,
   FileDown,
   ImagePlus,
   KeyRound,
@@ -11,6 +14,7 @@ import {
   Mail,
   PauseCircle,
   Plus,
+  RefreshCw,
   Shield,
   Trash2,
   UserPlus,
@@ -31,6 +35,7 @@ import type {
   PortalInvite,
   School,
   SchoolMember,
+  SchoolPaymentGatewayStatus,
   StaffApplication,
   Student,
   Subject,
@@ -40,17 +45,23 @@ import type {
 import {
   ALL_MODULES,
   approveStaffApplication,
+  checkSchoolSenderIdStatus,
   createPortalInvite,
   createStaffRegistrationLink,
   createSupportTicket,
   createTenantRecord,
+  getSchoolPaymentSettings,
   listSchoolMembers,
   listSchoolPortalInvites,
   listStaffApplications,
   logAuditEvent,
+  registerSchoolSenderId,
   rejectStaffApplication,
   revokePortalInvite,
+  saveSchoolPaymentSettings,
+  saveSchoolSmsSettings,
   sendMemberPasswordResetEmail,
+  testSchoolPaymentSettings,
   updateSchoolProfile,
   updateSchoolStaffAccess,
   updateTenantRecord,
@@ -58,6 +69,8 @@ import {
 import { downloadPayslipPdf } from '../../lib/pdfService';
 import { formatDate, formatMoney, getInitials, readAndCompressImageFile } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
+import { SmsTopUpModal } from '../modals/SmsTopUpModal';
+import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
 
 interface HrPayrollOperationsModuleProps {
   activeSection:
@@ -85,6 +98,7 @@ interface HrPayrollOperationsModuleProps {
   subjects: Subject[];
   actorUid: string;
   actorEmail: string;
+  isSchoolAdmin?: boolean;
 }
 
 export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps> = ({
@@ -105,10 +119,12 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   subjects,
   actorUid,
   actorEmail,
+  isSchoolAdmin = true,
 }) => {
   const [notice, setNotice] = useState('');
 
   // HR & Payroll states
+  const [showAddStaffPage, setShowAddStaffPage] = useState(false);
   const [empForm, setEmpForm] = useState({
     fullName: '',
     email: '',
@@ -116,6 +132,9 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     category: 'Teaching' as 'Teaching' | 'Non-Teaching',
     roleTitle: 'Subject Teacher',
     department: 'Academics',
+    qualification: 'B.Ed / Degree',
+    contractType: 'Full-Time' as Employee['contractType'],
+    hireDate: new Date().toISOString().slice(0, 10),
     basicSalary: 2500,
     allowances: 300,
     deductions: 250,
@@ -128,17 +147,22 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   const [payrollMonth, setPayrollMonth] = useState(new Date().toISOString().slice(0, 7));
 
   // Library states
+  const [libraryPageMode, setLibraryPageMode] = useState<'none' | 'add_book' | 'issue_book'>('none');
   const [bookForm, setBookForm] = useState({ isbn: '', title: '', author: '', publisher: '', category: 'Textbook', totalCopies: 10 });
   const [issueForm, setIssueForm] = useState({ bookId: libraryBooks[0]?.id || '', studentId: students[0]?.id || '' });
 
   // Inventory states
+  const [showAddAssetPage, setShowAddAssetPage] = useState(false);
   const [assetForm, setAssetForm] = useState({ name: '', category: 'Furniture', location: 'Main Block', quantity: 20, reorderLevel: 5, unitCost: 350, supplierName: 'Accra Supplies Ltd' });
 
   // Transport & Boarding states
+  const [showAddVehiclePage, setShowAddVehiclePage] = useState(false);
+  const [showAddHousePage, setShowAddHousePage] = useState(false);
   const [vehicleForm, setVehicleForm] = useState({ registrationNumber: '', model: 'Coaster Bus', capacity: 32, driverName: '', driverPhone: '', routeName: '', termFee: 450 });
   const [houseForm, setHouseForm] = useState({ name: '', gender: 'Male' as 'Male' | 'Female' | 'Mixed', houseMasterName: '', totalBeds: 60, termBoardingFee: 1200 });
 
   // E-Learning states
+  const [showAddMaterialPage, setShowAddMaterialPage] = useState(false);
   const [matForm, setMatForm] = useState({
     title: '',
     subjectId: subjects[0]?.id || '',
@@ -146,6 +170,12 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     type: 'PDF Note' as LearningMaterial['type'],
     description: '',
     resourceUrl: '',
+    platform: 'Jitsi Meet' as NonNullable<LearningMaterial['platform']>,
+    meetingUrl: '',
+    scheduledDate: new Date().toISOString().slice(0, 10),
+    scheduledTime: '09:00',
+    durationMinutes: 45,
+    isVacationClass: false,
     quizPrompt: '',
     optA: '',
     optB: '',
@@ -154,6 +184,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   });
 
   // Welfare states
+  const [showAddWelfarePage, setShowAddWelfarePage] = useState(false);
   const [welfareForm, setWelfareForm] = useState({
     studentId: students[0]?.id || '',
     recordType: 'Clinic Visit' as WelfareClinicRecord['recordType'],
@@ -171,6 +202,34 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   const [hubtelPosId, setHubtelPosId] = useState(school.hubtelPosId || '');
   const [momoMerchantCode, setMomoMerchantCode] = useState(school.momoMerchantCode || '');
   const [ticketForm, setTicketForm] = useState({ subject: '', message: '', priority: 'medium' as 'low' | 'medium' | 'high' });
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const [senderCheckBusy, setSenderCheckBusy] = useState(false);
+  const [senderRegisterBusy, setSenderRegisterBusy] = useState(false);
+  const [senderStatusInfo, setSenderStatusInfo] = useState<{
+    approved?: boolean;
+    registered?: boolean;
+    defaultSenderId?: string;
+    message: string;
+  } | null>(null);
+
+  // School Admin Online Fee-Collection Gateway Credentials (encrypted server-side)
+  const [gwStatus, setGwStatus] = useState<(SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean }) | null>(null);
+  const [gwLoading, setGwLoading] = useState(false);
+  const [gwSaving, setGwSaving] = useState(false);
+  const [gwTesting, setGwTesting] = useState<Record<string, boolean>>({});
+  const [gwTestFeedback, setGwTestFeedback] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [payGwForm, setPayGwForm] = useState({
+    paystackPublicKey: school.paystackPublicKey || '',
+    paystackSecretKey: '',
+    hubtelClientId: '',
+    hubtelClientSecret: '',
+    hubtelPosId: school.hubtelPosId || '',
+    mtnMomoSubKey: '',
+    mtnMomoApiUser: '',
+    mtnMomoApiKey: '',
+    mtnMomoEnvironment: 'sandbox' as 'sandbox' | 'live',
+    momoMerchantCode: school.momoMerchantCode || '',
+  });
 
   // Portal Access & Sign-Up Setup state
   const [allowTeacherSignup, setAllowTeacherSignup] = useState<boolean>(school.allowTeacherSignup ?? true);
@@ -203,6 +262,16 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     sendSms: true,
   });
   const [generatedSignupUrl, setGeneratedSignupUrl] = useState('');
+  const [generatedInviteCreds, setGeneratedInviteCreds] = useState<{
+    targetName: string;
+    role: string;
+    email?: string;
+    signupUrl: string;
+    temporaryPassword?: string;
+    accountStatus?: string;
+    accountDetail?: string;
+    source: 'hr' | 'settings';
+  } | null>(null);
   const [issuingInvite, setIssuingInvite] = useState(false);
 
   const loadPortalSetupData = async () => {
@@ -220,30 +289,71 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     }
   };
 
+  const loadSchoolPaymentStatus = async () => {
+    setGwLoading(true);
+    try {
+      const status = await getSchoolPaymentSettings(school.id);
+      setGwStatus(status);
+      setPayGwForm((prev) => ({
+        ...prev,
+        paystackPublicKey: status.paystackPublicKey || school.paystackPublicKey || '',
+        hubtelPosId: status.hubtelPosId || school.hubtelPosId || '',
+        mtnMomoEnvironment: status.mtnMomoEnvironment || 'sandbox',
+        momoMerchantCode: school.momoMerchantCode || '',
+      }));
+    } catch {
+      setGwStatus(null);
+    } finally {
+      setGwLoading(false);
+    }
+  };
+
   useEffect(() => {
     setEnabledModules(school.enabledModules);
     setSmsSenderId(school.smsSenderId || 'EDUGAP');
     setSmsEnabled(school.smsEnabled ?? true);
     setSmsTargets(school.smsNotificationTargets || ['parents', 'teachers']);
+    setHubtelPosId(school.hubtelPosId || '');
+    setMomoMerchantCode(school.momoMerchantCode || '');
     setAllowTeacherSignup(school.allowTeacherSignup ?? true);
     setAllowParentSignup(school.allowParentSignup ?? true);
     setAllowStudentSignup(school.allowStudentSignup ?? true);
+    if (school.smsSenderStatus || school.smsSenderMessage) {
+      setSenderStatusInfo({
+        approved: school.smsSenderStatus === 'approved',
+        registered:
+          school.smsSenderStatus === 'approved' || school.smsSenderStatus === 'pending',
+        message:
+          school.smsSenderMessage ||
+          (school.smsSenderStatus === 'approved'
+            ? `"${school.smsSenderId}" is approved on Arkesel and active for all school SMS.`
+            : `"${school.smsSenderId}" status: ${school.smsSenderStatus}.`),
+      });
+    }
   }, [
     school.id,
     school.enabledModules,
     school.smsSenderId,
+    school.smsSenderStatus,
+    school.smsSenderMessage,
     school.smsEnabled,
     school.smsNotificationTargets,
+    school.hubtelPosId,
+    school.momoMerchantCode,
     school.allowTeacherSignup,
     school.allowParentSignup,
     school.allowStudentSignup,
   ]);
 
   useEffect(() => {
+    if (!isSchoolAdmin) return;
     if (activeSection === 'settings' || activeSection === 'hr_payroll') {
       loadPortalSetupData();
     }
-  }, [school.id, activeSection]);
+    if (activeSection === 'settings') {
+      loadSchoolPaymentStatus();
+    }
+  }, [school.id, activeSection, isSchoolAdmin]);
 
   const handleAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,15 +361,16 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     await createTenantRecord(school.id, 'employees', {
       employeeCode: `${school.schoolCode}-STF-${String(employees.length + 1).padStart(2, '0')}`,
       ...empForm,
-      qualification: 'Degree / Professional Cert',
-      contractType: 'Full-Time',
-      hireDate: new Date().toISOString().slice(0, 10),
+      qualification: empForm.qualification.trim() || 'Degree / Professional Cert',
+      contractType: empForm.contractType || 'Full-Time',
+      hireDate: empForm.hireDate || new Date().toISOString().slice(0, 10),
       subjectIds: [],
       status: 'active',
       leaveBalanceDays: 20,
     });
     setEmpForm({ ...empForm, fullName: '', email: '', phone: '', accountDetails: '' });
-    setNotice('Staff member registered.');
+    setShowAddStaffPage(false);
+    setNotice('Staff member registered successfully.');
   };
 
   const handleRunPayroll = async () => {
@@ -312,7 +423,308 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </div>
       )}
 
-      {activeSection === 'hr_payroll' && (
+      {activeSection === 'hr_payroll' && showAddStaffPage && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => setShowAddStaffPage(false)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Back to Staff &amp; Payroll Directory
+              </button>
+              <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+                Staff Onboarding &amp; Registration Form
+              </h2>
+              <p className="text-xs text-slate-500">
+                Register teaching or non-teaching staff with official role placement, qualifications, and monthly payroll terms.
+              </p>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[11px] text-slate-500">Assigned Staff ID</div>
+              <div className="font-mono text-sm font-bold text-emerald-900 dark:text-emerald-300 tabular-nums">
+                {`${school.schoolCode}-STF-${String(employees.length + 1).padStart(2, '0')}`}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddEmployee} className="space-y-6 max-w-5xl text-xs">
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Staff Identity &amp; Portal Contact</h3>
+                <p className="text-xs text-slate-500">Used for official staff directory records and portal sign-in provisioning.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Full Legal Name *</label>
+                  <Input required placeholder="e.g. Mrs. Abena Boateng" value={empForm.fullName} onChange={(e) => setEmpForm({ ...empForm, fullName: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Official Email (For Portal Login)</label>
+                  <Input type="email" placeholder="staff@school.edu.gh" value={empForm.email} onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Phone / WhatsApp Number</label>
+                  <Input placeholder="e.g. +233 24 000 0000" value={empForm.phone} onChange={(e) => setEmpForm({ ...empForm, phone: e.target.value })} />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Employment Role, Department &amp; Contract</h3>
+                <p className="text-xs text-slate-500">Assign staff classification, department unit, contract type, and academic qualification.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Employment Category *</label>
+                  <Select value={empForm.category} onChange={(e) => setEmpForm({ ...empForm, category: e.target.value as 'Teaching' | 'Non-Teaching' })}>
+                    <option value="Teaching">Teaching Staff</option>
+                    <option value="Non-Teaching">Non-Teaching / Support Staff</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Role Title *</label>
+                  <Input required placeholder="e.g. Subject Teacher, Bursar, Librarian" value={empForm.roleTitle} onChange={(e) => setEmpForm({ ...empForm, roleTitle: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Department / Unit *</label>
+                  <Input required placeholder="e.g. Academics, Finance, Sciences" value={empForm.department} onChange={(e) => setEmpForm({ ...empForm, department: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Highest Qualification</label>
+                  <Input placeholder="e.g. B.Ed Mathematics, HND Accounting" value={empForm.qualification} onChange={(e) => setEmpForm({ ...empForm, qualification: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Contract Type</label>
+                  <Select value={empForm.contractType} onChange={(e) => setEmpForm({ ...empForm, contractType: e.target.value as Employee['contractType'] })}>
+                    <option value="Full-Time">Full-Time</option>
+                    <option value="Part-Time">Part-Time</option>
+                    <option value="Contract">Contract / Temporary</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Date of Appointment / Hire</label>
+                  <Input type="date" value={empForm.hireDate} onChange={(e) => setEmpForm({ ...empForm, hireDate: e.target.value })} />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">03. Compensation &amp; Payroll Disbursement</h3>
+                <p className="text-xs text-slate-500">Configure monthly salary structure, statutory deductions, and payout channel.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Basic Monthly Salary ({school.currency}) *</label>
+                  <Input type="number" step="0.01" min={0} required value={empForm.basicSalary} onChange={(e) => setEmpForm({ ...empForm, basicSalary: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Monthly Allowances ({school.currency})</label>
+                  <Input type="number" step="0.01" min={0} value={empForm.allowances} onChange={(e) => setEmpForm({ ...empForm, allowances: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Tax / SSNIT / Deductions ({school.currency})</label>
+                  <Input type="number" step="0.01" min={0} value={empForm.deductions} onChange={(e) => setEmpForm({ ...empForm, deductions: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Disbursement Method *</label>
+                  <Select value={empForm.paymentMethod} onChange={(e) => setEmpForm({ ...empForm, paymentMethod: e.target.value as Employee['paymentMethod'] })}>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="MTN MoMo">MTN MoMo</option>
+                    <option value="Telecel Cash">Telecel Cash</option>
+                    <option value="Cash">Cash</option>
+                  </Select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Bank Account / Mobile Money Details (Optional)</label>
+                  <Input placeholder="e.g. GCB Bank · 1012345678901 · Accra Main or MoMo Wallet Number" value={empForm.accountDetails} onChange={(e) => setEmpForm({ ...empForm, accountDetails: e.target.value })} />
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="text-slate-500">Projected Monthly Gross Pay</div>
+                  <div className="font-mono text-sm font-semibold tabular-nums">
+                    {formatMoney((Number(empForm.basicSalary) || 0) + (Number(empForm.allowances) || 0), school.currency)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Projected Net Monthly Take-Home</div>
+                  <div className="font-mono text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {formatMoney(Math.max(0, (Number(empForm.basicSalary) || 0) + (Number(empForm.allowances) || 0) - (Number(empForm.deductions) || 0)), school.currency)}
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs text-slate-500">After saving, you can assign classes/subjects or generate a sign-in link with a temporary password.</p>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" onClick={() => setShowAddStaffPage(false)}>Cancel &amp; Return</Button>
+                <Button type="submit">
+                  <Plus className="h-4 w-4" /> Register Staff Member
+                </Button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeSection === 'hr_payroll' && staffLinkModalOpen && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setStaffLinkModalOpen(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Staff &amp; Payroll Directory
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Generate Staff Registration Link (/join-school/)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Configure expiration, submission usage caps, and compulsory onboarding fields for prospective staff applications.
+            </p>
+          </div>
+
+          <form
+            className="space-y-6 max-w-4xl text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setGeneratingJoinLink(true);
+              try {
+                const res = await createStaffRegistrationLink({
+                  school,
+                  defaultRole: staffLinkForm.defaultRole,
+                  expiresInDays: staffLinkForm.expiresInDays,
+                  singleUse: staffLinkForm.singleUse,
+                  maxUses: staffLinkForm.singleUse ? 1 : staffLinkForm.maxUses,
+                  requiredFields: staffLinkForm.requiredFields,
+                  createdByUid: actorUid,
+                  actorEmail,
+                });
+                setLatestJoinLink(res.joinUrl);
+                await navigator.clipboard?.writeText(res.joinUrl).catch(() => {});
+                await loadPortalSetupData();
+                setStaffLinkModalOpen(false);
+                setNotice(`Staff registration link generated & copied: ${res.joinUrl}`);
+              } finally {
+                setGeneratingJoinLink(false);
+              }
+            }}
+          >
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Link Scope, Role Hint &amp; Expiry</h3>
+                <p className="text-xs text-slate-500">Control how many applicants can submit and how long the URL stays active.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Link Usage Mode</label>
+                  <Select
+                    value={staffLinkForm.singleUse ? 'single' : 'multi'}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, singleUse: e.target.value === 'single' })}
+                  >
+                    <option value="multi">Multi-Use (Bulk Recruitment)</option>
+                    <option value="single">Single-Use (One Staff Member)</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Link Expiration Window</label>
+                  <Select
+                    value={staffLinkForm.expiresInDays}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, expiresInDays: Number(e.target.value) })}
+                  >
+                    <option value={1}>1 Day (24 Hours)</option>
+                    <option value={7}>7 Days</option>
+                    <option value={14}>14 Days</option>
+                    <option value={30}>30 Days</option>
+                  </Select>
+                </div>
+                {!staffLinkForm.singleUse && (
+                  <div>
+                    <label className="block font-medium mb-1.5">Maximum Allowed Submissions</label>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={500}
+                      value={staffLinkForm.maxUses}
+                      onChange={(e) => setStaffLinkForm({ ...staffLinkForm, maxUses: Number(e.target.value) })}
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block font-medium mb-1.5">Default Portal Role Hint</label>
+                  <Select
+                    value={staffLinkForm.defaultRole}
+                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, defaultRole: e.target.value as PortalInvite['role'] })}
+                  >
+                    <option value="Teacher">Teacher</option>
+                    <option value="Class Teacher">Class Teacher</option>
+                    <option value="Accountant">Accountant</option>
+                    <option value="Bursar">Bursar</option>
+                    <option value="Human Resource Manager">Human Resource Manager</option>
+                    <option value="Examination Officer">Examination Officer</option>
+                    <option value="Librarian">Librarian</option>
+                    <option value="Storekeeper">Storekeeper</option>
+                    <option value="Transport Manager">Transport Manager</option>
+                    <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                  </Select>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Compulsory Fields on Applicant Form</h3>
+                <p className="text-xs text-slate-500">Applicants cannot submit without completing checked fields.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  { key: 'photoUrl', label: 'Profile Photo' },
+                  { key: 'dateOfBirth', label: 'Date of Birth' },
+                  { key: 'address', label: 'Residential Address' },
+                  { key: 'staffIdCode', label: 'Existing Staff ID' },
+                  { key: 'qualification', label: 'Qualification' },
+                ].map((fld) => {
+                  const checked = staffLinkForm.requiredFields.includes(fld.key);
+                  return (
+                    <label key={fld.key} className="flex items-center gap-2.5 rounded-xl border border-slate-200 p-3 dark:border-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setStaffLinkForm({
+                            ...staffLinkForm,
+                            requiredFields: e.target.checked
+                              ? [...staffLinkForm.requiredFields, fld.key]
+                              : staffLinkForm.requiredFields.filter((x) => x !== fld.key),
+                          })
+                        }
+                      />
+                      <span className="font-medium">{fld.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </Card>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setStaffLinkModalOpen(false)}>
+                Cancel &amp; Return
+              </Button>
+              <Button type="submit" disabled={generatingJoinLink}>
+                {generatingJoinLink ? 'Generating Link...' : 'Create Registration Link'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeSection === 'hr_payroll' && !showAddStaffPage && !staffLinkModalOpen && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -322,11 +734,16 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="gold" onClick={() => setStaffLinkModalOpen(true)}>
-                <Link2 className="h-3.5 w-3.5" /> GENERATE STAFF REGISTRATION LINK
+              <Button size="sm" onClick={() => setShowAddStaffPage(true)}>
+                <Plus className="h-3.5 w-3.5" /> Register Staff Member
               </Button>
+              {isSchoolAdmin && (
+                <Button size="sm" variant="gold" onClick={() => setStaffLinkModalOpen(true)}>
+                  <Link2 className="h-3.5 w-3.5" /> Staff Recruitment Link
+                </Button>
+              )}
               <Input type="month" className="w-40" value={payrollMonth} onChange={(e) => setPayrollMonth(e.target.value)} />
-              <Button size="sm" onClick={handleRunPayroll} disabled={employees.length === 0}>
+              <Button size="sm" variant="outline" onClick={handleRunPayroll} disabled={employees.length === 0}>
                 Process Monthly Payroll
               </Button>
             </div>
@@ -355,7 +772,8 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             </Card>
           )}
 
-          {/* Pending Staff Approvals & Recruitment Links */}
+          {/* Pending Staff Approvals & Recruitment Links (School Admin Only) */}
+          {isSchoolAdmin && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <Card className="lg:col-span-7 p-5 space-y-3">
               <div className="flex items-center justify-between">
@@ -418,6 +836,11 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               <option value="Class Teacher">Class Teacher</option>
                               <option value="Accountant">Accountant</option>
                               <option value="Bursar">Bursar</option>
+                              <option value="Human Resource Manager">Human Resource Manager</option>
+                              <option value="Examination Officer">Examination Officer</option>
+                              <option value="Librarian">Librarian</option>
+                              <option value="Storekeeper">Storekeeper</option>
+                              <option value="Transport Manager">Transport Manager</option>
                               <option value="Assistant Administrator">Assistant Administrator</option>
                               <option value="Non-Teaching Staff">Non-Teaching Staff</option>
                             </Select>
@@ -436,8 +859,13 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                                     actorEmail,
                                   });
                                   await loadPortalSetupData();
+                                  if (res.portalLink) {
+                                    setLatestJoinLink(res.portalLink);
+                                  }
                                   setNotice(
-                                    `Approved ${app.fullName} as ${selectedRole}. SMS status: ${res.smsResult.status}.`
+                                    `Approved ${app.fullName} as ${selectedRole}. Personal portal link sent — Email: ${
+                                      res.emailResult?.status || 'skipped'
+                                    }, SMS: ${res.smsResult.status}.`
                                   );
                                 } finally {
                                   setStaffAppBusyId('');
@@ -528,30 +956,82 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               )}
             </Card>
           </div>
+          )}
 
-          <Card className="p-5">
-            <h3 className="text-sm font-semibold mb-3">Register Staff Member</h3>
-            <form onSubmit={handleAddEmployee} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              <Input required placeholder="Full Name" value={empForm.fullName} onChange={(e) => setEmpForm({ ...empForm, fullName: e.target.value })} />
-              <Input type="email" placeholder="Staff Email (for Portal Login)" value={empForm.email} onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })} />
-              <Input placeholder="Phone Number" value={empForm.phone} onChange={(e) => setEmpForm({ ...empForm, phone: e.target.value })} />
-              <Input placeholder="Role Title" value={empForm.roleTitle} onChange={(e) => setEmpForm({ ...empForm, roleTitle: e.target.value })} />
-              <Select value={empForm.category} onChange={(e) => setEmpForm({ ...empForm, category: e.target.value as 'Teaching' | 'Non-Teaching' })}>
-                <option value="Teaching">Teaching Staff</option>
-                <option value="Non-Teaching">Non-Teaching Staff</option>
-              </Select>
-              <Select value={empForm.paymentMethod} onChange={(e) => setEmpForm({ ...empForm, paymentMethod: e.target.value as Employee['paymentMethod'] })}>
-                <option value="Bank Transfer">Bank Transfer</option>
-                <option value="MTN MoMo">MTN MoMo</option>
-                <option value="Telecel Cash">Telecel Cash</option>
-                <option value="Cash">Cash</option>
-              </Select>
-              <Input type="number" placeholder="Basic Salary" value={empForm.basicSalary} onChange={(e) => setEmpForm({ ...empForm, basicSalary: Number(e.target.value) })} />
-              <Input type="number" placeholder="Allowances" value={empForm.allowances} onChange={(e) => setEmpForm({ ...empForm, allowances: Number(e.target.value) })} />
-              <Input type="number" placeholder="Deductions" value={empForm.deductions} onChange={(e) => setEmpForm({ ...empForm, deductions: Number(e.target.value) })} />
-              <Button type="submit" className="sm:col-span-3"><Plus className="h-3.5 w-3.5" /> Add Staff</Button>
-            </form>
+          <Card className="p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold">Direct Staff Onboarding</h3>
+              <p className="text-xs text-slate-500">
+                Add teaching or non-teaching staff directly with full qualification, contract, and payroll details.
+              </p>
+            </div>
+            <Button size="sm" onClick={() => setShowAddStaffPage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Open Staff Registration Form
+            </Button>
           </Card>
+
+          {generatedInviteCreds && generatedInviteCreds.source === 'hr' && (
+            <Card className="p-4 border-emerald-300 bg-emerald-50/80 dark:border-emerald-800 dark:bg-emerald-950/40 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-emerald-950 dark:text-emerald-200">
+                  Staff Portal Sign-In Credentials Ready · {generatedInviteCreds.targetName} ({generatedInviteCreds.role})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedInviteCreds(null)}
+                  className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input readOnly value={generatedInviteCreds.signupUrl} className="font-mono text-[11px] h-8 flex-1 min-w-[220px]" />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigator.clipboard?.writeText(generatedInviteCreds.signupUrl)}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy Link
+                </Button>
+              </div>
+              {generatedInviteCreds.temporaryPassword ? (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className="font-medium text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
+                  <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2.5 py-1 font-mono text-xs font-bold tracking-wider">
+                    {generatedInviteCreds.temporaryPassword}
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => navigator.clipboard?.writeText(generatedInviteCreds.temporaryPassword || '')}
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Copy Password
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      navigator.clipboard?.writeText(
+                        `Portal Link: ${generatedInviteCreds.signupUrl}\nEmail: ${generatedInviteCreds.email || ''}\nTemporary Password: ${generatedInviteCreds.temporaryPassword}`
+                      )
+                    }
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Copy Full Message
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {generatedInviteCreds.accountDetail ||
+                    (generatedInviteCreds.email
+                      ? 'Existing active account retains its current password (staff can sign in or click Reset Password).'
+                      : 'Add a staff email address when registering or inviting to automatically provision a temporary password.')}
+                </p>
+              )}
+            </Card>
+          )}
 
           <Card className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -559,7 +1039,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 <tr>
                   <th className="px-4 py-3">Staff ID &amp; Name</th>
                   <th className="px-4 py-3">Department / Role</th>
-                  <th className="px-4 py-3">Portal Assignments</th>
+                  <th className="px-4 py-3">Portal Assignments &amp; Sign-In Link</th>
                   <th className="px-4 py-3">Disbursement</th>
                   <th className="px-4 py-3 text-right">Net Salary</th>
                 </tr>
@@ -568,6 +1048,18 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 {employees.map((emp) => {
                   const homeroomCount = classes.filter((c) => c.classTeacherId === emp.id || c.classTeacherIds?.includes(emp.id)).length;
                   const subjectCount = subjects.filter((s) => s.teacherId === emp.id || s.teacherIds?.includes(emp.id) || emp.subjectIds?.includes(s.id)).length;
+                  const inferStaffRole = (): PortalInvite['role'] => {
+                    const roleText = `${emp.roleTitle || ''} ${emp.department || ''}`.toLowerCase();
+                    if (roleText.includes('account') || roleText.includes('bursar') || roleText.includes('finance')) return 'Accountant';
+                    if (roleText.includes('human resource') || roleText.includes('hr')) return 'Human Resource Manager';
+                    if (roleText.includes('exam')) return 'Examination Officer';
+                    if (roleText.includes('librar')) return 'Librarian';
+                    if (roleText.includes('store') || roleText.includes('inventor')) return 'Storekeeper';
+                    if (roleText.includes('transport') || roleText.includes('driver')) return 'Transport Manager';
+                    if (emp.category === 'Teaching') return homeroomCount > 0 ? 'Class Teacher' : 'Teacher';
+                    return 'Non-Teaching Staff';
+                  };
+                  const resolvedRole = inferStaffRole();
                   return (
                     <tr key={emp.id}>
                       <td className="px-4 py-3 font-medium">
@@ -577,37 +1069,43 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       </td>
                       <td className="px-4 py-3">{emp.roleTitle} · {emp.department}</td>
                       <td className="px-4 py-3">
-                        {emp.category === 'Teaching' ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-slate-600 dark:text-slate-300">
-                              {homeroomCount} class · {subjectCount} subjects
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setEditingTeacher(emp);
-                                const linkedSubjs = new Set<string>(emp.subjectIds || []);
-                                subjects.forEach((s) => {
-                                  if (s.teacherId === emp.id || s.teacherIds?.includes(emp.id)) linkedSubjs.add(s.id);
-                                });
-                                const linkedClasses = new Set<string>(emp.assignedClassIds || []);
-                                classes.forEach((c) => {
-                                  if (c.classTeacherId === emp.id || c.classTeacherIds?.includes(emp.id)) linkedClasses.add(c.id);
-                                });
-                                setTeacherSubjectIds(Array.from(linkedSubjs));
-                                setTeacherClassIds(Array.from(linkedClasses));
-                              }}
-                            >
-                              Assign Classes &amp; Subjects
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={async () => {
+                        <div className="flex flex-wrap items-center gap-2">
+                          {emp.category === 'Teaching' ? (
+                            <>
+                              <span className="text-slate-600 dark:text-slate-300">
+                                {homeroomCount} class · {subjectCount} subjects
+                              </span>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setEditingTeacher(emp);
+                                  const linkedSubjs = new Set<string>(emp.subjectIds || []);
+                                  subjects.forEach((s) => {
+                                    if (s.teacherId === emp.id || s.teacherIds?.includes(emp.id)) linkedSubjs.add(s.id);
+                                  });
+                                  const linkedClasses = new Set<string>(emp.assignedClassIds || []);
+                                  classes.forEach((c) => {
+                                    if (c.classTeacherId === emp.id || c.classTeacherIds?.includes(emp.id)) linkedClasses.add(c.id);
+                                  });
+                                  setTeacherSubjectIds(Array.from(linkedSubjs));
+                                  setTeacherClassIds(Array.from(linkedClasses));
+                                }}
+                              >
+                                Assign Classes &amp; Subjects
+                              </Button>
+                            </>
+                          ) : (
+                            <span className="text-slate-500">{resolvedRole}</span>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              try {
                                 const res = await createPortalInvite({
                                   school,
-                                  role: homeroomCount > 0 ? 'Class Teacher' : 'Teacher',
+                                  role: resolvedRole,
                                   targetName: emp.fullName,
                                   targetPhone: emp.phone,
                                   targetEmail: emp.email,
@@ -616,20 +1114,32 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                                   sendSms: Boolean(emp.phone?.trim()),
                                 });
                                 await navigator.clipboard?.writeText(res.signupUrl).catch(() => {});
+                                setGeneratedInviteCreds({
+                                  targetName: emp.fullName,
+                                  role: resolvedRole,
+                                  email: emp.email,
+                                  signupUrl: res.signupUrl,
+                                  temporaryPassword: res.temporaryPassword,
+                                  accountStatus: res.accountStatus,
+                                  accountDetail: res.accountDetail,
+                                  source: 'hr',
+                                });
                                 await loadPortalSetupData();
                                 setNotice(
-                                  `Teacher portal sign-up link created & copied for ${emp.fullName}: ${res.signupUrl}${
-                                    res.smsResult?.status === 'delivered' ? ' (SMS sent)' : ''
-                                  }`
+                                  `${resolvedRole} sign-in link created for ${emp.fullName}${
+                                    res.temporaryPassword ? ' with temporary password' : ''
+                                  }${res.emailResult?.status === 'sent' ? ' · Email sent' : ''}${
+                                    res.smsResult?.status === 'delivered' ? ' · SMS sent' : ''
+                                  }.`
                                 );
-                              }}
-                            >
-                              <Link2 className="h-3.5 w-3.5" /> Signup Link
-                            </Button>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Non-teaching</span>
-                        )}
+                              } catch (err) {
+                                setNotice(err instanceof Error ? err.message : 'Unable to generate staff sign-in link.');
+                              }
+                            }}
+                          >
+                            <Link2 className="h-3.5 w-3.5" /> Signup Link
+                          </Button>
+                        </div>
                       </td>
                       <td className="px-4 py-3">{emp.paymentMethod}</td>
                       <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">
@@ -792,7 +1302,8 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             </Card>
           )}
 
-          {/* Staff Portal Access, Role & Password Security Controls */}
+          {/* Staff Portal Access, Role & Password Security Controls (School Admin Only) */}
+          {isSchoolAdmin && (
           <Card className="p-5 space-y-3">
             <div>
               <h3 className="text-sm font-semibold flex items-center gap-2">
@@ -852,6 +1363,11 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               <option value="Class Teacher">Class Teacher</option>
                               <option value="Accountant">Accountant</option>
                               <option value="Bursar">Bursar</option>
+                              <option value="Human Resource Manager">Human Resource Manager</option>
+                              <option value="Examination Officer">Examination Officer</option>
+                              <option value="Librarian">Librarian</option>
+                              <option value="Storekeeper">Storekeeper</option>
+                              <option value="Transport Manager">Transport Manager</option>
                               <option value="Non-Teaching Staff">Non-Teaching Staff</option>
                             </Select>
                           </td>
@@ -917,132 +1433,9 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               </table>
             </div>
           </Card>
+          )}
 
-          {/* Generate Staff Registration Link Modal */}
-          <Modal
-            open={staffLinkModalOpen}
-            onClose={() => setStaffLinkModalOpen(false)}
-            title="Generate Staff Registration Link"
-            subtitle="Configure expiration, usage limit, and compulsory fields for /join-school/ recruitment links"
-            maxWidth="max-w-lg"
-          >
-            <form
-              className="space-y-4 text-xs"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setGeneratingJoinLink(true);
-                try {
-                  const res = await createStaffRegistrationLink({
-                    school,
-                    defaultRole: staffLinkForm.defaultRole,
-                    expiresInDays: staffLinkForm.expiresInDays,
-                    singleUse: staffLinkForm.singleUse,
-                    maxUses: staffLinkForm.singleUse ? 1 : staffLinkForm.maxUses,
-                    requiredFields: staffLinkForm.requiredFields,
-                    createdByUid: actorUid,
-                    actorEmail,
-                  });
-                  setLatestJoinLink(res.joinUrl);
-                  await navigator.clipboard?.writeText(res.joinUrl).catch(() => {});
-                  await loadPortalSetupData();
-                  setStaffLinkModalOpen(false);
-                  setNotice(`Staff registration link generated & copied: ${res.joinUrl}`);
-                } finally {
-                  setGeneratingJoinLink(false);
-                }
-              }}
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium mb-1">Link Mode</label>
-                  <Select
-                    value={staffLinkForm.singleUse ? 'single' : 'multi'}
-                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, singleUse: e.target.value === 'single' })}
-                  >
-                    <option value="multi">Multi-Use (Bulk Recruitment)</option>
-                    <option value="single">Single-Use (One Staff Member)</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Link Expiration</label>
-                  <Select
-                    value={staffLinkForm.expiresInDays}
-                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, expiresInDays: Number(e.target.value) })}
-                  >
-                    <option value={1}>1 Day (24 Hours)</option>
-                    <option value={7}>7 Days</option>
-                    <option value={14}>14 Days</option>
-                    <option value={30}>30 Days</option>
-                  </Select>
-                </div>
-                {!staffLinkForm.singleUse && (
-                  <div>
-                    <label className="block font-medium mb-1">Maximum Submissions</label>
-                    <Input
-                      type="number"
-                      min={2}
-                      max={500}
-                      value={staffLinkForm.maxUses}
-                      onChange={(e) => setStaffLinkForm({ ...staffLinkForm, maxUses: Number(e.target.value) })}
-                    />
-                  </div>
-                )}
-                <div>
-                  <label className="block font-medium mb-1">Default Role Hint</label>
-                  <Select
-                    value={staffLinkForm.defaultRole}
-                    onChange={(e) => setStaffLinkForm({ ...staffLinkForm, defaultRole: e.target.value as PortalInvite['role'] })}
-                  >
-                    <option value="Teacher">Teacher</option>
-                    <option value="Class Teacher">Class Teacher</option>
-                    <option value="Non-Teaching Staff">Non-Teaching Staff</option>
-                    <option value="Accountant">Accountant</option>
-                  </Select>
-                </div>
-              </div>
 
-              <div>
-                <label className="block font-medium mb-1.5">Compulsory Fields on Staff Application Form</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { key: 'photoUrl', label: 'Profile Photo' },
-                    { key: 'dateOfBirth', label: 'Date of Birth' },
-                    { key: 'address', label: 'Residential Address' },
-                    { key: 'staffIdCode', label: 'Existing Staff ID' },
-                    { key: 'qualification', label: 'Qualification' },
-                  ].map((fld) => {
-                    const checked = staffLinkForm.requiredFields.includes(fld.key);
-                    return (
-                      <label key={fld.key} className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) =>
-                            setStaffLinkForm({
-                              ...staffLinkForm,
-                              requiredFields: e.target.checked
-                                ? [...staffLinkForm.requiredFields, fld.key]
-                                : staffLinkForm.requiredFields.filter((x) => x !== fld.key),
-                            })
-                          }
-                        />
-                        <span>{fld.label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <Button type="button" variant="outline" onClick={() => setStaffLinkModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={generatingJoinLink}>
-                  {generatingJoinLink ? 'Generating...' : 'Create Registration Link'}
-                </Button>
-              </div>
-            </form>
-          </Modal>
 
           {/* Reject Staff Application Reason Modal */}
           <Modal
@@ -1086,29 +1479,163 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </div>
       )}
 
-      {activeSection === 'library' && (
+      {activeSection === 'library' && libraryPageMode === 'add_book' && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setLibraryPageMode('none')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Library Catalog
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Register New Library Book</h2>
+            <p className="text-xs text-slate-500">Add textbooks, reading titles, or reference volumes to track available stock and loans.</p>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!bookForm.title.trim()) return;
+              await createTenantRecord(school.id, 'libraryBooks', {
+                ...bookForm,
+                availableCopies: bookForm.totalCopies,
+              });
+              setBookForm({ ...bookForm, isbn: '', title: '', author: '', publisher: '' });
+              setLibraryPageMode('none');
+              setNotice('Book added to library stock.');
+            }}
+            className="space-y-6 max-w-4xl text-xs"
+          >
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Bibliographic &amp; Stock Details</h3>
+                <p className="text-xs text-slate-500">Provide title, author, ISBN, classification, and total copies received.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Book Title *</label>
+                  <Input required placeholder="e.g. Integrated Science for JHS Book 2" value={bookForm.title} onChange={(e) => setBookForm({ ...bookForm, title: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Author(s)</label>
+                  <Input placeholder="e.g. Prof. Kwame Yeboah" value={bookForm.author} onChange={(e) => setBookForm({ ...bookForm, author: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Publisher</label>
+                  <Input placeholder="e.g. Aki-Ola Publications" value={bookForm.publisher} onChange={(e) => setBookForm({ ...bookForm, publisher: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">ISBN / Catalog Code</label>
+                  <Input placeholder="978-..." value={bookForm.isbn} onChange={(e) => setBookForm({ ...bookForm, isbn: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Category</label>
+                  <Select value={bookForm.category} onChange={(e) => setBookForm({ ...bookForm, category: e.target.value })}>
+                    <option value="Textbook">Textbook</option>
+                    <option value="Reference">Reference</option>
+                    <option value="Literature">Literature / Story</option>
+                    <option value="Workbook">Workbook</option>
+                    <option value="Other">Other</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Total Copies Received *</label>
+                  <Input type="number" min={1} required value={bookForm.totalCopies} onChange={(e) => setBookForm({ ...bookForm, totalCopies: Number(e.target.value) })} />
+                </div>
+              </div>
+            </Card>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setLibraryPageMode('none')}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Register Book in Library</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeSection === 'library' && libraryPageMode === 'issue_book' && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setLibraryPageMode('none')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Library Catalog
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Issue Library Book to Student</h2>
+            <p className="text-xs text-slate-500">Loans are automatically scheduled for a 14-day return window.</p>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const bk = libraryBooks.find((b) => b.id === issueForm.bookId);
+              const st = students.find((s) => s.id === issueForm.studentId);
+              if (!bk || !st || bk.availableCopies <= 0) return;
+              await createTenantRecord(school.id, 'bookIssues', {
+                bookId: bk.id,
+                bookTitle: bk.title,
+                studentId: st.id,
+                studentName: `${st.firstName} ${st.lastName}`,
+                issuedDate: new Date().toISOString().slice(0, 10),
+                dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                status: 'borrowed',
+                fineAmount: 0,
+              });
+              await updateTenantRecord(school.id, 'libraryBooks', bk.id, { availableCopies: bk.availableCopies - 1 });
+              setLibraryPageMode('none');
+              setNotice(`Issued "${bk.title}" to ${st.firstName}.`);
+            }}
+            className="space-y-6 max-w-3xl text-xs"
+          >
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Book &amp; Borrower Selection</h3>
+                <p className="text-xs text-slate-500">Select an in-stock title and the borrowing student.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Book Title *</label>
+                  <Select required value={issueForm.bookId} onChange={(e) => setIssueForm({ ...issueForm, bookId: e.target.value })}>
+                    <option value="">Select Book</option>
+                    {libraryBooks.map((b) => (
+                      <option key={b.id} value={b.id}>{b.title} ({b.availableCopies} avail)</option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Borrowing Student *</label>
+                  <Select required value={issueForm.studentId} onChange={(e) => setIssueForm({ ...issueForm, studentId: e.target.value })}>
+                    <option value="">Select Student</option>
+                    {students.map((s) => (
+                      <option key={s.id} value={s.id}>{s.firstName} {s.lastName} ({s.studentIdCode})</option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60 flex justify-between">
+                <span>Standard Return Due Date</span>
+                <span className="font-mono font-semibold">{new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)}</span>
+              </div>
+            </Card>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setLibraryPageMode('none')}>Cancel &amp; Return</Button>
+              <Button type="submit">Confirm &amp; Issue Book</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeSection === 'library' && libraryPageMode === 'none' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold">Library Catalog</h2>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!bookForm.title.trim()) return;
-                await createTenantRecord(school.id, 'libraryBooks', {
-                  ...bookForm,
-                  availableCopies: bookForm.totalCopies,
-                });
-                setBookForm({ ...bookForm, isbn: '', title: '', author: '' });
-                setNotice('Book added to library stock.');
-              }}
-              className="grid grid-cols-2 gap-2"
-            >
-              <Input placeholder="ISBN" value={bookForm.isbn} onChange={(e) => setBookForm({ ...bookForm, isbn: e.target.value })} />
-              <Input required placeholder="Book Title" value={bookForm.title} onChange={(e) => setBookForm({ ...bookForm, title: e.target.value })} />
-              <Input placeholder="Author" value={bookForm.author} onChange={(e) => setBookForm({ ...bookForm, author: e.target.value })} />
-              <Input type="number" placeholder="Copies" value={bookForm.totalCopies} onChange={(e) => setBookForm({ ...bookForm, totalCopies: Number(e.target.value) })} />
-              <Button type="submit" className="col-span-2">Register Book</Button>
-            </form>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold">Library Catalog</h2>
+              <Button size="sm" onClick={() => setLibraryPageMode('add_book')}>
+                <Plus className="h-3.5 w-3.5" /> Register Book
+              </Button>
+            </div>
             <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
               {libraryBooks.map((b) => (
                 <div key={b.id} className="flex justify-between py-2.5">
@@ -1120,37 +1647,10 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
           </Card>
 
           <Card className="p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold">Book Borrowing &amp; Returns</h2>
-            <div className="flex gap-2">
-              <Select value={issueForm.bookId} onChange={(e) => setIssueForm({ ...issueForm, bookId: e.target.value })}>
-                <option value="">Select Book</option>
-                {libraryBooks.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
-              </Select>
-              <Select value={issueForm.studentId} onChange={(e) => setIssueForm({ ...issueForm, studentId: e.target.value })}>
-                <option value="">Select Student</option>
-                {students.map((s) => <option key={s.id} value={s.id}>{s.firstName} {s.lastName}</option>)}
-              </Select>
-              <Button
-                size="sm"
-                onClick={async () => {
-                  const bk = libraryBooks.find((b) => b.id === issueForm.bookId);
-                  const st = students.find((s) => s.id === issueForm.studentId);
-                  if (!bk || !st || bk.availableCopies <= 0) return;
-                  await createTenantRecord(school.id, 'bookIssues', {
-                    bookId: bk.id,
-                    bookTitle: bk.title,
-                    studentId: st.id,
-                    studentName: `${st.firstName} ${st.lastName}`,
-                    issuedDate: new Date().toISOString().slice(0, 10),
-                    dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                    status: 'borrowed',
-                    fineAmount: 0,
-                  });
-                  await updateTenantRecord(school.id, 'libraryBooks', bk.id, { availableCopies: bk.availableCopies - 1 });
-                  setNotice(`Issued "${bk.title}" to ${st.firstName}.`);
-                }}
-              >
-                Issue
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold">Book Borrowing &amp; Returns</h2>
+              <Button size="sm" variant="outline" onClick={() => setLibraryPageMode('issue_book')}>
+                <Plus className="h-3.5 w-3.5" /> Issue Book
               </Button>
             </div>
             <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
@@ -1183,9 +1683,20 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </div>
       )}
 
-      {activeSection === 'inventory' && (
-        <Card className="p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold">Inventory &amp; Fixed Assets</h2>
+      {activeSection === 'inventory' && showAddAssetPage && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowAddAssetPage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Inventory &amp; Assets
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Register School Asset / Stock Item</h2>
+            <p className="text-xs text-slate-500">Track furniture, ICT hardware, lab equipment, and consumables across campus blocks.</p>
+          </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1197,16 +1708,82 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 lastUpdated: new Date().toISOString().slice(0, 10),
               });
               setAssetForm({ ...assetForm, name: '' });
+              setShowAddAssetPage(false);
               setNotice('Asset/stock item recorded.');
             }}
-            className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+            className="space-y-6 max-w-4xl text-xs"
           >
-            <Input required placeholder="Item / Asset Name" value={assetForm.name} onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })} />
-            <Input placeholder="Location" value={assetForm.location} onChange={(e) => setAssetForm({ ...assetForm, location: e.target.value })} />
-            <Input type="number" placeholder="Qty" value={assetForm.quantity} onChange={(e) => setAssetForm({ ...assetForm, quantity: Number(e.target.value) })} />
-            <Input type="number" placeholder="Unit Cost" value={assetForm.unitCost} onChange={(e) => setAssetForm({ ...assetForm, unitCost: Number(e.target.value) })} />
-            <Button type="submit">Add Asset</Button>
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Asset Classification &amp; Location</h3>
+                <p className="text-xs text-slate-500">Identify the asset name, department/room location, and supplier.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Item / Asset Name *</label>
+                  <Input required placeholder="e.g. Classroom Dual Desk, Dell Desktop PC" value={assetForm.name} onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Asset Category</label>
+                  <Select value={assetForm.category} onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })}>
+                    <option value="Furniture">Furniture</option>
+                    <option value="ICT & Lab">ICT &amp; Lab Equipment</option>
+                    <option value="Stationery">Stationery &amp; Supplies</option>
+                    <option value="Facilities">Campus Facilities</option>
+                    <option value="Other">Other</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Assigned Room / Campus Block *</label>
+                  <Input required placeholder="e.g. Main Block, Science Lab 1" value={assetForm.location} onChange={(e) => setAssetForm({ ...assetForm, location: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Supplier / Vendor</label>
+                  <Input placeholder="Supplier company name" value={assetForm.supplierName} onChange={(e) => setAssetForm({ ...assetForm, supplierName: e.target.value })} />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Quantity &amp; Valuation</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Quantity in Stock *</label>
+                  <Input type="number" min={1} required value={assetForm.quantity} onChange={(e) => setAssetForm({ ...assetForm, quantity: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Reorder Threshold</label>
+                  <Input type="number" min={0} value={assetForm.reorderLevel} onChange={(e) => setAssetForm({ ...assetForm, reorderLevel: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Unit Cost ({school.currency}) *</label>
+                  <Input type="number" step="0.01" min={0} required value={assetForm.unitCost} onChange={(e) => setAssetForm({ ...assetForm, unitCost: Number(e.target.value) })} />
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60 flex justify-between">
+                <span>Total Asset Valuation</span>
+                <span className="font-mono font-bold tabular-nums">{formatMoney((Number(assetForm.quantity) || 0) * (Number(assetForm.unitCost) || 0), school.currency)}</span>
+              </div>
+            </Card>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddAssetPage(false)}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Save Asset Record</Button>
+            </div>
           </form>
+        </div>
+      )}
+
+      {activeSection === 'inventory' && !showAddAssetPage && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-lg font-bold">Inventory &amp; Fixed Assets</h2>
+            <Button size="sm" onClick={() => setShowAddAssetPage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add Asset / Stock Item
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {inventory.map((item) => (
               <div key={item.id} className="flex items-center justify-between py-2.5">
@@ -1223,9 +1800,20 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </Card>
       )}
 
-      {activeSection === 'transport' && (
-        <Card className="p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold">Transport Fleet &amp; Routes</h2>
+      {activeSection === 'transport' && showAddVehiclePage && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowAddVehiclePage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Transport Fleet
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Register School Bus &amp; Route</h2>
+            <p className="text-xs text-slate-500">Add a transport vehicle, assign driver credentials, and set per-term bus fees.</p>
+          </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1236,17 +1824,72 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 fuelSpendMonth: 0,
                 status: 'active',
               });
-              setVehicleForm({ ...vehicleForm, registrationNumber: '', driverName: '', routeName: '' });
+              setVehicleForm({ ...vehicleForm, registrationNumber: '', driverName: '', driverPhone: '', routeName: '' });
+              setShowAddVehiclePage(false);
               setNotice('Vehicle and route registered.');
             }}
-            className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+            className="space-y-6 max-w-4xl text-xs"
           >
-            <Input required placeholder="Reg No (GR-4421-24)" value={vehicleForm.registrationNumber} onChange={(e) => setVehicleForm({ ...vehicleForm, registrationNumber: e.target.value })} />
-            <Input placeholder="Driver Name" value={vehicleForm.driverName} onChange={(e) => setVehicleForm({ ...vehicleForm, driverName: e.target.value })} />
-            <Input placeholder="Route (East Legon - Airport)" value={vehicleForm.routeName} onChange={(e) => setVehicleForm({ ...vehicleForm, routeName: e.target.value })} />
-            <Input type="number" placeholder="Term Fee" value={vehicleForm.termFee} onChange={(e) => setVehicleForm({ ...vehicleForm, termFee: Number(e.target.value) })} />
-            <Button type="submit">Add Bus Route</Button>
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Vehicle Specifications &amp; Capacity</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Registration Number *</label>
+                  <Input required placeholder="e.g. GR-4421-24" value={vehicleForm.registrationNumber} onChange={(e) => setVehicleForm({ ...vehicleForm, registrationNumber: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Vehicle Model</label>
+                  <Input placeholder="e.g. Toyota Coaster Bus" value={vehicleForm.model} onChange={(e) => setVehicleForm({ ...vehicleForm, model: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Seating Capacity</label>
+                  <Input type="number" min={1} value={vehicleForm.capacity} onChange={(e) => setVehicleForm({ ...vehicleForm, capacity: Number(e.target.value) })} />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Assigned Driver, Route &amp; Term Tariff</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Assigned Route Name *</label>
+                  <Input required placeholder="e.g. East Legon - Airport - Cantonments" value={vehicleForm.routeName} onChange={(e) => setVehicleForm({ ...vehicleForm, routeName: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Term Transport Fee ({school.currency}) *</label>
+                  <Input type="number" step="0.01" min={0} required value={vehicleForm.termFee} onChange={(e) => setVehicleForm({ ...vehicleForm, termFee: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Driver Full Name *</label>
+                  <Input required placeholder="Driver name" value={vehicleForm.driverName} onChange={(e) => setVehicleForm({ ...vehicleForm, driverName: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Driver Phone Number</label>
+                  <Input placeholder="+233 24 000 0000" value={vehicleForm.driverPhone} onChange={(e) => setVehicleForm({ ...vehicleForm, driverPhone: e.target.value })} />
+                </div>
+              </div>
+            </Card>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddVehiclePage(false)}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Register Vehicle &amp; Route</Button>
+            </div>
           </form>
+        </div>
+      )}
+
+      {activeSection === 'transport' && !showAddVehiclePage && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-lg font-bold">Transport Fleet &amp; Routes</h2>
+            <Button size="sm" onClick={() => setShowAddVehiclePage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add Bus Route
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {vehicles.map((v) => (
               <div key={v.id} className="flex items-center justify-between py-2.5">
@@ -1260,9 +1903,20 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </Card>
       )}
 
-      {activeSection === 'boarding' && (
-        <Card className="p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold">Boarding &amp; House Management</h2>
+      {activeSection === 'boarding' && showAddHousePage && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowAddHousePage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Boarding &amp; Houses
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Create Boarding House / Dormitory</h2>
+            <p className="text-xs text-slate-500">Define dormitory capacity, assigned house master/mistress, and term boarding fees.</p>
+          </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1273,20 +1927,59 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 assignedStudentIds: [],
               });
               setHouseForm({ ...houseForm, name: '', houseMasterName: '' });
+              setShowAddHousePage(false);
               setNotice('Boarding house registered.');
             }}
-            className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+            className="space-y-6 max-w-3xl text-xs"
           >
-            <Input required placeholder="House Name (e.g. Aggrey House)" value={houseForm.name} onChange={(e) => setHouseForm({ ...houseForm, name: e.target.value })} />
-            <Select value={houseForm.gender} onChange={(e) => setHouseForm({ ...houseForm, gender: e.target.value as 'Male' | 'Female' | 'Mixed' })}>
-              <option value="Male">Male</option>
-              <option value="Female">Female</option>
-              <option value="Mixed">Mixed</option>
-            </Select>
-            <Input placeholder="House Master / Mistress" value={houseForm.houseMasterName} onChange={(e) => setHouseForm({ ...houseForm, houseMasterName: e.target.value })} />
-            <Input type="number" placeholder="Total Beds" value={houseForm.totalBeds} onChange={(e) => setHouseForm({ ...houseForm, totalBeds: Number(e.target.value) })} />
-            <Button type="submit">Create House</Button>
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. House Details &amp; Capacity</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">House / Hall Name *</label>
+                  <Input required placeholder="e.g. Aggrey House, Nkrumah Hall" value={houseForm.name} onChange={(e) => setHouseForm({ ...houseForm, name: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Gender Allocation *</label>
+                  <Select value={houseForm.gender} onChange={(e) => setHouseForm({ ...houseForm, gender: e.target.value as 'Male' | 'Female' | 'Mixed' })}>
+                    <option value="Male">Male Boarding House</option>
+                    <option value="Female">Female Boarding House</option>
+                    <option value="Mixed">Mixed / Junior Annex</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">House Master / Mistress *</label>
+                  <Input required placeholder="Assigned staff supervisor" value={houseForm.houseMasterName} onChange={(e) => setHouseForm({ ...houseForm, houseMasterName: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Total Bed Capacity *</label>
+                  <Input type="number" min={1} required value={houseForm.totalBeds} onChange={(e) => setHouseForm({ ...houseForm, totalBeds: Number(e.target.value) })} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Term Boarding Fee ({school.currency}) *</label>
+                  <Input type="number" step="0.01" min={0} required value={houseForm.termBoardingFee} onChange={(e) => setHouseForm({ ...houseForm, termBoardingFee: Number(e.target.value) })} />
+                </div>
+              </div>
+            </Card>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddHousePage(false)}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Create Boarding House</Button>
+            </div>
           </form>
+        </div>
+      )}
+
+      {activeSection === 'boarding' && !showAddHousePage && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-lg font-bold">Boarding &amp; House Management</h2>
+            <Button size="sm" onClick={() => setShowAddHousePage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Create Boarding House
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {boardingHouses.map((h) => (
               <div key={h.id} className="flex items-center justify-between py-2.5">
@@ -1298,20 +1991,42 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </Card>
       )}
 
-      {activeSection === 'elearning' && (
-        <Card className="p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold">E-Learning Materials &amp; Online CBT Quizzes</h2>
+      {activeSection === 'elearning' && showAddMaterialPage && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowAddMaterialPage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to E-Learning Hub
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Publish E-Learning Material or CBT Quiz</h2>
+            <p className="text-xs text-slate-500">Published resources appear immediately inside the Student &amp; Parent portals for the selected class.</p>
+          </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               if (!matForm.title.trim()) return;
+              const isClassroom = matForm.type === 'Online Classroom';
+              const classroomUrl =
+                isClassroom && !matForm.meetingUrl.trim()
+                  ? `https://meet.jit.si/edugap-${(school.name || school.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`
+                  : matForm.meetingUrl.trim();
               await createTenantRecord(school.id, 'learningMaterials', {
                 title: matForm.title.trim(),
                 subjectId: matForm.subjectId,
                 classId: matForm.classId,
                 type: matForm.type,
                 description: matForm.description,
-                resourceUrl: matForm.resourceUrl,
+                resourceUrl: isClassroom ? classroomUrl : matForm.resourceUrl,
+                platform: isClassroom ? matForm.platform : undefined,
+                meetingUrl: isClassroom ? classroomUrl : undefined,
+                scheduledDate: isClassroom ? matForm.scheduledDate || undefined : undefined,
+                scheduledTime: isClassroom ? matForm.scheduledTime || undefined : undefined,
+                durationMinutes: isClassroom ? Number(matForm.durationMinutes || 45) : undefined,
+                isVacationClass: isClassroom ? matForm.isVacationClass : undefined,
                 quizQuestions:
                   matForm.type === 'Online Quiz' && matForm.quizPrompt.trim()
                     ? [
@@ -1325,43 +2040,166 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     : [],
                 createdBy: actorEmail,
               });
-              setMatForm({ ...matForm, title: '', description: '', quizPrompt: '' });
+              setMatForm({ ...matForm, title: '', description: '', resourceUrl: '', meetingUrl: '', quizPrompt: '' });
+              setShowAddMaterialPage(false);
               setNotice('Learning material published to Student Portal.');
             }}
-            className="space-y-3"
+            className="space-y-6 max-w-4xl text-xs"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              <Input required placeholder="Title" value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} />
-              <Select value={matForm.type} onChange={(e) => setMatForm({ ...matForm, type: e.target.value as LearningMaterial['type'] })}>
-                <option value="PDF Note">PDF Note</option>
-                <option value="Video Lesson">Video Lesson</option>
-                <option value="Assignment">Assignment</option>
-                <option value="Online Quiz">Online Quiz</option>
-              </Select>
-              <Select value={matForm.classId} onChange={(e) => setMatForm({ ...matForm, classId: e.target.value })}>
-                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </Select>
-              <Select value={matForm.subjectId} onChange={(e) => setMatForm({ ...matForm, subjectId: e.target.value })}>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </Select>
-            </div>
-            <Input placeholder="Description / Instructions" value={matForm.description} onChange={(e) => setMatForm({ ...matForm, description: e.target.value })} />
-            {matForm.type === 'Online Quiz' && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                <Input className="sm:col-span-4" placeholder="Objective Question Prompt" value={matForm.quizPrompt} onChange={(e) => setMatForm({ ...matForm, quizPrompt: e.target.value })} />
-                <Input placeholder="Option A" value={matForm.optA} onChange={(e) => setMatForm({ ...matForm, optA: e.target.value })} />
-                <Input placeholder="Option B" value={matForm.optB} onChange={(e) => setMatForm({ ...matForm, optB: e.target.value })} />
-                <Input placeholder="Option C" value={matForm.optC} onChange={(e) => setMatForm({ ...matForm, optC: e.target.value })} />
-                <Select value={matForm.correctIndex} onChange={(e) => setMatForm({ ...matForm, correctIndex: Number(e.target.value) })}>
-                  <option value={0}>Correct: A</option>
-                  <option value={1}>Correct: B</option>
-                  <option value={2}>Correct: C</option>
-                </Select>
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Material Placement &amp; Format</h3>
               </div>
-            )}
-            <Button type="submit" size="sm">Publish to E-Learning</Button>
-          </form>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Resource Title *</label>
+                  <Input required placeholder="e.g. Quadratic Equations Worksheet 3" value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Material Type *</label>
+                  <Select value={matForm.type} onChange={(e) => setMatForm({ ...matForm, type: e.target.value as LearningMaterial['type'] })}>
+                    <option value="PDF Note">PDF Note</option>
+                    <option value="Video Lesson">Video Lesson</option>
+                    <option value="Assignment">Assignment</option>
+                    <option value="Online Quiz">Online Quiz</option>
+                    <option value="Online Classroom">Online Classroom (Vacation / Live)</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Target Class *</label>
+                  <Select value={matForm.classId} onChange={(e) => setMatForm({ ...matForm, classId: e.target.value })}>
+                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Subject *</label>
+                  <Select value={matForm.subjectId} onChange={(e) => setMatForm({ ...matForm, subjectId: e.target.value })}>
+                    {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </Select>
+                </div>
+                {matForm.type === 'Online Classroom' ? (
+                  <>
+                    <div>
+                      <label className="block font-medium mb-1.5">Platform</label>
+                      <Select
+                        value={matForm.platform}
+                        onChange={(e) =>
+                          setMatForm({
+                            ...matForm,
+                            platform: e.target.value as NonNullable<LearningMaterial['platform']>,
+                          })
+                        }
+                      >
+                        <option value="Jitsi Meet">Jitsi Meet</option>
+                        <option value="Google Meet">Google Meet</option>
+                        <option value="Zoom">Zoom</option>
+                        <option value="Microsoft Teams">Microsoft Teams</option>
+                        <option value="School Stream">School Stream</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1.5">Session Date</label>
+                      <Input
+                        type="date"
+                        value={matForm.scheduledDate}
+                        onChange={(e) => setMatForm({ ...matForm, scheduledDate: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1.5">Start Time</label>
+                      <Input
+                        type="time"
+                        value={matForm.scheduledTime}
+                        onChange={(e) => setMatForm({ ...matForm, scheduledTime: e.target.value })}
+                      />
+                    </div>
+                    <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                      <div>
+                        <label className="block font-medium mb-1.5">Meeting URL (optional — auto-generates Jitsi if blank)</label>
+                        <Input
+                          placeholder="https://meet.jit.si/..."
+                          value={matForm.meetingUrl}
+                          onChange={(e) => setMatForm({ ...matForm, meetingUrl: e.target.value })}
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer pb-2">
+                        <input
+                          type="checkbox"
+                          checked={matForm.isVacationClass}
+                          onChange={(e) => setMatForm({ ...matForm, isVacationClass: e.target.checked })}
+                        />
+                        <span>Vacation / Holiday Online Class</span>
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label className="block font-medium mb-1.5">External Document / Video URL (Optional)</label>
+                    <Input placeholder="https://..." value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} />
+                  </div>
+                )}
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Instructions / Study Description</label>
+                  <Textarea
+                    className="min-h-[84px]"
+                    placeholder="Provide reading instructions, submission expectations, or topic objectives..."
+                    value={matForm.description}
+                    onChange={(e) => setMatForm({ ...matForm, description: e.target.value })}
+                  />
+                </div>
+              </div>
+            </Card>
 
+            {matForm.type === 'Online Quiz' && (
+              <Card className="p-6 space-y-4">
+                <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Online CBT Quiz Question</h3>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Objective Question Prompt *</label>
+                  <Input required placeholder="Enter quiz question" value={matForm.quizPrompt} onChange={(e) => setMatForm({ ...matForm, quizPrompt: e.target.value })} />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1.5">Option A</label>
+                    <Input placeholder="Choice A" value={matForm.optA} onChange={(e) => setMatForm({ ...matForm, optA: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Option B</label>
+                    <Input placeholder="Choice B" value={matForm.optB} onChange={(e) => setMatForm({ ...matForm, optB: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Option C</label>
+                    <Input placeholder="Choice C" value={matForm.optC} onChange={(e) => setMatForm({ ...matForm, optC: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Correct Option</label>
+                    <Select value={matForm.correctIndex} onChange={(e) => setMatForm({ ...matForm, correctIndex: Number(e.target.value) })}>
+                      <option value={0}>Correct: Option A</option>
+                      <option value={1}>Correct: Option B</option>
+                      <option value={2}>Correct: Option C</option>
+                    </Select>
+                  </div>
+                </div>
+              </Card>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddMaterialPage(false)}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Publish to Student Portal</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeSection === 'elearning' && !showAddMaterialPage && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-lg font-bold">E-Learning Materials &amp; Online CBT Quizzes</h2>
+            <Button size="sm" onClick={() => setShowAddMaterialPage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Publish Material / Quiz
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {learningMaterials.map((m) => (
               <div key={m.id} className="py-2.5 flex justify-between">
@@ -1376,12 +2214,20 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         </Card>
       )}
 
-      {activeSection === 'welfare_clinic' && (
-        <Card className="p-6 space-y-4">
-          <div>
-            <h2 className="font-display text-lg font-bold">Discipline, Welfare &amp; School Clinic (Staff Restricted)</h2>
-            <p className="text-xs text-slate-500">Sensitive student health and behavioural records protected by staff-only Firestore rules.</p>
+      {activeSection === 'welfare_clinic' && showAddWelfarePage && (
+        <div className="space-y-6">
+          <div className="space-y-1 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowAddWelfarePage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Welfare &amp; Clinic Log
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">Log Clinic, Welfare or Conduct Case</h2>
+            <p className="text-xs text-slate-500">Staff-restricted student medical, counselling, commendation, or disciplinary documentation.</p>
           </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1398,23 +2244,72 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 date: new Date().toISOString().slice(0, 10),
               });
               setWelfareForm({ ...welfareForm, summary: '', actionTaken: '' });
+              setShowAddWelfarePage(false);
               setNotice('Restricted welfare/clinic record logged.');
             }}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+            className="space-y-6 max-w-3xl text-xs"
           >
-            <Select value={welfareForm.studentId} onChange={(e) => setWelfareForm({ ...welfareForm, studentId: e.target.value })}>
-              {students.map((s) => <option key={s.id} value={s.id}>{s.firstName} {s.lastName}</option>)}
-            </Select>
-            <Select value={welfareForm.recordType} onChange={(e) => setWelfareForm({ ...welfareForm, recordType: e.target.value as WelfareClinicRecord['recordType'] })}>
-              <option value="Clinic Visit">Clinic Visit</option>
-              <option value="First Aid">First Aid</option>
-              <option value="Discipline">Discipline</option>
-              <option value="Commendation">Commendation</option>
-              <option value="Counselling">Counselling</option>
-            </Select>
-            <Input required placeholder="Clinical / Incident Summary" value={welfareForm.summary} onChange={(e) => setWelfareForm({ ...welfareForm, summary: e.target.value })} />
-            <Button type="submit">Log Record</Button>
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Student &amp; Case Information</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">Student *</label>
+                  <Select value={welfareForm.studentId} onChange={(e) => setWelfareForm({ ...welfareForm, studentId: e.target.value })}>
+                    {students.map((s) => <option key={s.id} value={s.id}>{s.firstName} {s.lastName} ({s.studentIdCode})</option>)}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Record Category *</label>
+                  <Select value={welfareForm.recordType} onChange={(e) => setWelfareForm({ ...welfareForm, recordType: e.target.value as WelfareClinicRecord['recordType'] })}>
+                    <option value="Clinic Visit">Clinic Visit</option>
+                    <option value="First Aid">First Aid</option>
+                    <option value="Discipline">Discipline</option>
+                    <option value="Commendation">Commendation</option>
+                    <option value="Counselling">Counselling</option>
+                  </Select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Clinical / Incident Summary *</label>
+                  <Textarea
+                    required
+                    className="min-h-[84px]"
+                    placeholder="Document observations, symptoms, commendation details, or incident description..."
+                    value={welfareForm.summary}
+                    onChange={(e) => setWelfareForm({ ...welfareForm, summary: e.target.value })}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1.5">Action Taken &amp; Follow-Up</label>
+                  <Textarea
+                    className="min-h-[72px]"
+                    placeholder="Medication dispensed, guardian notified, counselling follow-up..."
+                    value={welfareForm.actionTaken}
+                    onChange={(e) => setWelfareForm({ ...welfareForm, actionTaken: e.target.value })}
+                  />
+                </div>
+              </div>
+            </Card>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddWelfarePage(false)}>Cancel &amp; Return</Button>
+              <Button type="submit"><Plus className="h-4 w-4" /> Save Restricted Record</Button>
+            </div>
           </form>
+        </div>
+      )}
+
+      {activeSection === 'welfare_clinic' && !showAddWelfarePage && (
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold">Discipline, Welfare &amp; School Clinic (Staff Restricted)</h2>
+              <p className="text-xs text-slate-500">Sensitive student health and behavioural records protected by staff-only access rules.</p>
+            </div>
+            <Button size="sm" onClick={() => setShowAddWelfarePage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Log Clinic / Welfare Case
+            </Button>
+          </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {welfareRecords.map((w) => (
               <div key={w.id} className="py-2.5 flex justify-between">
@@ -1520,8 +2415,13 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             </Button>
 
             <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">School SMS Sender ID &amp; Default Recipients</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">School SMS Sender ID &amp; Quota</h3>
+                  <p className="text-[11px] text-slate-500">
+                    The SMS API Key is configured centrally by the Platform Owner. Schools only configure their Sender ID and top up SMS credits if needed.
+                  </p>
+                </div>
                 <label className="flex items-center gap-1.5 text-xs font-medium cursor-pointer">
                   <input
                     type="checkbox"
@@ -1530,6 +2430,17 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   />
                   <span>SMS Enabled</span>
                 </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/50">
+                <span>
+                  SMS Credit Quota:{' '}
+                  <strong className="font-mono tabular-nums">
+                    {school.smsCredits} / {school.smsLimit ?? 100} credits
+                  </strong>
+                </span>
+                <Button size="sm" variant="gold" onClick={() => setTopUpOpen(true)}>
+                  <Coins className="h-3.5 w-3.5" /> Top Up SMS Package
+                </Button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1562,76 +2473,500 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   </div>
                 </div>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
-                  if (cleaned.replace(/\s+/g, '').length < 3) {
-                    setNotice('Sender ID must be at least 3 alphanumeric characters.');
-                    return;
-                  }
-                  await updateSchoolProfile(school.id, {
-                    smsSenderId: cleaned,
-                    smsEnabled,
-                    smsNotificationTargets: smsTargets,
-                  });
-                  await logAuditEvent(school.id, actorUid, actorEmail, 'SMS_SETTINGS_UPDATED', 'schools', school.id, `Updated SMS Sender ID to ${cleaned}`);
-                  setSmsSenderId(cleaned);
-                  setNotice(`Saved SMS configuration (Sender ID: ${cleaned}).`);
-                }}
-              >
-                Save SMS Sender Settings
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={senderRegisterBusy}
+                  onClick={async () => {
+                    const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
+                    if (cleaned.replace(/\s+/g, '').length < 3) {
+                      setNotice('Sender ID must be at least 3 alphanumeric characters.');
+                      return;
+                    }
+                    setSenderRegisterBusy(true);
+                    try {
+                      const res = await saveSchoolSmsSettings(school.id, {
+                        smsSenderId: cleaned,
+                        smsEnabled,
+                        smsNotificationTargets: smsTargets,
+                      });
+                      await logAuditEvent(school.id, actorUid, actorEmail, 'SMS_SETTINGS_UPDATED', 'schools', school.id, `Updated SMS Sender ID to ${cleaned}`);
+                      setSmsSenderId(cleaned);
+                      setSenderStatusInfo({
+                        approved: res.senderSync.approved,
+                        registered: res.senderSync.registered,
+                        defaultSenderId: res.senderSync.defaultSenderId,
+                        message: res.senderSync.message,
+                      });
+                      setNotice(res.senderSync.message);
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Unable to save SMS Sender settings.');
+                    } finally {
+                      setSenderRegisterBusy(false);
+                    }
+                  }}
+                >
+                  {senderRegisterBusy ? 'Saving & Registering...' : 'Save SMS Sender Settings'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={senderCheckBusy}
+                  onClick={async () => {
+                    const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
+                    if (cleaned.replace(/\s+/g, '').length < 3) {
+                      setNotice('Enter at least 3 alphanumeric characters to check Sender ID status.');
+                      return;
+                    }
+                    setSenderCheckBusy(true);
+                    try {
+                      const st = await checkSchoolSenderIdStatus(school.id, cleaned);
+                      setSenderStatusInfo(st);
+                    } finally {
+                      setSenderCheckBusy(false);
+                    }
+                  }}
+                >
+                  {senderCheckBusy ? 'Checking...' : 'Check Arkesel Approval'}
+                </Button>
+                {senderStatusInfo && !senderStatusInfo.approved && !senderStatusInfo.registered && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={senderRegisterBusy}
+                    onClick={async () => {
+                      const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
+                      setSenderRegisterBusy(true);
+                      try {
+                        const res = await registerSchoolSenderId(
+                          school.id,
+                          cleaned,
+                          `Official SMS notifications, fee receipts, and exam notices for ${school.name}.`
+                        );
+                        setSenderStatusInfo((prev) => ({
+                          approved: Boolean(res.approved),
+                          registered: res.ok,
+                          defaultSenderId: res.defaultSenderId ?? prev?.defaultSenderId,
+                          message: res.message,
+                        }));
+                        setNotice(res.message);
+                      } finally {
+                        setSenderRegisterBusy(false);
+                      }
+                    }}
+                  >
+                    {senderRegisterBusy ? 'Submitting...' : 'Request Arkesel Approval'}
+                  </Button>
+                )}
+              </div>
+              {senderStatusInfo && (
+                <div
+                  className={`rounded-lg border p-2.5 text-[11px] leading-relaxed ${
+                    senderStatusInfo.approved
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'
+                      : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
+                  }`}
+                >
+                  <div>{senderStatusInfo.message}</div>
+                  {!senderStatusInfo.approved && senderStatusInfo.defaultSenderId && (
+                    <button
+                      type="button"
+                      onClick={() => setSmsSenderId(senderStatusInfo.defaultSenderId || smsSenderId)}
+                      className="mt-1 font-semibold underline cursor-pointer"
+                    >
+                      Use approved platform Sender ID ({senderStatusInfo.defaultSenderId})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
-              <h3 className="text-sm font-semibold">Payment Collection Merchant Identifiers</h3>
-              <p className="text-[11px] text-slate-500">
-                Public merchant routing IDs for fee collections (API secret keys remain strictly in server environment variables).
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Hubtel Merchant POS Sales ID
-                  </label>
-                  <Input
-                    placeholder="e.g. 2021234"
-                    value={hubtelPosId}
-                    onChange={(e) => setHubtelPosId(e.target.value)}
-                  />
+                  <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                    <CreditCard className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                    Online Fee Collection Gateways (School Account)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Configured exclusively by your School Administrator so student &amp; parent fee collections settle into your school&apos;s own merchant account. Secret keys are encrypted at rest on the server.
+                  </p>
+                </div>
+                <Button size="sm" variant="outline" disabled={gwLoading} onClick={loadSchoolPaymentStatus}>
+                  <RefreshCw className={`h-3.5 w-3.5 ${gwLoading ? 'animate-spin' : ''}`} />
+                  Refresh Status
+                </Button>
+              </div>
+
+              {gwStatus && !gwStatus.isSchoolAdmin ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                  Only an approved School Administrator or Proprietor can view or update fee-collection payment credentials.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Paystack */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold">
+                        Paystack Fee Checkout{' '}
+                        <span
+                          className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            gwStatus?.paystackConfigured
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {gwStatus?.paystackConfigured ? `Saved (${gwStatus.paystackMode})` : 'Not Configured'}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={gwTesting.paystack || !gwStatus?.paystackConfigured}
+                        onClick={async () => {
+                          setGwTesting((p) => ({ ...p, paystack: true }));
+                          try {
+                            const r = await testSchoolPaymentSettings(school.id, 'paystack');
+                            setGwTestFeedback((p) => ({ ...p, paystack: { ok: r.ok, message: r.message } }));
+                          } finally {
+                            setGwTesting((p) => ({ ...p, paystack: false }));
+                          }
+                        }}
+                      >
+                        {gwTesting.paystack ? 'Testing...' : 'Test Paystack'}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">Paystack Public Key</label>
+                        <Input
+                          placeholder="pk_test_... or pk_live_..."
+                          value={payGwForm.paystackPublicKey}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, paystackPublicKey: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          Paystack Secret Key {gwStatus?.paystackSecretMasked ? `(Saved: ${gwStatus.paystackSecretMasked})` : ''}
+                        </label>
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={gwStatus?.paystackSecretMasked ? 'Leave blank to keep saved key' : 'sk_test_... or sk_live_...'}
+                          value={payGwForm.paystackSecretKey}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, paystackSecretKey: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    {gwTestFeedback.paystack && (
+                      <p className={`text-[11px] ${gwTestFeedback.paystack.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
+                        {gwTestFeedback.paystack.message}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Hubtel */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold">
+                        Hubtel Online Checkout{' '}
+                        <span
+                          className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            gwStatus?.hubtelConfigured
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {gwStatus?.hubtelConfigured ? 'Configured' : 'Not Configured'}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={gwTesting.hubtel || !gwStatus?.hubtelConfigured}
+                        onClick={async () => {
+                          setGwTesting((p) => ({ ...p, hubtel: true }));
+                          try {
+                            const r = await testSchoolPaymentSettings(school.id, 'hubtel');
+                            setGwTestFeedback((p) => ({ ...p, hubtel: { ok: r.ok, message: r.message } }));
+                          } finally {
+                            setGwTesting((p) => ({ ...p, hubtel: false }));
+                          }
+                        }}
+                      >
+                        {gwTesting.hubtel ? 'Testing...' : 'Test Hubtel'}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          Client ID {gwStatus?.hubtelClientIdMasked ? `(${gwStatus.hubtelClientIdMasked})` : ''}
+                        </label>
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={gwStatus?.hubtelClientIdMasked ? 'Keep existing' : 'Hubtel Client ID'}
+                          value={payGwForm.hubtelClientId}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, hubtelClientId: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          Client Secret {gwStatus?.hubtelClientSecretMasked ? `(${gwStatus.hubtelClientSecretMasked})` : ''}
+                        </label>
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={gwStatus?.hubtelClientSecretMasked ? 'Keep existing' : 'Hubtel Client Secret'}
+                          value={payGwForm.hubtelClientSecret}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, hubtelClientSecret: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">Merchant POS Sales ID</label>
+                        <Input
+                          placeholder="e.g. 2021234"
+                          value={payGwForm.hubtelPosId}
+                          onChange={(e) => {
+                            setPayGwForm({ ...payGwForm, hubtelPosId: e.target.value });
+                            setHubtelPosId(e.target.value);
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {gwTestFeedback.hubtel && (
+                      <p className={`text-[11px] ${gwTestFeedback.hubtel.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
+                        {gwTestFeedback.hubtel.message}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* MTN MoMo */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold">
+                        MTN Mobile Money Collections{' '}
+                        <span
+                          className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            gwStatus?.mtnMomoConfigured
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {gwStatus?.mtnMomoConfigured ? `Configured (${gwStatus.mtnMomoEnvironment})` : 'Not Configured'}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={gwTesting.mtnMomo || !gwStatus?.mtnMomoConfigured}
+                        onClick={async () => {
+                          setGwTesting((p) => ({ ...p, mtnMomo: true }));
+                          try {
+                            const r = await testSchoolPaymentSettings(school.id, 'mtnMomo');
+                            setGwTestFeedback((p) => ({ ...p, mtnMomo: { ok: r.ok, message: r.message } }));
+                          } finally {
+                            setGwTesting((p) => ({ ...p, mtnMomo: false }));
+                          }
+                        }}
+                      >
+                        {gwTesting.mtnMomo ? 'Testing...' : 'Test MTN MoMo'}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          Subscription Key {gwStatus?.mtnMomoSubKeyMasked ? `(${gwStatus.mtnMomoSubKeyMasked})` : ''}
+                        </label>
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={gwStatus?.mtnMomoSubKeyMasked ? 'Keep existing' : 'Ocp-Apim-Subscription-Key'}
+                          value={payGwForm.mtnMomoSubKey}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, mtnMomoSubKey: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          API User UUID {gwStatus?.mtnMomoApiUserMasked ? `(${gwStatus.mtnMomoApiUserMasked})` : ''}
+                        </label>
+                        <Input
+                          placeholder={gwStatus?.mtnMomoApiUserMasked ? 'Keep existing' : 'UUID v4 API User'}
+                          value={payGwForm.mtnMomoApiUser}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, mtnMomoApiUser: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          API Key {gwStatus?.mtnMomoApiKeyMasked ? `(${gwStatus.mtnMomoApiKeyMasked})` : ''}
+                        </label>
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={gwStatus?.mtnMomoApiKeyMasked ? 'Keep existing' : 'MoMo API Key'}
+                          value={payGwForm.mtnMomoApiKey}
+                          onChange={(e) => setPayGwForm({ ...payGwForm, mtnMomoApiKey: e.target.value })}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Mode</label>
+                          <Select
+                            value={payGwForm.mtnMomoEnvironment}
+                            onChange={(e) =>
+                              setPayGwForm({ ...payGwForm, mtnMomoEnvironment: e.target.value as 'sandbox' | 'live' })
+                            }
+                          >
+                            <option value="sandbox">Sandbox</option>
+                            <option value="live">Live</option>
+                          </Select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Merchant Code</label>
+                          <Input
+                            placeholder="Optional"
+                            value={payGwForm.momoMerchantCode}
+                            onChange={(e) => {
+                              setPayGwForm({ ...payGwForm, momoMerchantCode: e.target.value });
+                              setMomoMerchantCode(e.target.value);
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    {gwTestFeedback.mtnMomo && (
+                      <p className={`text-[11px] ${gwTestFeedback.mtnMomo.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
+                        {gwTestFeedback.mtnMomo.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      disabled={gwSaving}
+                      onClick={async () => {
+                        setGwSaving(true);
+                        try {
+                          const updated = await saveSchoolPaymentSettings(school.id, {
+                            ...(payGwForm.paystackPublicKey.trim()
+                              ? { paystackPublicKey: payGwForm.paystackPublicKey.trim() }
+                              : {}),
+                            ...(payGwForm.paystackSecretKey.trim()
+                              ? { paystackSecretKey: payGwForm.paystackSecretKey.trim() }
+                              : {}),
+                            ...(payGwForm.hubtelClientId.trim()
+                              ? { hubtelClientId: payGwForm.hubtelClientId.trim() }
+                              : {}),
+                            ...(payGwForm.hubtelClientSecret.trim()
+                              ? { hubtelClientSecret: payGwForm.hubtelClientSecret.trim() }
+                              : {}),
+                            hubtelPosId: payGwForm.hubtelPosId.trim(),
+                            ...(payGwForm.mtnMomoSubKey.trim()
+                              ? { mtnMomoSubKey: payGwForm.mtnMomoSubKey.trim() }
+                              : {}),
+                            ...(payGwForm.mtnMomoApiUser.trim()
+                              ? { mtnMomoApiUser: payGwForm.mtnMomoApiUser.trim() }
+                              : {}),
+                            ...(payGwForm.mtnMomoApiKey.trim()
+                              ? { mtnMomoApiKey: payGwForm.mtnMomoApiKey.trim() }
+                              : {}),
+                            mtnMomoEnvironment: payGwForm.mtnMomoEnvironment,
+                            momoMerchantCode: payGwForm.momoMerchantCode.trim(),
+                          });
+                          setGwStatus((prev) => ({
+                            ...updated,
+                            isSchoolAdmin: prev?.isSchoolAdmin ?? true,
+                          }));
+                          setPayGwForm((prev) => ({
+                            ...prev,
+                            paystackSecretKey: '',
+                            hubtelClientId: '',
+                            hubtelClientSecret: '',
+                            mtnMomoSubKey: '',
+                            mtnMomoApiUser: '',
+                            mtnMomoApiKey: '',
+                          }));
+                          await logAuditEvent(
+                            school.id,
+                            actorUid,
+                            actorEmail,
+                            'PAYMENT_SETTINGS_UPDATED',
+                            'schools',
+                            school.id,
+                            'Updated encrypted school fee-collection payment gateway settings'
+                          );
+                          setNotice('School fee-collection payment gateway credentials encrypted and saved.');
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'Unable to save payment credentials.');
+                        } finally {
+                          setGwSaving(false);
+                        }
+                      }}
+                    >
+                      {gwSaving ? 'Encrypting & Saving...' : 'Save School Fee Gateways'}
+                    </Button>
+                    {(gwStatus?.paystackConfigured || gwStatus?.hubtelConfigured || gwStatus?.mtnMomoConfigured) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={gwSaving}
+                        onClick={async () => {
+                          setGwSaving(true);
+                          try {
+                            const updated = await saveSchoolPaymentSettings(school.id, {
+                              clearFields: [
+                                'paystackSecretKey',
+                                'paystackPublicKey',
+                                'hubtelClientId',
+                                'hubtelClientSecret',
+                                'mtnMomoSubKey',
+                                'mtnMomoApiUser',
+                                'mtnMomoApiKey',
+                              ],
+                            });
+                            setGwStatus((prev) => ({
+                              ...updated,
+                              isSchoolAdmin: prev?.isSchoolAdmin ?? true,
+                            }));
+                            setGwTestFeedback({});
+                            setNotice('Cleared saved school payment gateway secrets.');
+                          } catch (err) {
+                            setNotice(err instanceof Error ? err.message : 'Failed to clear credentials.');
+                          } finally {
+                            setGwSaving(false);
+                          }
+                        }}
+                      >
+                        Clear Saved Keys
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3 text-xs">
+              <h3 className="text-sm font-semibold">Escalate Support Request to G’GAP Super Admin</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1">Ticket Subject *</label>
+                  <Input placeholder="e.g. Sender ID update or billing reconciliation" value={ticketForm.subject} onChange={(e) => setTicketForm({ ...ticketForm, subject: e.target.value })} />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    MTN MoMo Merchant Code / Paybill
-                  </label>
-                  <Input
-                    placeholder="Optional reference code"
-                    value={momoMerchantCode}
-                    onChange={(e) => setMomoMerchantCode(e.target.value)}
-                  />
+                  <label className="block font-medium mb-1">Priority</label>
+                  <Select value={ticketForm.priority} onChange={(e) => setTicketForm({ ...ticketForm, priority: e.target.value as 'low' | 'medium' | 'high' })}>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High / Urgent</option>
+                  </Select>
                 </div>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  await updateSchoolProfile(school.id, {
-                    hubtelPosId: hubtelPosId.trim(),
-                    momoMerchantCode: momoMerchantCode.trim(),
-                  });
-                  await logAuditEvent(school.id, actorUid, actorEmail, 'PAYMENT_SETTINGS_UPDATED', 'schools', school.id, 'Updated payment gateway merchant identifiers');
-                  setNotice('Saved school payment gateway merchant identifiers.');
-                }}
-              >
-                Save Payment Gateway IDs
-              </Button>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
-              <h3 className="text-sm font-semibold">Escalate Support Request to G’GAP Super Admin</h3>
-              <Input placeholder="Ticket Subject" value={ticketForm.subject} onChange={(e) => setTicketForm({ ...ticketForm, subject: e.target.value })} />
-              <Textarea placeholder="Describe your technical or billing request..." value={ticketForm.message} onChange={(e) => setTicketForm({ ...ticketForm, message: e.target.value })} />
+              <div>
+                <label className="block font-medium mb-1">Detailed Support Message *</label>
+                <Textarea placeholder="Describe your technical or billing request..." value={ticketForm.message} onChange={(e) => setTicketForm({ ...ticketForm, message: e.target.value })} />
+              </div>
               <Button
                 size="sm"
                 variant="outline"
@@ -1741,11 +3076,21 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       sendSms: inviteForm.sendSms && Boolean(inviteForm.targetPhone.trim()),
                     });
                     setGeneratedSignupUrl(res.signupUrl);
+                    setGeneratedInviteCreds({
+                      targetName: inviteForm.targetName.trim(),
+                      role: inviteForm.role,
+                      email: inviteForm.targetEmail.trim(),
+                      signupUrl: res.signupUrl,
+                      temporaryPassword: res.temporaryPassword,
+                      accountStatus: res.accountStatus,
+                      accountDetail: res.accountDetail,
+                      source: 'settings',
+                    });
                     await loadPortalSetupData();
                     setNotice(
-                      `Issued ${inviteForm.role} portal invite for ${inviteForm.targetName.trim()}${
-                        res.smsResult?.status === 'delivered' ? ' and dispatched via SMS.' : '.'
-                      }`
+                      `Issued ${inviteForm.role} portal link for ${inviteForm.targetName.trim()}${
+                        res.temporaryPassword ? ' with temporary password' : ''
+                      } — Email: ${res.emailResult?.status || 'skipped'}, SMS: ${res.smsResult?.status || 'skipped'}.`
                     );
                     setInviteForm({
                       ...inviteForm,
@@ -1755,6 +3100,8 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       employeeId: '',
                       linkedStudentIds: [],
                     });
+                  } catch (err) {
+                    setNotice(err instanceof Error ? err.message : 'Unable to generate portal invite.');
                   } finally {
                     setIssuingInvite(false);
                   }
@@ -1780,10 +3127,25 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       <option value="Parent">Parent / Guardian</option>
                       <option value="Student">Student</option>
                       <option value="Accountant">Accountant / Bursar</option>
+                      <option value="Human Resource Manager">Human Resource Manager</option>
+                      <option value="Examination Officer">Examination Officer</option>
+                      <option value="Librarian">Librarian</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Transport Manager">Transport Manager</option>
+                      <option value="Non-Teaching Staff">Non-Teaching Staff</option>
                       <option value="School Administrator">School Administrator</option>
                     </Select>
                   </div>
-                  {(inviteForm.role === 'Teacher' || inviteForm.role === 'Class Teacher') && employees.length > 0 && (
+                  {(inviteForm.role === 'Teacher' ||
+                    inviteForm.role === 'Class Teacher' ||
+                    inviteForm.role === 'Accountant' ||
+                    inviteForm.role === 'Human Resource Manager' ||
+                    inviteForm.role === 'Examination Officer' ||
+                    inviteForm.role === 'Librarian' ||
+                    inviteForm.role === 'Storekeeper' ||
+                    inviteForm.role === 'Transport Manager' ||
+                    inviteForm.role === 'Non-Teaching Staff') &&
+                    employees.length > 0 && (
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 mb-1">Quick-Fill Staff Profile</label>
                       <Select
@@ -1858,24 +3220,33 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <Input
-                    required
-                    placeholder="Recipient Full Name *"
-                    value={inviteForm.targetName}
-                    onChange={(e) => setInviteForm({ ...inviteForm, targetName: e.target.value })}
-                  />
-                  <Input
-                    placeholder="Phone (e.g. 024...)"
-                    value={inviteForm.targetPhone}
-                    onChange={(e) => setInviteForm({ ...inviteForm, targetPhone: e.target.value })}
-                  />
-                  <Input
-                    type="email"
-                    placeholder="Email (Optional)"
-                    value={inviteForm.targetEmail}
-                    onChange={(e) => setInviteForm({ ...inviteForm, targetEmail: e.target.value })}
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Recipient Full Name *</label>
+                    <Input
+                      required
+                      placeholder="Full name"
+                      value={inviteForm.targetName}
+                      onChange={(e) => setInviteForm({ ...inviteForm, targetName: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Phone Number (For SMS)</label>
+                    <Input
+                      placeholder="e.g. 024..."
+                      value={inviteForm.targetPhone}
+                      onChange={(e) => setInviteForm({ ...inviteForm, targetPhone: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Email Address (Receives Link &amp; Password)</label>
+                    <Input
+                      type="email"
+                      placeholder="user@school.edu.gh"
+                      value={inviteForm.targetEmail}
+                      onChange={(e) => setInviteForm({ ...inviteForm, targetEmail: e.target.value })}
+                    />
+                  </div>
                 </div>
 
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -1884,7 +3255,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     checked={inviteForm.sendSms}
                     onChange={(e) => setInviteForm({ ...inviteForm, sendSms: e.target.checked })}
                   />
-                  <span>Automatically SMS sign-up link to recipient phone number</span>
+                  <span>Automatically dispatch portal sign-in link via SMS &amp; Email</span>
                 </label>
 
                 <Button type="submit" size="sm" disabled={issuingInvite}>
@@ -1894,8 +3265,11 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               </form>
 
               {generatedSignupUrl && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/40 space-y-1.5 text-xs">
-                  <div className="font-semibold text-emerald-950 dark:text-emerald-200">Generated Portal Sign-Up URL</div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/40 space-y-2 text-xs">
+                  <div className="font-semibold text-emerald-950 dark:text-emerald-200">
+                    Generated Portal Sign-Up URL
+                    {generatedInviteCreds?.source === 'settings' ? ` · ${generatedInviteCreds.targetName} (${generatedInviteCreds.role})` : ''}
+                  </div>
                   <div className="flex items-center gap-2">
                     <Input readOnly value={generatedSignupUrl} className="font-mono text-[11px] h-8" />
                     <Button
@@ -1907,6 +3281,36 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       <Copy className="h-3.5 w-3.5" /> Copy
                     </Button>
                   </div>
+                  {generatedInviteCreds?.source === 'settings' && generatedInviteCreds.temporaryPassword ? (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                      <span className="font-semibold text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
+                      <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 font-mono font-bold tracking-wider">
+                        {generatedInviteCreds.temporaryPassword}
+                      </code>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => navigator.clipboard?.writeText(generatedInviteCreds.temporaryPassword || '')}
+                      >
+                        <Copy className="h-3 w-3" /> Copy Password
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          navigator.clipboard?.writeText(
+                            `Portal Link: ${generatedSignupUrl}\nEmail: ${generatedInviteCreds.email || ''}\nTemporary Password: ${generatedInviteCreds.temporaryPassword}`
+                          )
+                        }
+                      >
+                        <Copy className="h-3 w-3" /> Copy Credentials
+                      </Button>
+                    </div>
+                  ) : generatedInviteCreds?.source === 'settings' && generatedInviteCreds.accountDetail ? (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">{generatedInviteCreds.accountDetail}</p>
+                  ) : null}
                 </div>
               )}
 
@@ -1979,8 +3383,23 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               </div>
             </Card>
           </div>
+          <ReportCardThemeEditor
+            school={school}
+            actorUid={actorUid}
+            actorEmail={actorEmail}
+            onSaved={setNotice}
+          />
         </div>
       )}
+
+      <SmsTopUpModal
+        open={topUpOpen}
+        onClose={() => setTopUpOpen(false)}
+        school={school}
+        onSuccess={(newCredits, newLimit) => {
+          setNotice(`SMS package credited! New balance: ${newCredits} / ${newLimit} credits.`);
+        }}
+      />
     </div>
   );
 };

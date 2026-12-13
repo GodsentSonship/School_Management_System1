@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Building2,
@@ -41,7 +42,7 @@ import {
   submitPatronageLead,
   submitSchoolApplication,
 } from '../services/edugapService';
-import { Button, Card, Input, Modal, PWAInstallButton, Select, Textarea } from './ui/Primitives';
+import { Button, Card, Input, PWAInstallButton, Select, Textarea } from './ui/Primitives';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
 
 interface LandingPageProps {
@@ -56,7 +57,6 @@ interface LandingPageProps {
   onToggleDark: () => void;
   onSignIn: (role?: PortalLoginRole) => void;
   onEnterWorkspace: () => void;
-  onOpenOwnerPortal?: () => void;
   onStartRegistration: (
     preselectedPlan?: SubscriptionPlanConfig['id'],
     opts?: { modules?: ModuleKey[]; studentCount?: number }
@@ -75,7 +75,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onToggleDark,
   onSignIn,
   onEnterWorkspace,
-  onOpenOwnerPortal,
   onStartRegistration,
 }) => {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
@@ -286,6 +285,446 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     pricingModelOverride: 'per_student',
   });
 
+  if (applyOpen) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-6 py-4">
+            <button
+              type="button"
+              onClick={() => setApplyOpen(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" /> Back to EDUGAP Home
+            </button>
+            <span className="font-display text-lg font-extrabold tracking-tight text-emerald-900 dark:text-emerald-400">
+              EDUGAP
+            </span>
+            <button
+              type="button"
+              onClick={onToggleDark}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900 cursor-pointer"
+            >
+              {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-5xl px-6 py-8 space-y-6">
+          <div className="border-b border-slate-200 pb-4 dark:border-slate-800">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
+              Register Your School on EDUGAP
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Submit your institution&apos;s official application for Platform Owner review, SMS Sender ID provisioning, and isolated multi-tenant activation.
+            </p>
+          </div>
+
+          {submittedRef ? (
+            <Card className="p-8 sm:p-10 text-center space-y-5">
+              <CheckCircle2 className="h-14 w-14 text-emerald-700 dark:text-emerald-400 mx-auto" />
+              <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+                School Application Submitted!
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
+                Your application for <strong>{submittedRef.schoolName}</strong> has been received and queued for Platform Owner review. Save your reference number below to track approval status:
+              </p>
+              <div className="inline-block rounded-xl border border-emerald-300 bg-emerald-50 px-8 py-4 font-mono text-xl font-bold text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                {submittedRef.referenceNumber}
+              </div>
+              <p className="text-xs text-slate-500">
+                SMS confirmation status: <span className="font-mono">{submittedRef.smsStatus}</span>
+                {submittedRef.smsStatus !== 'delivered' && ' (Save your reference number above for status tracking)'}
+              </p>
+              <div className="flex flex-wrap justify-center gap-3 pt-2">
+                <Button
+                  variant="outline"
+                  onClick={() => navigator.clipboard?.writeText(submittedRef.referenceNumber)}
+                >
+                  Copy Reference Number
+                </Button>
+                <Button onClick={() => setApplyOpen(false)}>
+                  Return to EDUGAP Home
+                </Button>
+              </div>
+            </Card>
+          ) : (
+            <form onSubmit={handleSubmitSchoolApplication} className="space-y-6 text-xs">
+              {/* 01. School Identity & Crest */}
+              <Card className="p-6 space-y-5">
+                <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-950 dark:text-white">01. Institution Identity &amp; Official Crest</h2>
+                  <p className="text-xs text-slate-500">
+                    School name, educational level classification, registration certificate reference, and crest/logo.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                    {applyForm.logoUrl ? (
+                      <img src={applyForm.logoUrl} alt="School logo preview" className="h-full w-full object-contain p-1.5" />
+                    ) : (
+                      <Building2 className="h-8 w-8 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="space-y-1.5 flex-1 min-w-[220px]">
+                    <div className="font-semibold text-slate-900 dark:text-white">Official School Logo / Crest (Optional)</div>
+                    <p className="text-slate-500">
+                      Used on your portal header, Student ID cards, terminal report cards (including watermark), and financial receipts.
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
+                      <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>{applyForm.logoUrl ? 'Change Logo' : 'Upload School Logo'}</span>
+                        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={handleApplyLogo} />
+                      </label>
+                      {applyForm.logoUrl && (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setApplyForm({ ...applyForm, logoUrl: '' })}>
+                          <X className="h-3.5 w-3.5" /> Remove Logo
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1.5">Official School Name *</label>
+                    <Input required placeholder="e.g. St. Theresa's Academy" value={applyForm.schoolName} onChange={(e) => setApplyForm({ ...applyForm, schoolName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">School Type / Level *</label>
+                    <Select value={applyForm.schoolType} onChange={(e) => setApplyForm({ ...applyForm, schoolType: e.target.value as SchoolType })}>
+                      <option value="Basic School">Basic School</option>
+                      <option value="Nursery and Kindergarten">Nursery and Kindergarten</option>
+                      <option value="Primary School">Primary School</option>
+                      <option value="Junior High School">Junior High School (JHS)</option>
+                      <option value="Senior High School">Senior High School (SHS)</option>
+                      <option value="Technical and Vocational">Technical / Vocational</option>
+                      <option value="College and University">Tertiary / College</option>
+                      <option value="Other">Other</option>
+                    </Select>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block font-medium mb-1.5">GES / Ministry / Business Registration Number (Optional)</label>
+                    <Input placeholder="e.g. GES-GR-2026-0842 or Registrar General Reg. No." value={applyForm.registrationNumber} onChange={(e) => setApplyForm({ ...applyForm, registrationNumber: e.target.value })} />
+                  </div>
+                </div>
+              </Card>
+
+              {/* 02. Location & Contact Channels */}
+              <Card className="p-6 space-y-4">
+                <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-950 dark:text-white">02. Campus Location &amp; Official Contacts</h2>
+                  <p className="text-xs text-slate-500">
+                    Physical campus address and primary contact numbers/emails printed on official school correspondence.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-medium mb-1.5">Region *</label>
+                    <Input required placeholder="e.g. Greater Accra" value={applyForm.region} onChange={(e) => setApplyForm({ ...applyForm, region: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">District / Municipality *</label>
+                    <Input required placeholder="e.g. Ayawaso West" value={applyForm.district} onChange={(e) => setApplyForm({ ...applyForm, district: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Town / Suburb *</label>
+                    <Input required placeholder="e.g. East Legon, Accra" value={applyForm.town} onChange={(e) => setApplyForm({ ...applyForm, town: e.target.value })} />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block font-medium mb-1.5">Physical / Digital Address *</label>
+                    <Input required placeholder="Street / Plot No. / GhanaPost GPS (e.g. GA-123-4567)" value={applyForm.address} onChange={(e) => setApplyForm({ ...applyForm, address: e.target.value })} />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1.5">Official School Email *</label>
+                    <Input type="email" required placeholder="info@school.edu.gh" value={applyForm.officialEmail} onChange={(e) => setApplyForm({ ...applyForm, officialEmail: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">School Contact Phone *</label>
+                    <Input required placeholder="+233 24 000 0000" value={applyForm.phone} onChange={(e) => setApplyForm({ ...applyForm, phone: e.target.value })} />
+                  </div>
+                </div>
+              </Card>
+
+              {/* 03. Leadership & Primary Administrator */}
+              <Card className="p-6 space-y-4">
+                <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-950 dark:text-white">03. School Leadership &amp; Primary System Administrator</h2>
+                  <p className="text-xs text-slate-500">
+                    The proposed School Administrator will receive initial tenant activation credentials upon approval.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block font-medium mb-1.5">Headteacher / Principal Full Name *</label>
+                    <Input required placeholder="e.g. Mrs. Grace Mensah" value={applyForm.headteacherName} onChange={(e) => setApplyForm({ ...applyForm, headteacherName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Proposed School Admin Full Name *</label>
+                    <Input required placeholder="Primary IT / System Administrator" value={applyForm.proposedAdminName} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Proposed Admin Email *</label>
+                    <Input type="email" required placeholder="admin@school.edu.gh" value={applyForm.proposedAdminEmail} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminEmail: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Proposed Admin Phone *</label>
+                    <Input required placeholder="+233 24 000 0000" value={applyForm.proposedAdminPhone} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminPhone: e.target.value })} />
+                  </div>
+                </div>
+              </Card>
+
+              {/* 04. Enrollment Size & Confirmation */}
+              <Card className="p-6 space-y-4">
+                <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-950 dark:text-white">04. School Size, Facilities &amp; Declaration</h2>
+                  <p className="text-xs text-slate-500">
+                    Helps provision appropriate student capacity, SMS quotas, and optional modules.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block font-medium mb-1.5">Current Number of Students *</label>
+                    <Input type="number" min={1} required value={applyForm.studentCount} onChange={(e) => setApplyForm({ ...applyForm, studentCount: Number(e.target.value) })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1.5">Current Number of Teaching &amp; Non-Teaching Staff *</label>
+                    <Input type="number" min={1} required value={applyForm.staffCount} onChange={(e) => setApplyForm({ ...applyForm, staffCount: Number(e.target.value) })} />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1.5">Additional Onboarding Information (Optional)</label>
+                    <Textarea
+                      className="min-h-[84px]"
+                      placeholder="Preferred SMS Sender ID (max 11 chars), boarding facilities, fee gateway preference, or special onboarding notes..."
+                      value={applyForm.additionalInfo}
+                      onChange={(e) => setApplyForm({ ...applyForm, additionalInfo: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={applyForm.termsAccepted}
+                    onChange={(e) => setApplyForm({ ...applyForm, termsAccepted: e.target.checked })}
+                  />
+                  <span className="leading-relaxed">
+                    I confirm that the above school details are accurate and I accept the EDUGAP Multi-Tenant Terms of Service, Privacy Policy, and Platform Owner verification process.
+                  </span>
+                </label>
+              </Card>
+
+              {applyError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                  {applyError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <p className="text-xs text-slate-500">
+                  You will receive a tracking reference number immediately upon submission.
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" onClick={() => setApplyOpen(false)}>
+                    Cancel &amp; Return
+                  </Button>
+                  <Button type="submit" disabled={applySubmitting}>
+                    {applySubmitting ? 'Submitting Application...' : 'Submit School Application'}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  if (inquiryOpen) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-6 py-4">
+            <button
+              type="button"
+              onClick={() => setInquiryOpen(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" /> Back to EDUGAP Home
+            </button>
+            <span className="font-display text-lg font-extrabold tracking-tight text-emerald-900 dark:text-emerald-400">
+              EDUGAP
+            </span>
+            <button
+              type="button"
+              onClick={onToggleDark}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900 cursor-pointer"
+            >
+              {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-4xl px-6 py-8 space-y-6">
+          <div className="border-b border-slate-200 pb-4 dark:border-slate-800">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
+              Patronize EDUGAP — School Onboarding Inquiry
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Share your school requirements directly with G’GAP Business Enterprise for tailored pricing, live walkthroughs, and fast tenant onboarding.
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmitInquiry} className="space-y-6 text-xs">
+            {inquirySuccess && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                {inquirySuccess}
+              </div>
+            )}
+            {inquiryError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                {inquiryError}
+              </div>
+            )}
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h2 className="text-base font-bold text-slate-950 dark:text-white">01. Institution &amp; Contact Person</h2>
+                <p className="text-xs text-slate-500">Tell us about your school and how our onboarding team can reach you.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium mb-1.5">School Name *</label>
+                  <Input
+                    required
+                    placeholder="e.g. St. Peter’s Model School"
+                    value={inquiryForm.schoolName}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, schoolName: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">School Type *</label>
+                  <Select
+                    value={inquiryForm.schoolType}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, schoolType: e.target.value as SchoolType })}
+                  >
+                    <option value="Basic School">Basic School</option>
+                    <option value="Nursery and Kindergarten">Nursery and Kindergarten</option>
+                    <option value="Primary School">Primary School</option>
+                    <option value="Junior High School">Junior High School</option>
+                    <option value="Senior High School">Senior High School</option>
+                    <option value="Technical and Vocational">Technical and Vocational</option>
+                    <option value="College and University">College and University</option>
+                    <option value="Other">Other</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Your Full Name *</label>
+                  <Input
+                    required
+                    placeholder="e.g. Kwame Mensah"
+                    value={inquiryForm.contactName}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Role at School</label>
+                  <Input
+                    placeholder="Proprietor / Headteacher / Admin"
+                    value={inquiryForm.contactRole}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, contactRole: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Phone / WhatsApp Number *</label>
+                  <Input
+                    required
+                    placeholder="+233 24 000 0000"
+                    value={inquiryForm.phone}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, phone: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Email Address *</label>
+                  <Input
+                    required
+                    type="email"
+                    placeholder="headteacher@school.edu.gh"
+                    value={inquiryForm.email}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, email: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Town / City</label>
+                  <Input
+                    placeholder="Accra / Kumasi / Takoradi"
+                    value={inquiryForm.town}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, town: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Country</label>
+                  <Input
+                    placeholder="Ghana"
+                    value={inquiryForm.country}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, country: e.target.value })}
+                  />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+                <h2 className="text-base font-bold text-slate-950 dark:text-white">02. Subscription Plan &amp; Requirements</h2>
+                <p className="text-xs text-slate-500">
+                  Pre-filled from your selected calculator estimate ({calcStudents} students · {calcModules.length} modules · {billingCycle} billing).
+                </p>
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">Preferred Plan ({calcStudents} students)</label>
+                <Select
+                  value={inquiryForm.preferredPlan}
+                  onChange={(e) => setInquiryForm({ ...inquiryForm, preferredPlan: e.target.value as SubscriptionPlanId })}
+                >
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                  <option value="CUSTOM">CUSTOM ({calcModules.length} selected modules)</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1.5">What Your School Wants EDUGAP to Handle</label>
+                <Textarea
+                  className="min-h-[110px]"
+                  placeholder="Mention student count, SMS Sender ID preference, fees/accounting, transport/boarding needs, or preferred onboarding timeline..."
+                  value={inquiryForm.notes}
+                  onChange={(e) => setInquiryForm({ ...inquiryForm, notes: e.target.value })}
+                />
+              </div>
+            </Card>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs text-slate-500">G’GAP Business Enterprise responds promptly via WhatsApp, phone, or email.</p>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" onClick={() => setInquiryOpen(false)}>
+                  Cancel &amp; Return
+                </Button>
+                <Button type="submit" disabled={inquirySubmitting}>
+                  {inquirySubmitting ? 'Submitting...' : 'Submit School Inquiry'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Top Bar Contract: 3 clean zones */}
@@ -391,9 +830,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <Button
                 size="lg"
                 variant="outline"
-                onClick={() => onSignIn('Parent')}
+                onClick={() => onSignIn('Owner')}
               >
-                Existing School Login
+                Portal Login
               </Button>
               <Button
                 size="lg"
@@ -634,7 +1073,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <Button
                     className="mt-6 w-full"
                     variant={isFeatured ? 'primary' : 'outline'}
-                    onClick={() => (isSignedIn ? onStartRegistration(plan.id) : onSignIn())}
+                    onClick={() => {
+                      if (isSignedIn) {
+                        onStartRegistration(plan.id);
+                      } else {
+                        setApplyError('');
+                        setSubmittedRef(null);
+                        setApplyOpen(true);
+                      }
+                    }}
                   >
                     Select {plan.name}
                   </Button>
@@ -718,11 +1165,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Request Onboarding Quote
                 </Button>
                 <Button
-                  onClick={() =>
-                    isSignedIn
-                      ? onStartRegistration('CUSTOM', { modules: calcModules, studentCount: calcStudents })
-                      : onSignIn('School Administrator')
-                  }
+                  onClick={() => {
+                    if (isSignedIn) {
+                      onStartRegistration('CUSTOM', { modules: calcModules, studentCount: calcStudents });
+                    } else {
+                      setApplyError('');
+                      setSubmittedRef(null);
+                      setApplyOpen(true);
+                    }
+                  }}
                 >
                   Register With Selected Features <ArrowRight className="h-4 w-4" />
                 </Button>
@@ -787,9 +1238,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                   {statusResult.statusNote && <p className="leading-relaxed">{statusResult.statusNote}</p>}
                   {statusResult.status === 'Approved' && (
-                    <div className="pt-1">
-                      <Button size="sm" onClick={() => onSignIn('School Administrator')}>
-                        Proceed to Administrator Login
+                    <div className="pt-1 space-y-2">
+                      <p className="font-medium">
+                        Your School Administrator activation link has been dispatched to your proposed administrator&apos;s Email and SMS. Open that link to sign in.
+                      </p>
+                      <Button size="sm" variant="outline" onClick={() => onSignIn('Owner')}>
+                        Paste Activation Link to Sign In
                       </Button>
                     </div>
                   )}
@@ -816,11 +1270,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 },
                 {
                   q: 'How do teachers and non-teaching staff join their school?',
-                  a: 'The School Administrator generates a staff registration link (/join-school/...) inside Staff & HR Management. Staff submit their profile and wait for Administrator verification before portal access is unlocked.',
+                  a: 'The School Administrator issues a direct link or a staff registration link inside Staff & HR Management. Once verified and approved, each teacher receives their personal sign-in link via Email and SMS.',
                 },
                 {
                   q: 'How do parents receive access to view their children?',
-                  a: 'Immediately upon admitting a student, EDUGAP links Father, Mother, and/or Guardian contacts and sends a secure Parent Portal invite via SMS. Parents with multiple wards see only their own children.',
+                  a: 'Immediately upon admitting a student, EDUGAP links Father, Mother, and/or Guardian contacts and sends a personal Parent Portal sign-in link via Email and SMS. Parents see only their own child(ren).',
                 },
                 {
                   q: 'Can each school use its own branding and SMS Sender ID?',
@@ -885,326 +1339,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <span>G’GAP BUSINESS ENTERPRISE</span>
           </div>
           <div className="flex items-center gap-4">
-            {onOpenOwnerPortal && (
-              <button
-                type="button"
-                onClick={onOpenOwnerPortal}
-                className="hover:text-emerald-800 dark:hover:text-emerald-400 cursor-pointer"
-              >
-                Platform Owner Portal
-              </button>
-            )}
             <span>© {new Date().getFullYear()} G’GAP BUSINESS ENTERPRISE</span>
           </div>
         </div>
       </footer>
 
-      {/* Formal School Registration Application Modal */}
-      <Modal
-        open={applyOpen}
-        onClose={() => setApplyOpen(false)}
-        title="Register Your School on EDUGAP"
-        subtitle="Submit your institution's official application for Platform Owner review and tenant activation"
-        maxWidth="max-w-3xl"
-      >
-        {submittedRef ? (
-          <div className="space-y-4 py-4 text-center">
-            <CheckCircle2 className="h-12 w-12 text-emerald-700 dark:text-emerald-400 mx-auto" />
-            <h3 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-              School Application Submitted!
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
-              Your application for <strong>{submittedRef.schoolName}</strong> has been received and queued for Platform Owner review. Save your reference number below to track approval status:
-            </p>
-            <div className="inline-block rounded-xl border border-emerald-300 bg-emerald-50 px-6 py-3 font-mono text-lg font-bold text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
-              {submittedRef.referenceNumber}
-            </div>
-            <p className="text-[11px] text-slate-500">
-              SMS confirmation status: <span className="font-mono">{submittedRef.smsStatus}</span>
-              {submittedRef.smsStatus !== 'delivered' && ' (Save your reference number above; SMS requires Arkesel key on server)'}
-            </p>
-            <div className="flex justify-center gap-2 pt-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => navigator.clipboard?.writeText(submittedRef.referenceNumber)}
-              >
-                Copy Reference
-              </Button>
-              <Button size="sm" onClick={() => setApplyOpen(false)}>
-                Done
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmitSchoolApplication} className="space-y-4 text-xs">
-            {/* Official School Logo */}
-            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
-                {applyForm.logoUrl ? (
-                  <img src={applyForm.logoUrl} alt="School logo preview" className="h-full w-full object-contain p-1" />
-                ) : (
-                  <Building2 className="h-6 w-6 text-slate-400" />
-                )}
-              </div>
-              <div className="space-y-1">
-                <div className="font-semibold">Official School Logo (Optional)</div>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>{applyForm.logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
-                    <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={handleApplyLogo} />
-                  </label>
-                  {applyForm.logoUrl && (
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setApplyForm({ ...applyForm, logoUrl: '' })}>
-                      <X className="h-3.5 w-3.5" /> Remove
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-medium mb-1">Official School Name *</label>
-                <Input required placeholder="e.g. St. Theresa's Academy" value={applyForm.schoolName} onChange={(e) => setApplyForm({ ...applyForm, schoolName: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">School Type *</label>
-                <Select value={applyForm.schoolType} onChange={(e) => setApplyForm({ ...applyForm, schoolType: e.target.value as SchoolType })}>
-                  <option value="Basic School">Basic School</option>
-                  <option value="Nursery and Kindergarten">Nursery and Kindergarten</option>
-                  <option value="Primary School">Primary School</option>
-                  <option value="Junior High School">Junior High School (JHS)</option>
-                  <option value="Senior High School">Senior High School (SHS)</option>
-                  <option value="Technical and Vocational">Technical / Vocational</option>
-                  <option value="College and University">Tertiary / College</option>
-                  <option value="Other">Other</option>
-                </Select>
-              </div>
-              <div>
-                <label className="block font-medium mb-1">School Registration Number (Optional)</label>
-                <Input placeholder="GES / MOE / Business Reg No." value={applyForm.registrationNumber} onChange={(e) => setApplyForm({ ...applyForm, registrationNumber: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Region *</label>
-                <Input required placeholder="e.g. Greater Accra" value={applyForm.region} onChange={(e) => setApplyForm({ ...applyForm, region: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">District *</label>
-                <Input required placeholder="e.g. Ayawaso West" value={applyForm.district} onChange={(e) => setApplyForm({ ...applyForm, district: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Town / Location *</label>
-                <Input required placeholder="e.g. East Legon, Accra" value={applyForm.town} onChange={(e) => setApplyForm({ ...applyForm, town: e.target.value })} />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium mb-1">Physical Address *</label>
-                <Input required placeholder="Street / Digital Address (e.g. GA-123-4567)" value={applyForm.address} onChange={(e) => setApplyForm({ ...applyForm, address: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Official School Email *</label>
-                <Input type="email" required placeholder="info@school.edu.gh" value={applyForm.officialEmail} onChange={(e) => setApplyForm({ ...applyForm, officialEmail: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">School Contact Number *</label>
-                <Input required placeholder="+233 24 000 0000" value={applyForm.phone} onChange={(e) => setApplyForm({ ...applyForm, phone: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Headteacher / Principal Full Name *</label>
-                <Input required placeholder="e.g. Mrs. Grace Mensah" value={applyForm.headteacherName} onChange={(e) => setApplyForm({ ...applyForm, headteacherName: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Proposed School Admin Full Name *</label>
-                <Input required placeholder="Primary IT / System Administrator" value={applyForm.proposedAdminName} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminName: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Proposed Admin Email *</label>
-                <Input type="email" required placeholder="admin@school.edu.gh" value={applyForm.proposedAdminEmail} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminEmail: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Proposed Admin Phone *</label>
-                <Input required placeholder="+233 24 000 0000" value={applyForm.proposedAdminPhone} onChange={(e) => setApplyForm({ ...applyForm, proposedAdminPhone: e.target.value })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Number of Students *</label>
-                <Input type="number" min={1} required value={applyForm.studentCount} onChange={(e) => setApplyForm({ ...applyForm, studentCount: Number(e.target.value) })} />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">Number of Staff *</label>
-                <Input type="number" min={1} required value={applyForm.staffCount} onChange={(e) => setApplyForm({ ...applyForm, staffCount: Number(e.target.value) })} />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-medium mb-1">Additional Information (Optional)</label>
-              <Textarea
-                className="min-h-[64px]"
-                placeholder="Preferred SMS Sender ID, boarding facilities, special modules or onboarding notes..."
-                value={applyForm.additionalInfo}
-                onChange={(e) => setApplyForm({ ...applyForm, additionalInfo: e.target.value })}
-              />
-            </div>
-
-            <label className="flex items-start gap-2 cursor-pointer rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={applyForm.termsAccepted}
-                onChange={(e) => setApplyForm({ ...applyForm, termsAccepted: e.target.checked })}
-              />
-              <span>
-                I confirm that the above school details are accurate and I accept the EDUGAP Multi-Tenant Terms of Service, Privacy Policy, and Platform Owner verification process.
-              </span>
-            </label>
-
-            {applyError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-                {applyError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" onClick={() => setApplyOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={applySubmitting}>
-                {applySubmitting ? 'Submitting Application...' : 'Submit School Application'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal
-        open={inquiryOpen}
-        onClose={() => setInquiryOpen(false)}
-        title="Patronize EDUGAP — School Onboarding Inquiry"
-        subtitle="Send your school requirements directly to G’GAP Business Enterprise for fast onboarding and pricing setup."
-        maxWidth="max-w-xl"
-        compact
-      >
-        <form onSubmit={handleSubmitInquiry} className="space-y-3 text-xs">
-          {inquirySuccess && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-              {inquirySuccess}
-            </div>
-          )}
-          {inquiryError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-              {inquiryError}
-            </div>
-          )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block font-medium mb-1">School Name *</label>
-              <Input
-                required
-                className="h-9 text-xs"
-                placeholder="e.g. St. Peter’s Model School"
-                value={inquiryForm.schoolName}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, schoolName: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">School Type *</label>
-              <Select
-                className="h-9 text-xs"
-                value={inquiryForm.schoolType}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, schoolType: e.target.value as SchoolType })}
-              >
-                <option value="Basic School">Basic School</option>
-                <option value="Nursery and Kindergarten">Nursery and Kindergarten</option>
-                <option value="Primary School">Primary School</option>
-                <option value="Junior High School">Junior High School</option>
-                <option value="Senior High School">Senior High School</option>
-                <option value="Technical and Vocational">Technical and Vocational</option>
-                <option value="College and University">College and University</option>
-                <option value="Other">Other</option>
-              </Select>
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Your Full Name *</label>
-              <Input
-                required
-                className="h-9 text-xs"
-                placeholder="e.g. Kwame Mensah"
-                value={inquiryForm.contactName}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Role at School</label>
-              <Input
-                className="h-9 text-xs"
-                placeholder="Proprietor / Headteacher / Admin"
-                value={inquiryForm.contactRole}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, contactRole: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Phone / WhatsApp Number *</label>
-              <Input
-                required
-                className="h-9 text-xs"
-                placeholder="+233 24 000 0000"
-                value={inquiryForm.phone}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, phone: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Email Address *</label>
-              <Input
-                required
-                type="email"
-                className="h-9 text-xs"
-                placeholder="headteacher@school.edu.gh"
-                value={inquiryForm.email}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, email: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Town / City</label>
-              <Input
-                className="h-9 text-xs"
-                placeholder="Accra / Kumasi / Takoradi"
-                value={inquiryForm.town}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, town: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Preferred Plan ({calcStudents} students)</label>
-              <Select
-                className="h-9 text-xs"
-                value={inquiryForm.preferredPlan}
-                onChange={(e) => setInquiryForm({ ...inquiryForm, preferredPlan: e.target.value as SubscriptionPlanId })}
-              >
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
-                <option value="CUSTOM">CUSTOM ({calcModules.length} selected modules)</option>
-              </Select>
-            </div>
-          </div>
-          <div>
-            <label className="block font-medium mb-1">What your school wants EDUGAP to handle</label>
-            <Textarea
-              className="min-h-[68px] text-xs"
-              placeholder="Mention student count, SMS Sender ID preference, fees/accounting, or boarding needs..."
-              value={inquiryForm.notes}
-              onChange={(e) => setInquiryForm({ ...inquiryForm, notes: e.target.value })}
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button type="button" variant="outline" size="sm" onClick={() => setInquiryOpen(false)}>
-              Close
-            </Button>
-            <Button type="submit" size="sm" disabled={inquirySubmitting}>
-              {inquirySubmitting ? 'Submitting...' : 'Submit School Inquiry'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 };

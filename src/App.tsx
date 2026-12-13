@@ -3,6 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { AlertTriangle, Clock, KeyRound, LogOut, ShieldAlert } from 'lucide-react';
 import { isSupabaseConfigured, supabase, testSupabaseConnection } from './lib/supabase';
 import {
+  checkOwnerInitAllowed,
   claimPortalInvite,
   DEFAULT_PLATFORM_PRICING_RULES,
   DEFAULT_SUBSCRIPTION_PLANS,
@@ -13,6 +14,7 @@ import {
   hydrateSupabaseSession,
   SUPER_ADMIN_EMAIL,
   syncUserProfile,
+  verifyPlatformOwnerSession,
 } from './services/edugapService';
 import type {
   ModuleKey,
@@ -89,11 +91,13 @@ export default function App() {
   const [activateAdminMode, setActivateAdminMode] = useState(false);
   const [pendingInviteId, setPendingInviteId] = useState('');
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalRole, setAuthModalRole] = useState<PortalLoginRole>('Parent');
+  const [authModalRole, setAuthModalRole] = useState<PortalLoginRole>('Owner');
   const [authModalLoading, setAuthModalLoading] = useState(false);
   const [authModalError, setAuthModalError] = useState('');
   const [authModalNotice, setAuthModalNotice] = useState('');
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+  const [setupWarning, setSetupWarning] = useState('');
   const [pendingPostVerifyOpts, setPendingPostVerifyOpts] = useState<Pick<
     PortalAuthSubmitOpts,
     'selectedRole' | 'inviteCode' | 'intent'
@@ -113,6 +117,7 @@ export default function App() {
   const [loginLockoutUntil, setLoginLockoutUntil] = useState(0);
 
   const hydratingUidRef = useRef<string>('');
+  const pendingSignupCredsRef = useRef<{ email: string; password: string; fullName: string } | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -149,12 +154,17 @@ export default function App() {
       const cleaned = extractInviteCode(inv);
       if (cleaned) {
         setPendingInviteId(cleaned);
-        setAuthModalOpen(true);
-      }
-    }
-    if (roleParam === 'Teacher' || roleParam === 'Parent' || roleParam === 'Student' || roleParam === 'School Administrator') {
-      setAuthModalRole(roleParam);
-      if (!inv) {
+        if (
+          roleParam === 'School Administrator' ||
+          roleParam === 'School Proprietor' ||
+          roleParam === 'Headteacher/Principal'
+        ) {
+          setAuthModalRole('School Administrator');
+        } else if (roleParam === 'Parent' || roleParam === 'Student') {
+          setAuthModalRole(roleParam);
+        } else if (roleParam) {
+          setAuthModalRole('Teacher');
+        }
         setAuthModalOpen(true);
       }
     }
@@ -174,41 +184,71 @@ export default function App() {
   }, []);
 
   const hydrateUserSession = async (sbUser: User, preferredSchoolId?: string) => {
-    const session = await hydrateSupabaseSession(getUserDisplayName(sbUser));
-    const userProf = session.profile;
-    setProfile(userProf);
+    const isOwnerEmail = (sbUser.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+    try {
+      const session = await hydrateSupabaseSession(getUserDisplayName(sbUser));
+      setSetupWarning('');
+      const userProf = session.profile;
+      setProfile(userProf);
 
-    const isSuper = session.isPlatformAdmin || userProf.role === 'Platform Super Admin';
-    const schoolsList = [...session.schools];
+      const isSuper = session.isPlatformAdmin || userProf.role === 'Platform Super Admin' || isOwnerEmail;
+      const schoolsList = [...session.schools];
 
-    if (!isSuper && userProf.schoolId && userProf.schoolId !== 'platform' && !schoolsList.some((s) => s.id === userProf.schoolId)) {
-      const bound = await getSchoolById(userProf.schoolId);
-      if (bound) schoolsList.push(bound);
-    }
-    setAccessibleSchools(schoolsList);
+      if (!isSuper && userProf.schoolId && userProf.schoolId !== 'platform' && !schoolsList.some((s) => s.id === userProf.schoolId)) {
+        const bound = await getSchoolById(userProf.schoolId);
+        if (bound) schoolsList.push(bound);
+      }
+      setAccessibleSchools(schoolsList);
 
-    let chosenSchool: School | null = null;
-    if (preferredSchoolId) {
-      chosenSchool = schoolsList.find((s) => s.id === preferredSchoolId) || null;
-    }
-    if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform') {
-      chosenSchool = schoolsList.find((s) => s.id === userProf.schoolId) || null;
-    }
-    if (!chosenSchool && schoolsList.length > 0) {
-      chosenSchool = schoolsList[0];
-    }
+      let chosenSchool: School | null = null;
+      if (preferredSchoolId) {
+        chosenSchool = schoolsList.find((s) => s.id === preferredSchoolId) || null;
+      }
+      if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform') {
+        chosenSchool = schoolsList.find((s) => s.id === userProf.schoolId) || null;
+      }
+      if (!chosenSchool && schoolsList.length > 0) {
+        chosenSchool = schoolsList[0];
+      }
 
-    if (chosenSchool) {
-      setActiveSchool(chosenSchool);
-      const mem =
-        session.memberships.find((m) => m.schoolId === chosenSchool?.id) ||
-        (await getSchoolMemberProfile(chosenSchool.id, sbUser.id));
-      setActiveMember(mem);
-      return { isSuper, schoolsList, userProf, chosenSchool, member: mem };
-    } else {
-      setActiveSchool(null);
-      setActiveMember(null);
-      return { isSuper, schoolsList, userProf, chosenSchool: null, member: null };
+      if (chosenSchool) {
+        setActiveSchool(chosenSchool);
+        const mem =
+          session.memberships.find((m) => m.schoolId === chosenSchool?.id) ||
+          (await getSchoolMemberProfile(chosenSchool.id, sbUser.id));
+        setActiveMember(mem);
+        return { isSuper, schoolsList, userProf, chosenSchool, member: mem };
+      } else {
+        setActiveSchool(null);
+        setActiveMember(null);
+        return { isSuper, schoolsList, userProf, chosenSchool: null, member: null };
+      }
+    } catch (err) {
+      if (isOwnerEmail && isEmailConfirmed(sbUser)) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Database tables or backend service key need configuration in Supabase.';
+        setSetupWarning(msg);
+        const nowIso = new Date().toISOString();
+        const fallbackProf: UserProfile = {
+          uid: sbUser.id,
+          email: sbUser.email || SUPER_ADMIN_EMAIL,
+          displayName: getUserDisplayName(sbUser) || 'Platform Super Admin',
+          role: 'Platform Super Admin',
+          schoolId: 'platform',
+          linkedStudentIds: [],
+          status: 'active',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setProfile(fallbackProf);
+        setAccessibleSchools([]);
+        setActiveSchool(null);
+        setActiveMember(null);
+        return { isSuper: true, schoolsList: [] as School[], userProf: fallbackProf, chosenSchool: null, member: null };
+      }
+      throw err;
     }
   };
 
@@ -230,10 +270,21 @@ export default function App() {
 
       if (sbUser && isEmailConfirmed(sbUser)) {
         setNeedsEmailVerification(false);
+        setPendingVerificationEmail('');
         if (hydratingUidRef.current !== sbUser.id) {
           hydratingUidRef.current = sbUser.id;
           try {
-            await hydrateUserSession(sbUser);
+            const hydrated = await hydrateUserSession(sbUser);
+            if (
+              hydrated?.isSuper &&
+              typeof window !== 'undefined' &&
+              (window.location.hash.includes('access_token') ||
+                window.location.search.includes('code=') ||
+                parseOwnerLoginFromPath())
+            ) {
+              setIsOwnerRoute(false);
+              setView('super_admin');
+            }
           } catch (err) {
             console.error(err);
             setAuthError(
@@ -304,17 +355,7 @@ export default function App() {
     setAuthError('');
     setAuthModalError('');
     setAuthModalNotice('');
-    if (role) {
-      setAuthModalRole(role);
-    } else if (profile?.role === 'Teacher' || profile?.role === 'Class Teacher') {
-      setAuthModalRole('Teacher');
-    } else if (profile?.role === 'Student') {
-      setAuthModalRole('Student');
-    } else if (profile?.role === 'School Administrator' || profile?.role === 'Platform Super Admin') {
-      setAuthModalRole('School Administrator');
-    } else {
-      setAuthModalRole('Parent');
-    }
+    setAuthModalRole(role || 'Owner');
     setAuthModalOpen(true);
   };
 
@@ -343,13 +384,6 @@ export default function App() {
     sbUser: User,
     opts: Pick<PortalAuthSubmitOpts, 'selectedRole' | 'inviteCode' | 'intent'>
   ) => {
-    if (opts.intent === 'register_school') {
-      await hydrateUserSession(sbUser);
-      setAuthModalOpen(false);
-      setView('onboarding');
-      return;
-    }
-
     if (opts.intent === 'claim_invite' && opts.inviteCode) {
       const cleanCode = extractInviteCode(opts.inviteCode);
       await syncUserProfile({
@@ -379,29 +413,31 @@ export default function App() {
       return;
     }
 
+    if (opts.selectedRole !== 'Owner') {
+      setAuthModalError(
+        'School Administrators, Teachers, and Parents must sign in using the personal link sent to their Email and SMS. Paste your link above to continue.'
+      );
+      return;
+    }
+
     const session = await hydrateUserSession(sbUser);
-    if (session.isSuper && opts.selectedRole === 'School Administrator') {
-      setAuthModalOpen(false);
-      setView(session.schoolsList.length > 0 && session.chosenSchool ? 'school_workspace' : 'super_admin');
+    if (!session.isSuper) {
+      setAuthModalError(
+        `Signed in as ${sbUser.email}, which is not the Application Owner account. Click "Switch Account" to sign in as Owner, or paste your Email/SMS portal link above.`
+      );
       return;
     }
-
-    if (session.schoolsList.length > 0 && session.chosenSchool) {
-      setActiveSchool(session.chosenSchool);
-      setAuthModalOpen(false);
-      setView('school_workspace');
-      return;
+    try {
+      await verifyPlatformOwnerSession();
+    } catch (verifyErr) {
+      const httpStatus = (verifyErr as { status?: number })?.status;
+      if (httpStatus === 403) {
+        setAuthModalError('Platform Owner access denied for this account.');
+        return;
+      }
     }
-
-    if (opts.selectedRole === 'School Administrator') {
-      setAuthModalOpen(false);
-      setView('onboarding');
-      return;
-    }
-
-    setAuthModalError(
-      `No active ${opts.selectedRole} portal membership was found for ${sbUser.email}. Ask your School Administrator to issue your portal sign-up link or paste your invite code above (Parents automatically receive an SMS sign-up link upon student registration).`
-    );
+    setAuthModalOpen(false);
+    setView('super_admin');
   };
 
   const handlePortalAuthenticate = async (opts: PortalAuthSubmitOpts) => {
@@ -411,6 +447,13 @@ export default function App() {
 
     if (!isSupabaseConfigured) {
       setAuthModalError('Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in environment secrets first.');
+      return;
+    }
+
+    if (opts.selectedRole !== 'Owner' && (opts.intent !== 'claim_invite' || !opts.inviteCode)) {
+      setAuthModalError(
+        'School Administrators, Teachers, and Parents can only sign in using the personal link sent to their Email and SMS.'
+      );
       return;
     }
 
@@ -459,6 +502,16 @@ export default function App() {
       }
 
       if (opts.emailMode === 'signup') {
+        if (opts.selectedRole === 'Owner') {
+          const gate = await checkOwnerInitAllowed(cleanEmail);
+          if (!gate.allowed) {
+            setAuthModalError(
+              gate.error ||
+                'An application owner already exists. Creating another owner account is permanently disabled.'
+            );
+            return;
+          }
+        }
         const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
@@ -478,6 +531,12 @@ export default function App() {
         }
 
         if (!isEmailConfirmed(sbUser) || !data.session) {
+          pendingSignupCredsRef.current = {
+            email: cleanEmail,
+            password: opts.password,
+            fullName: opts.fullName?.trim() || '',
+          };
+          setPendingVerificationEmail(cleanEmail);
           setPendingPostVerifyOpts({
             selectedRole: opts.selectedRole,
             inviteCode: opts.inviteCode,
@@ -496,7 +555,20 @@ export default function App() {
         });
         if (error) {
           if (error.message.toLowerCase().includes('email not confirmed')) {
-            await supabase.auth.resend({ type: 'signup', email: cleanEmail }).catch(() => {});
+            const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+            await supabase.auth
+              .resend({
+                type: 'signup',
+                email: cleanEmail,
+                options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+              })
+              .catch(() => {});
+            pendingSignupCredsRef.current = {
+              email: cleanEmail,
+              password: opts.password,
+              fullName: '',
+            };
+            setPendingVerificationEmail(cleanEmail);
             setPendingPostVerifyOpts({
               selectedRole: opts.selectedRole,
               inviteCode: opts.inviteCode,
@@ -514,7 +586,20 @@ export default function App() {
         setLoginLockoutUntil(0);
 
         if (!isEmailConfirmed(sbUser)) {
-          await supabase.auth.resend({ type: 'signup', email: cleanEmail }).catch(() => {});
+          const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+          await supabase.auth
+            .resend({
+              type: 'signup',
+              email: cleanEmail,
+              options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+            })
+            .catch(() => {});
+          pendingSignupCredsRef.current = {
+            email: cleanEmail,
+            password: opts.password,
+            fullName: '',
+          };
+          setPendingVerificationEmail(cleanEmail);
           setPendingPostVerifyOpts({
             selectedRole: opts.selectedRole,
             inviteCode: opts.inviteCode,
@@ -527,6 +612,8 @@ export default function App() {
       }
 
       if (sbUser) {
+        pendingSignupCredsRef.current = null;
+        setPendingVerificationEmail('');
         setUser(sbUser);
         await completeVerifiedPortalEntry(sbUser, opts);
       }
@@ -551,21 +638,40 @@ export default function App() {
     setAuthModalNotice('');
     setAuthModalLoading(true);
     try {
-      const { data, error } = await supabase.auth.refreshSession();
-      if (error && !data.session) {
+      let verifiedUser: User | null = null;
+      const { data: sessData } = await supabase.auth.getSession();
+
+      if (sessData.session) {
+        const { data } = await supabase.auth.refreshSession();
+        verifiedUser = data.user || (await supabase.auth.getUser()).data.user;
+      } else if (pendingSignupCredsRef.current) {
+        const creds = pendingSignupCredsRef.current;
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: creds.email,
+          password: creds.password,
+        });
+        if (error) {
+          if (error.message.toLowerCase().includes('email not confirmed')) {
+            setAuthModalError(
+              'Your email is not confirmed yet. Click the confirmation link in your inbox first (even if it lands on a localhost:3000 page, your email IS confirmed — return here and click "I Have Verified — Continue").'
+            );
+            return;
+          }
+          throw error;
+        }
+        verifiedUser = data.user;
+      }
+
+      if (!verifiedUser || !isEmailConfirmed(verifiedUser)) {
         setAuthModalError(
-          'Your email is not confirmed yet. Click the confirmation link in your inbox (or Spam folder), or sign in after confirming.'
+          'No confirmed session found yet. Click the link in your inbox, then click "I Have Verified — Continue" or "Back to Sign In".'
         );
         return;
       }
-      const refreshed = data.user || (await supabase.auth.getUser()).data.user;
-      setUser(refreshed);
-      if (!isEmailConfirmed(refreshed) || !refreshed) {
-        setAuthModalError(
-          'Your email is not verified yet. Click the confirmation link in your inbox, then click "I Have Verified — Continue".'
-        );
-        return;
-      }
+
+      pendingSignupCredsRef.current = null;
+      setPendingVerificationEmail('');
+      setUser(verifiedUser);
       setNeedsEmailVerification(false);
       const targetOpts = pendingPostVerifyOpts || {
         selectedRole: authModalRole,
@@ -573,7 +679,7 @@ export default function App() {
         intent: pendingInviteId ? 'claim_invite' : 'signin',
       };
       setPendingPostVerifyOpts(null);
-      await completeVerifiedPortalEntry(refreshed, targetOpts);
+      await completeVerifiedPortalEntry(verifiedUser, targetOpts);
     } catch (err) {
       setAuthModalError(formatSupabaseAuthError(err));
     } finally {
@@ -582,15 +688,20 @@ export default function App() {
   };
 
   const handleResendEmailVerification = async () => {
-    const emailTarget = user?.email;
-    if (!emailTarget) return;
+    const emailTarget = user?.email || pendingVerificationEmail || pendingSignupCredsRef.current?.email || '';
+    if (!emailTarget) {
+      setAuthModalError('Enter your email address in Sign In or Create Account to resend a confirmation link.');
+      return;
+    }
     setAuthModalError('');
     setAuthModalNotice('');
     setAuthModalLoading(true);
     try {
+      const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
       const { error } = await supabase.auth.resend({
         type: 'signup',
         email: emailTarget,
+        options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
       });
       if (error) throw error;
       setAuthModalNotice(`Verification link re-sent to ${emailTarget}.`);
@@ -622,6 +733,9 @@ export default function App() {
     if (isSupabaseConfigured) {
       await supabase.auth.signOut().catch(() => {});
     }
+    pendingSignupCredsRef.current = null;
+    setPendingVerificationEmail('');
+    setSetupWarning('');
     setUser(null);
     setProfile(null);
     setActiveMember(null);
@@ -810,12 +924,6 @@ export default function App() {
           onToggleDark={() => setDarkMode(!darkMode)}
           onSignIn={handleOpenAuthModal}
           onEnterWorkspace={handleEnterWorkspace}
-          onOpenOwnerPortal={() => {
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/owner-login');
-            }
-            setIsOwnerRoute(true);
-          }}
           onStartRegistration={(plan, opts) => {
             if (plan) setPreselectedPlan(plan);
             setPreselectedModules(opts?.modules);
@@ -884,6 +992,7 @@ export default function App() {
             defaultTrialDays={defaultTrialDays}
             actorUid={user.id}
             actorEmail={user.email || SUPER_ADMIN_EMAIL}
+            setupWarning={setupWarning}
             onRefreshConfig={loadPlatform}
             onOpenSchool={(school) => {
               setActiveSchool(school);
@@ -988,7 +1097,6 @@ export default function App() {
           showAdminActivationBanner={activateAdminMode}
           onToggleDark={() => setDarkMode(!darkMode)}
           onSwitchSchool={(sch) => setActiveSchool(sch)}
-          onOpenSuperAdmin={() => setView('super_admin')}
           onRegisterNewSchool={() => setView('onboarding')}
           onSignOut={handleSignOut}
         />
@@ -1015,7 +1123,9 @@ export default function App() {
               {!isMemberBlocked && (
                 <>
                   <Button variant="outline" onClick={() => handleOpenAuthModal()}>Activate Invite</Button>
-                  <Button onClick={() => setView('onboarding')}>Register School</Button>
+                  {isSuperAdmin && (
+                    <Button onClick={() => setView('onboarding')}>Register School</Button>
+                  )}
                 </>
               )}
               <Button variant="ghost" onClick={handleSignOut}>Sign Out</Button>
@@ -1031,7 +1141,7 @@ export default function App() {
         pendingInviteId={pendingInviteId}
         isSignedIn={Boolean(user)}
         isEmailVerified={isEmailConfirmed(user)}
-        signedInEmail={user?.email}
+        signedInEmail={user?.email || pendingVerificationEmail}
         authError={authModalError}
         authNotice={authModalNotice}
         needsEmailVerification={needsEmailVerification}
@@ -1039,6 +1149,11 @@ export default function App() {
         onAuthenticate={handlePortalAuthenticate}
         onCheckVerification={handleCheckEmailVerification}
         onResendVerification={handleResendEmailVerification}
+        onSwitchToSignIn={() => {
+          setNeedsEmailVerification(false);
+          setAuthModalError('');
+          setAuthModalNotice('Sign in with your confirmed email and password below.');
+        }}
         onSwitchAccount={async () => {
           setAuthModalError('');
           setAuthModalNotice('');

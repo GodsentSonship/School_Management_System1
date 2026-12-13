@@ -87,6 +87,13 @@ export interface SubscriptionPlanConfig {
   includedModules: ModuleKey[];
 }
 
+export interface SmsTopUpPackage {
+  id: string;
+  name: string;
+  credits: number;
+  priceGhs: number;
+}
+
 export interface PlatformPricingRules {
   pricingModel: PricingModelType;
   currency: string;
@@ -94,7 +101,112 @@ export interface PlatformPricingRules {
   perStudentQuarterlyGhs: number;
   perStudentAnnualGhs: number;
   smsCreditPriceGhs: number;
+  smsTopUpPackages?: SmsTopUpPackage[];
   moduleMonthlyPricesGhs: Record<ModuleKey, number>;
+}
+
+export interface SmsTopUpRecord {
+  id: string;
+  schoolId: string;
+  packageId: string;
+  packageName: string;
+  reference: string;
+  providerReference?: string;
+  method: string;
+  creditsPurchased: number;
+  amountGhs: number;
+  status: 'pending' | 'verified' | 'failed';
+  checkoutUrl?: string;
+  gatewayMessage?: string;
+  createdAt: string;
+  verifiedAt?: string;
+}
+
+export interface SchoolPaymentGatewayStatus {
+  paystackConfigured: boolean;
+  paystackPublicKey: string;
+  paystackSecretMasked: string;
+  paystackMode: 'sandbox' | 'live' | 'configured' | 'unconfigured';
+  hubtelConfigured: boolean;
+  hubtelClientIdMasked: string;
+  hubtelClientSecretMasked: string;
+  hubtelPosId: string;
+  mtnMomoConfigured: boolean;
+  mtnMomoSubKeyMasked: string;
+  mtnMomoApiUserMasked: string;
+  mtnMomoApiKeyMasked: string;
+  mtnMomoEnvironment: 'sandbox' | 'live';
+}
+
+export interface PlatformGatewaySettingsStatus {
+  arkeselConfigured: boolean;
+  arkeselSource: 'database' | 'env' | 'none';
+  arkeselApiKeyMasked: string;
+  arkeselSandbox: boolean;
+  arkeselDefaultSenderId: string;
+  billing: SchoolPaymentGatewayStatus & {
+    paystackSource: 'database' | 'env' | 'none';
+    hubtelSource: 'database' | 'env' | 'none';
+    mtnMomoSource: 'database' | 'env' | 'none';
+  };
+}
+
+export type IdCardTemplateId =
+  | 'classic_crest'
+  | 'modern_vertical'
+  | 'editorial_minimal'
+  | 'executive_dark';
+
+export interface IdCardTemplateConfig {
+  primaryColor: string;
+  accentColor: string;
+  surfaceColor: string;
+  textColor: string;
+  showLogoWatermark: boolean;
+  showQrBarcode: boolean;
+  showEmergencyPhone: boolean;
+  showGuardianName: boolean;
+  showBoardingStatus: boolean;
+  showValidUntil: boolean;
+  validUntilText: string;
+  backNoticeText: string;
+  signatureTitle: string;
+  mottoText?: string;
+}
+
+export type ReportCardTemplateId =
+  | 'pill_grid'
+  | 'classic_ruled'
+  | 'modern_executive'
+  | 'compact_transcript';
+
+export interface ReportCardTemplateConfig {
+  titleText: string;
+  watermarkOpacity: number;
+  showGradingScale: boolean;
+  showAttendanceBreakdown: boolean;
+  showClassPosition: boolean;
+  showSubjectRemarks: boolean;
+  showNextTermDate: boolean;
+  footerMotto?: string;
+}
+
+export type FinancialTemplateId =
+  | 'emerald_official'
+  | 'corporate_blue'
+  | 'minimal_monochrome'
+  | 'bordered_voucher';
+
+export interface FinancialTemplateConfig {
+  primaryColor: string;
+  accentColor: string;
+  surfaceColor: string;
+  showLogoWatermark: boolean;
+  showSignatureBlocks: boolean;
+  showPaymentInstructions: boolean;
+  paymentInstructionsText: string;
+  bursarTitle: string;
+  footerNote: string;
 }
 
 export interface School {
@@ -120,6 +232,16 @@ export interface School {
   logoUrl?: string;
   primaryColor: string;
   accentColor: string;
+  reportCardPrimaryColor?: string;
+  reportCardSecondaryColor?: string;
+  reportCardSurfaceColor?: string;
+  reportCardTextColor?: string;
+  reportCardTemplate?: ReportCardTemplateId;
+  reportCardConfig?: Partial<ReportCardTemplateConfig>;
+  idCardTemplate?: IdCardTemplateId;
+  idCardConfig?: Partial<IdCardTemplateConfig>;
+  financialTemplate?: FinancialTemplateId;
+  financialConfig?: Partial<FinancialTemplateConfig>;
   activeAcademicYearId?: string;
   activeTermId?: string;
   subscriptionPlan: SubscriptionPlanId;
@@ -134,7 +256,15 @@ export interface School {
   assessmentComponents: AssessmentComponent[];
   gradingScale: GradeBand[];
   smsSenderId?: string;
+  smsSenderStatus?: 'not_registered' | 'pending' | 'approved' | 'rejected' | 'manual_required';
+  smsSenderMessage?: string;
+  smsSenderSubmittedAt?: string;
+  smsSenderApprovedAt?: string;
+  smsSenderApprovalAck?: boolean;
+  smsSenderApprovedName?: string;
   smsCredits: number;
+  smsLimit?: number;
+  smsTotalUsed?: number;
   smsEnabled?: boolean;
   smsNotificationTargets?: string[];
   estimatedStudentCount?: number;
@@ -152,6 +282,7 @@ export interface School {
   statusReason?: string;
   adminActivationCompleted?: boolean;
   requiredStaffSignupFields?: string[];
+  requiredBookList?: RequiredBookItem[];
   subscriptionAmountPaidGhs?: number;
   createdAt: string;
   updatedAt: string;
@@ -199,6 +330,11 @@ export interface PortalInvite {
     | 'Class Teacher'
     | 'Accountant'
     | 'Bursar'
+    | 'Human Resource Manager'
+    | 'Examination Officer'
+    | 'Librarian'
+    | 'Storekeeper'
+    | 'Transport Manager'
     | 'Non-Teaching Staff'
     | 'Parent'
     | 'Student';
@@ -611,10 +747,17 @@ export interface LearningMaterial {
   title: string;
   subjectId: string;
   classId: string;
-  type: 'PDF Note' | 'Video Lesson' | 'Assignment' | 'Online Quiz';
+  type: 'PDF Note' | 'Video Lesson' | 'Assignment' | 'Online Quiz' | 'Online Classroom';
   description: string;
   resourceUrl?: string;
   dueDate?: string;
+  meetingUrl?: string;
+  roomCode?: string;
+  platform?: 'Google Meet' | 'Zoom' | 'Microsoft Teams' | 'Jitsi Meet' | 'School Stream';
+  scheduledDate?: string;
+  scheduledTime?: string;
+  durationMinutes?: number;
+  isVacationClass?: boolean;
   quizQuestions?: {
     id: string;
     prompt: string;
@@ -666,6 +809,7 @@ export interface AppNotification {
   id: string;
   schoolId: string;
   category: 'System' | 'Academic' | 'Financial' | 'Attendance' | 'Examination' | 'Subscription';
+  targetRole?: string;
   title: string;
   body: string;
   read: boolean;
@@ -683,6 +827,10 @@ export interface ParentComplaint {
   parentPhone: string;
   submittedByUid: string;
   submittedByEmail: string;
+  recipientType?: 'admin' | 'teacher';
+  targetTeacherId?: string;
+  targetTeacherName?: string;
+  targetTeacherRole?: string;
   category:
     | 'Academic'
     | 'Fees & Billing'
@@ -695,6 +843,8 @@ export interface ParentComplaint {
   priority: 'normal' | 'urgent';
   status: 'open' | 'in_review' | 'resolved';
   adminReply?: string;
+  replyByName?: string;
+  replyByRole?: string;
   resolvedByEmail?: string;
   resolvedAt?: string;
   createdAt: string;
@@ -841,4 +991,64 @@ export interface PlatformActivity {
   summary: string;
   schoolId?: string;
   createdAt: string;
+}
+
+export interface RequiredBookItem {
+  id: string;
+  title: string;
+  author?: string;
+  publisher?: string;
+  isbn?: string;
+  subjectId?: string;
+  subjectName?: string;
+  classId?: string;
+  className?: string;
+  termLabel?: string;
+  estimatedPrice?: number;
+  compulsory: boolean;
+  notes?: string;
+  addedBy?: string;
+  createdAt?: string;
+}
+
+export interface ParentWardTeacherInfo {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  department: string;
+  email: string;
+  phone: string;
+  photoUrl?: string;
+  assignedClassIds: string[];
+  subjectIds: string[];
+  isHomeroomClassIds: string[];
+}
+
+export interface ParentWardTransportInfo {
+  id: string;
+  routeName: string;
+  driverName: string;
+  driverPhone: string;
+  registrationNumber: string;
+  model: string;
+  termFee: number;
+  studentIds: string[];
+}
+
+export interface ParentWardBoardingInfo {
+  id: string;
+  name: string;
+  gender: 'Male' | 'Female' | 'Mixed';
+  houseMasterName: string;
+  termBoardingFee: number;
+  studentIds: string[];
+}
+
+export interface ParentWardContextPayload {
+  wardTeachers: ParentWardTeacherInfo[];
+  wardWelfare: WelfareClinicRecord[];
+  libraryBooks: LibraryBook[];
+  wardBookIssues: BookIssue[];
+  wardTransport: ParentWardTransportInfo[];
+  wardBoarding: ParentWardBoardingInfo[];
 }

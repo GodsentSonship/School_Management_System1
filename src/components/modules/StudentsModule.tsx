@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, Camera, Copy, FileDown, FileSpreadsheet, IdCard, Mail, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Camera, Copy, Eye, FileDown, FileSpreadsheet, IdCard, Mail, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type { AttendanceRecord, ClassRoom, Exam, Guardian, School, Student, StudentMark, Subject } from '../../types/edugap';
 import {
   createOrUpdateParentInviteOnStudentAdmission,
@@ -8,8 +8,11 @@ import {
   updateTenantRecord,
 } from '../../services/edugapService';
 import { exportToExcel, generateId, getInitials, parseExcelFile, readAndCompressImageFile } from '../../lib/utils';
-import { downloadAdmissionLetterPdf, downloadReportCardPdf, downloadStudentIdCardPdf } from '../../lib/pdfService';
+import { downloadAdmissionLetterPdf, downloadReportCardPdf } from '../../lib/pdfService';
+import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
+import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
+import { StudentIdCardModal } from '../modals/StudentIdCardModal';
 
 interface StudentsModuleProps {
   school: School;
@@ -22,6 +25,7 @@ interface StudentsModuleProps {
   attendance?: AttendanceRecord[];
   actorUid: string;
   actorEmail: string;
+  readOnly?: boolean;
 }
 
 export const StudentsModule: React.FC<StudentsModuleProps> = ({
@@ -35,12 +39,15 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   attendance = [],
   actorUid,
   actorEmail,
+  readOnly = false,
 }) => {
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [showAdmissionPage, setShowAdmissionPage] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
+  const [showReportPreview, setShowReportPreview] = useState(false);
   const [promoteTargetClass, setPromoteTargetClass] = useState('');
   const [notice, setNotice] = useState('');
   const [latestParentInvite, setLatestParentInvite] = useState<{
@@ -48,17 +55,21 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     guardianPhone: string;
     signupUrl: string;
     smsStatus: string;
+    emailStatus?: string;
     alreadyActiveParent: boolean;
     results?: {
       fullName: string;
       relationship: string;
       phone: string;
+      email?: string;
       inviteId: string;
       signupUrl: string;
       activationCode?: string;
       alreadyActiveParent: boolean;
       smsStatus: string;
       smsError?: string;
+      emailStatus?: string;
+      emailError?: string;
     }[];
   } | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -309,20 +320,19 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
           guardianPhone: primaryParent.phone,
           signupUrl: inviteRes.signupUrl,
           smsStatus: inviteRes.smsStatus,
+          emailStatus: inviteRes.emailStatus,
           alreadyActiveParent: inviteRes.alreadyActiveParent,
           results: inviteRes.results,
         });
         const deliveredCount = (inviteRes.results || []).filter((r) => r.smsStatus === 'delivered').length;
-        inviteSummary =
-          deliveredCount > 0
-            ? ` ${deliveredCount} Parent Portal invite(s) dispatched via SMS.`
-            : ` ${inviteRes.results?.length || 1} Parent Portal activation link(s) generated below.`;
+        const emailSentCount = (inviteRes.results || []).filter((r) => r.emailStatus === 'sent').length;
+        inviteSummary = ` Parent Portal link(s) ready — SMS delivered: ${deliveredCount}, Email sent: ${emailSentCount}.`;
       } catch (err) {
         console.warn('Parent auto-invite error:', err);
       }
     }
 
-    setShowAddModal(false);
+    setShowAdmissionPage(false);
     setNotice(`Registered ${studentFullName} (${studentIdCode}).${inviteSummary}`);
     setForm({
       ...form,
@@ -427,6 +437,397 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     setSelectedStudent(null);
   };
 
+  if (showAdmissionPage) {
+    const previewStudentIdCode = `${school.schoolCode}-${String(students.length + 1).padStart(3, '0')}`;
+    const hasFatherOrMother =
+      Boolean(form.fatherName.trim() && (form.fatherPhone.trim() || form.fatherEmail.trim())) ||
+      Boolean(form.motherName.trim() && (form.motherPhone.trim() || form.motherEmail.trim()));
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setShowAdmissionPage(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Student Directory
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Student Admission &amp; Enrollment Form
+            </h2>
+            <p className="text-xs text-slate-500">
+              Complete all sections below to issue a permanent student identity ({previewStudentIdCode}), assign class placement, and provision Parent Portal access.
+            </p>
+          </div>
+          <div className="text-left sm:text-right">
+            <div className="text-[11px] text-slate-500">Assigned Student ID</div>
+            <div className="font-mono text-sm font-bold text-emerald-900 dark:text-emerald-300 tabular-nums">
+              {previewStudentIdCode}
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={handleRegisterStudent} className="space-y-6 max-w-5xl">
+          {/* 01. Student Identity & Photograph */}
+          <Card className="p-6 space-y-5">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">01. Student Identity &amp; Passport Photograph</h3>
+              <p className="text-xs text-slate-500">
+                Legal name, demographic details, previous school history, and official ID card photograph.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              {form.photoUrl ? (
+                <img
+                  src={form.photoUrl}
+                  alt="Student preview"
+                  referrerPolicy="no-referrer"
+                  className="h-24 w-24 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                />
+              ) : (
+                <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-sm font-bold text-slate-400 dark:border-slate-700 dark:bg-slate-900">
+                  {form.firstName || form.lastName ? getInitials(`${form.firstName} ${form.lastName}`) : 'PHOTO'}
+                </div>
+              )}
+              <div className="flex-1 min-w-[220px] space-y-1.5">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Official Student Passport Photo</p>
+                <p className="text-xs text-slate-500 max-w-xl">
+                  Used on the Front &amp; Back printable Student ID Card, Terminal Report Card, Admission Letter, and Attendance Roster.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>{uploadingPhoto ? 'Processing Photo...' : form.photoUrl ? 'Change Passport Photo' : 'Upload Passport Photo'}</span>
+                    <input type="file" accept="image/*" className="hidden" onChange={handleNewStudentPhoto} />
+                  </label>
+                  {form.photoUrl && (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setForm({ ...form, photoUrl: '' })}>
+                      <Trash2 className="h-3.5 w-3.5" /> Remove Photo
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium mb-1.5">First Name *</label>
+                <Input required placeholder="e.g. Kwabena" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Last Name / Surname *</label>
+                <Input required placeholder="e.g. Osei-Mensah" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Date of Birth *</label>
+                <Input type="date" required value={form.dateOfBirth} onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Gender *</label>
+                <Select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as 'Male' | 'Female' })}>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Nationality</label>
+                <Input placeholder="e.g. Ghanaian" value={form.nationality} onChange={(e) => setForm({ ...form, nationality: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Previous School Attended (Optional)</label>
+                <Input placeholder="Previous school name" value={form.previousSchool} onChange={(e) => setForm({ ...form, previousSchool: e.target.value })} />
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-xs font-medium mb-1.5">Residential / Digital Address</label>
+                <Input placeholder="House number, street, town, or GhanaPost GPS (e.g. GA-184-2201)" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+              </div>
+            </div>
+          </Card>
+
+          {/* 02. Academic Placement & Enrollment Category */}
+          <Card className="p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">02. Academic Placement &amp; Enrollment</h3>
+              <p className="text-xs text-slate-500">
+                Assign starting class, arm, boarding house eligibility, and enrollment fee category.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Class Allocation *</label>
+                <Select
+                  value={form.classId}
+                  onChange={(e) => {
+                    const c = classMap.get(e.target.value);
+                    setForm({ ...form, classId: e.target.value, classArm: c?.arms[0] || 'A' });
+                  }}
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Class Arm / Stream</label>
+                <Select value={form.classArm} onChange={(e) => setForm({ ...form, classArm: e.target.value })}>
+                  {(classMap.get(form.classId)?.arms || ['A']).map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Boarding Status *</label>
+                <Select value={form.boardingStatus} onChange={(e) => setForm({ ...form, boardingStatus: e.target.value as 'Day' | 'Boarding' })}>
+                  <option value="Day">Day Student</option>
+                  <option value="Boarding">Boarding House</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Student Category</label>
+                <Select value={form.studentCategory} onChange={(e) => setForm({ ...form, studentCategory: e.target.value as Student['studentCategory'] })}>
+                  <option value="Regular">Regular</option>
+                  <option value="Scholarship">Scholarship</option>
+                  <option value="Staff Child">Staff Child</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Admission Date *</label>
+                <Input type="date" required value={form.admissionDate} onChange={(e) => setForm({ ...form, admissionDate: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5">Admission Academic Year *</label>
+                <Input required placeholder="e.g. 2026/2027" value={form.admissionAcademicYear} onChange={(e) => setForm({ ...form, admissionAcademicYear: e.target.value })} />
+              </div>
+            </div>
+          </Card>
+
+          {/* 03. Parents, Guardians & Emergency Contacts */}
+          <Card className="p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-950 dark:text-white">03. Parents, Guardians &amp; Emergency Contacts</h3>
+                <p className="text-xs text-slate-500">
+                  Existing guardians matching the same phone number are automatically linked without duplication; new contacts receive a Parent Portal sign-in invite.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    extraGuardians: [...form.extraGuardians, { fullName: '', relationship: 'Guardian', phone: '', email: '' }],
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> Additional Guardian
+              </Button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Father&apos;s Details</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Father&apos;s Full Name</label>
+                    <Input placeholder="Full name" value={form.fatherName} onChange={(e) => setForm({ ...form, fatherName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Father&apos;s Phone</label>
+                    <Input placeholder="e.g. 0244000000" value={form.fatherPhone} onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Father&apos;s Email (Optional)</label>
+                    <Input type="email" placeholder="father@example.com" value={form.fatherEmail} onChange={(e) => setForm({ ...form, fatherEmail: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-4 dark:border-slate-800/80">
+                <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Mother&apos;s Details</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Mother&apos;s Full Name</label>
+                    <Input placeholder="Full name" value={form.motherName} onChange={(e) => setForm({ ...form, motherName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Mother&apos;s Phone</label>
+                    <Input placeholder="e.g. 0244000000" value={form.motherPhone} onChange={(e) => setForm({ ...form, motherPhone: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Mother&apos;s Email (Optional)</label>
+                    <Input type="email" placeholder="mother@example.com" value={form.motherEmail} onChange={(e) => setForm({ ...form, motherEmail: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-4 dark:border-slate-800/80">
+                <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                  Primary Guardian {hasFatherOrMother ? '(Optional if different from parents)' : '(Required)'}
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Guardian Full Name {!hasFatherOrMother && '*'}</label>
+                    <Input
+                      required={!hasFatherOrMother}
+                      placeholder="Guardian full name"
+                      value={form.guardianName}
+                      onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Relationship</label>
+                    <Input
+                      placeholder="e.g. Guardian, Aunt, Sponsor"
+                      value={form.guardianRelationship}
+                      onChange={(e) => setForm({ ...form, guardianRelationship: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Guardian Phone {!hasFatherOrMother && '*'}</label>
+                    <Input
+                      required={!hasFatherOrMother}
+                      placeholder="e.g. 0244000000"
+                      value={form.guardianPhone}
+                      onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Guardian Email (Optional)</label>
+                    <Input type="email" placeholder="guardian@example.com" value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+
+              {form.extraGuardians.length > 0 && (
+                <div className="border-t border-slate-100 pt-4 dark:border-slate-800/80 space-y-3">
+                  <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300">Additional Authorized Guardians</h4>
+                  {form.extraGuardians.map((eg, idx) => (
+                    <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Full Name</label>
+                        <Input
+                          placeholder="Full name"
+                          value={eg.fullName}
+                          onChange={(e) => {
+                            const next = [...form.extraGuardians];
+                            next[idx].fullName = e.target.value;
+                            setForm({ ...form, extraGuardians: next });
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Relationship</label>
+                        <Input
+                          placeholder="Relationship"
+                          value={eg.relationship}
+                          onChange={(e) => {
+                            const next = [...form.extraGuardians];
+                            next[idx].relationship = e.target.value;
+                            setForm({ ...form, extraGuardians: next });
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Phone Number</label>
+                        <Input
+                          placeholder="Phone"
+                          value={eg.phone}
+                          onChange={(e) => {
+                            const next = [...form.extraGuardians];
+                            next[idx].phone = e.target.value;
+                            setForm({ ...form, extraGuardians: next });
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Email (Optional)</label>
+                        <Input
+                          type="email"
+                          placeholder="Email"
+                          value={eg.email}
+                          onChange={(e) => {
+                            const next = [...form.extraGuardians];
+                            next[idx].email = e.target.value;
+                            setForm({ ...form, extraGuardians: next });
+                          }}
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            extraGuardians: form.extraGuardians.filter((_, i) => i !== idx),
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-red-600" /> Remove
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t border-slate-100 pt-4 dark:border-slate-800/80">
+                <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Emergency Contact (Defaults to Primary Parent/Guardian if Blank)</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Emergency Contact Name</label>
+                    <Input placeholder="Person to contact during school emergencies" value={form.emergencyContactName} onChange={(e) => setForm({ ...form, emergencyContactName: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Emergency Contact Phone</label>
+                    <Input placeholder="e.g. 0244000000" value={form.emergencyContactPhone} onChange={(e) => setForm({ ...form, emergencyContactPhone: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          {/* 04. Health, Allergies & Welfare */}
+          <Card className="p-6 space-y-3">
+            <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-950 dark:text-white">04. Health, Allergies &amp; Staff-Restricted Notes</h3>
+              <p className="text-xs text-slate-500">
+                Protected health notes are visible only to authorized administrators, teachers, and infirmary staff.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5">Medical Conditions, Allergies, Blood Group &amp; Medication Instructions</label>
+              <Textarea
+                className="min-h-[96px]"
+                placeholder="Document food/drug allergies, asthma/inhaler protocols, blood group, sickle cell status, or dietary guidance..."
+                value={form.medicalNotes}
+                onChange={(e) => setForm({ ...form, medicalNotes: e.target.value })}
+              />
+            </div>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs text-slate-500">
+              Submitting issues ID <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{previewStudentIdCode}</span> and automatically creates linked guardian profiles.
+            </p>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAdmissionPage(false)}>
+                Cancel &amp; Return
+              </Button>
+              <Button type="submit">
+                <Plus className="h-4 w-4" /> Complete Student Admission
+              </Button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -437,11 +838,13 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
-            <Upload className="h-3.5 w-3.5" />
-            <span>Import Excel</span>
-            <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleBulkImport} />
-          </label>
+          {!readOnly && (
+            <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Excel</span>
+              <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleBulkImport} />
+            </label>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -465,9 +868,11 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
           >
             <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
           </Button>
-          <Button size="sm" onClick={() => setShowAddModal(true)}>
-            <Plus className="h-3.5 w-3.5" /> Admit Student
-          </Button>
+          {!readOnly && (
+            <Button size="sm" onClick={() => setShowAdmissionPage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Admit Student
+            </Button>
+          )}
         </div>
       </div>
 
@@ -503,6 +908,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                   signupUrl: latestParentInvite.signupUrl,
                   alreadyActiveParent: latestParentInvite.alreadyActiveParent,
                   smsStatus: latestParentInvite.smsStatus,
+                  emailStatus: latestParentInvite.emailStatus,
                 },
               ]
           ).map((res, idx) => (
@@ -512,8 +918,9 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                   <strong>{res.fullName}</strong> ({res.relationship}) · {res.phone}
                 </span>
                 <span className="font-mono text-[11px]">
-                  {res.alreadyActiveParent ? 'Linked to existing account' : 'New invite'} · SMS: {res.smsStatus}
-                  {res.activationCode ? ` · Assisted Code: ${res.activationCode}` : ''}
+                  {res.alreadyActiveParent ? 'Linked to existing account' : 'New invite'} · Email:{' '}
+                  {res.emailStatus || 'skipped'} · SMS: {res.smsStatus}
+                  {res.activationCode ? ` · Code: ${res.activationCode}` : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -614,28 +1021,32 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => downloadStudentIdCardPdf(school, stu, clsName)}
-                          title="Generate Student ID Card PDF"
+                          onClick={() => setIdCardStudent(stu)}
+                          title="Preview & Download Front & Back Student ID Card"
                         >
                           <IdCard className="h-3.5 w-3.5" /> ID Card
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => downloadAdmissionLetterPdf(school, stu, clsName)}
-                          title="Download Admission Letter PDF"
-                        >
-                          <Mail className="h-3.5 w-3.5" /> Letter
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setSelectedStudent(stu);
-                            setPromoteTargetClass(stu.classId);
-                          }}
-                        >
-                          Manage <ArrowUpRight className="h-3.5 w-3.5" />
-                        </Button>
+                        {!readOnly && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => downloadAdmissionLetterPdf(school, stu, clsName)}
+                              title="Download Admission Letter PDF"
+                            >
+                              <Mail className="h-3.5 w-3.5" /> Letter
+                            </Button>
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setSelectedStudent(stu);
+                                setPromoteTargetClass(stu.classId);
+                              }}
+                            >
+                              Manage <ArrowUpRight className="h-3.5 w-3.5" />
+                            </Button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -646,218 +1057,14 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         </div>
       </Card>
 
-      {/* Admit Student Modal */}
-      <Modal
-        open={showAddModal}
-        onClose={() => setShowAddModal(false)}
-        title="Student Admission & Registration"
-        subtitle="Creates permanent student ID and links parent/guardian profile"
-      >
-        <form onSubmit={handleRegisterStudent} className="space-y-4">
-          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            {form.photoUrl ? (
-              <img
-                src={form.photoUrl}
-                alt="Student preview"
-                referrerPolicy="no-referrer"
-                className="h-16 w-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-              />
-            ) : (
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-400 dark:border-slate-700 dark:bg-slate-900">
-                {form.firstName || form.lastName ? getInitials(`${form.firstName} ${form.lastName}`) : 'PHOTO'}
-              </div>
-            )}
-            <div className="flex-1 min-w-[200px]">
-              <p className="text-xs font-semibold">Student Passport Photo</p>
-              <p className="text-[11px] text-slate-500 mb-2">
-                Appears on Student ID Card, Terminal Report Card, Admission Letter, and Student Profile.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>{uploadingPhoto ? 'Processing...' : form.photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
-                  <input type="file" accept="image/*" className="hidden" onChange={handleNewStudentPhoto} />
-                </label>
-                {form.photoUrl && (
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setForm({ ...form, photoUrl: '' })}>
-                    <Trash2 className="h-3.5 w-3.5" /> Remove
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium mb-1">First Name *</label>
-              <Input required value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Last Name *</label>
-              <Input required value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Date of Birth</label>
-              <Input type="date" value={form.dateOfBirth} onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Gender</label>
-              <Select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as 'Male' | 'Female' })}>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Class Allocation</label>
-              <Select
-                value={form.classId}
-                onChange={(e) => {
-                  const c = classMap.get(e.target.value);
-                  setForm({ ...form, classId: e.target.value, classArm: c?.arms[0] || 'A' });
-                }}
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Class Arm</label>
-              <Select value={form.classArm} onChange={(e) => setForm({ ...form, classArm: e.target.value })}>
-                {(classMap.get(form.classId)?.arms || ['A']).map((a) => (
-                  <option key={a} value={a}>{a}</option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Boarding Status</label>
-              <Select value={form.boardingStatus} onChange={(e) => setForm({ ...form, boardingStatus: e.target.value as 'Day' | 'Boarding' })}>
-                <option value="Day">Day</option>
-                <option value="Boarding">Boarding</option>
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Admission Date</label>
-              <Input type="date" value={form.admissionDate} onChange={(e) => setForm({ ...form, admissionDate: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Academic Year</label>
-              <Input value={form.admissionAcademicYear} onChange={(e) => setForm({ ...form, admissionAcademicYear: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Student Category</label>
-              <Select value={form.studentCategory} onChange={(e) => setForm({ ...form, studentCategory: e.target.value as Student['studentCategory'] })}>
-                <option value="Regular">Regular</option>
-                <option value="Scholarship">Scholarship</option>
-                <option value="Staff Child">Staff Child</option>
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Residential Address</label>
-              <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800 space-y-3 text-xs">
-            <div className="font-semibold text-slate-900 dark:text-white">
-              Parent / Guardian Details (Deduplicated Auto-Linking &amp; SMS Portal Invite)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <Input placeholder="Father's Full Name" value={form.fatherName} onChange={(e) => setForm({ ...form, fatherName: e.target.value })} />
-              <Input placeholder="Father's Phone" value={form.fatherPhone} onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })} />
-              <Input type="email" placeholder="Father's Email (Optional)" value={form.fatherEmail} onChange={(e) => setForm({ ...form, fatherEmail: e.target.value })} />
-              <Input placeholder="Mother's Full Name" value={form.motherName} onChange={(e) => setForm({ ...form, motherName: e.target.value })} />
-              <Input placeholder="Mother's Phone" value={form.motherPhone} onChange={(e) => setForm({ ...form, motherPhone: e.target.value })} />
-              <Input type="email" placeholder="Mother's Email (Optional)" value={form.motherEmail} onChange={(e) => setForm({ ...form, motherEmail: e.target.value })} />
-              <Input
-                required={!form.fatherName.trim() && !form.motherName.trim()}
-                placeholder="Primary Guardian Name *"
-                value={form.guardianName}
-                onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
-              />
-              <Input
-                required={!form.fatherPhone.trim() && !form.motherPhone.trim()}
-                placeholder="Primary Guardian Phone *"
-                value={form.guardianPhone}
-                onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
-              />
-              <Input type="email" placeholder="Guardian Email (Optional)" value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} />
-              <Input placeholder="Emergency Contact Name" value={form.emergencyContactName} onChange={(e) => setForm({ ...form, emergencyContactName: e.target.value })} />
-              <Input placeholder="Emergency Contact Phone" value={form.emergencyContactPhone} onChange={(e) => setForm({ ...form, emergencyContactPhone: e.target.value })} />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    extraGuardians: [...form.extraGuardians, { fullName: '', relationship: 'Guardian', phone: '', email: '' }],
-                  })
-                }
-              >
-                + Additional Guardian
-              </Button>
-            </div>
-            {form.extraGuardians.map((eg, idx) => (
-              <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
-                <Input
-                  placeholder="Extra Guardian Name"
-                  value={eg.fullName}
-                  onChange={(e) => {
-                    const next = [...form.extraGuardians];
-                    next[idx].fullName = e.target.value;
-                    setForm({ ...form, extraGuardians: next });
-                  }}
-                />
-                <Input
-                  placeholder="Relationship"
-                  value={eg.relationship}
-                  onChange={(e) => {
-                    const next = [...form.extraGuardians];
-                    next[idx].relationship = e.target.value;
-                    setForm({ ...form, extraGuardians: next });
-                  }}
-                />
-                <Input
-                  placeholder="Phone"
-                  value={eg.phone}
-                  onChange={(e) => {
-                    const next = [...form.extraGuardians];
-                    next[idx].phone = e.target.value;
-                    setForm({ ...form, extraGuardians: next });
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    setForm({
-                      ...form,
-                      extraGuardians: form.extraGuardians.filter((_, i) => i !== idx),
-                    })
-                  }
-                >
-                  Remove
-                </Button>
-              </div>
-            ))}
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium mb-1">Restricted Medical / Allergy Information</label>
-            <Textarea
-              placeholder="Allergies, blood group, chronic conditions (staff-restricted)..."
-              value={form.medicalNotes}
-              onChange={(e) => setForm({ ...form, medicalNotes: e.target.value })}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>Cancel</Button>
-            <Button type="submit">Complete Admission</Button>
-          </div>
-        </form>
-      </Modal>
+      {/* Student Front & Back ID Card Modal */}
+      <StudentIdCardModal
+        open={Boolean(idCardStudent)}
+        onClose={() => setIdCardStudent(null)}
+        school={school}
+        student={idCardStudent}
+        className={idCardStudent ? (classMap.get(idCardStudent.classId)?.name || 'Unassigned') : ''}
+      />
 
       {/* Manage / Promote Student Modal */}
       <Modal
@@ -915,35 +1122,61 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => downloadStudentIdCardPdf(school, selectedStudent, selectedClsName)}
+                      onClick={() => setIdCardStudent(selectedStudent)}
                     >
-                      <IdCard className="h-3.5 w-3.5" /> ID Card PDF
+                      <IdCard className="h-3.5 w-3.5" /> Printable ID Card
                     </Button>
                     {latestExam && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          downloadReportCardPdf({
-                            school,
-                            student: selectedStudent,
-                            className: selectedClsName,
-                            exam: latestExam,
-                            academicYearName: 'Current Year',
-                            termName: 'Current Term',
-                            marks: stuExamMarks,
-                            subjects,
-                            attendanceSummary: { present: stuPresent, total: stuAtt.length },
-                          })
-                        }
-                      >
-                        <FileDown className="h-3.5 w-3.5" /> Report Card PDF
-                      </Button>
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setShowReportPreview(true)}
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View Report Card
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            downloadReportCardPdf({
+                              school,
+                              student: selectedStudent,
+                              className: selectedClsName,
+                              exam: latestExam,
+                              academicYearName: 'Current Year',
+                              termName: 'Current Term',
+                              marks: stuExamMarks,
+                              subjects,
+                              attendanceSummary: computeStudentAttendanceSummary(attendance, selectedStudent.id),
+                            })
+                          }
+                        >
+                          <FileDown className="h-3.5 w-3.5" /> Report Card PDF
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>
               </div>
+
+              {latestExam && showReportPreview && (
+                <ReportCardPreviewModal
+                  open={showReportPreview}
+                  onClose={() => setShowReportPreview(false)}
+                  school={school}
+                  student={selectedStudent}
+                  className={selectedClsName}
+                  exam={latestExam}
+                  academicYearName="Current Year"
+                  termName="Current Term"
+                  marks={stuExamMarks}
+                  subjects={subjects}
+                  attendanceSummary={computeStudentAttendanceSummary(attendance, selectedStudent.id)}
+                />
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div><span className="text-slate-500">Date of Birth:</span> {selectedStudent.dateOfBirth}</div>

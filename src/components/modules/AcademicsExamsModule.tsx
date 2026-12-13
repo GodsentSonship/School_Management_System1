@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, FileDown, FileSpreadsheet, Lock, MessageSquare, Plus, Save, Upload } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, Eye, FileDown, FileSpreadsheet, Lock, MessageSquare, Palette, Plus, Save, Trash2, Upload } from 'lucide-react';
 import type {
   AcademicYear,
   AssessmentComponent,
@@ -8,6 +8,7 @@ import type {
   Employee,
   Exam,
   GradeBand,
+  RequiredBookItem,
   School,
   Student,
   StudentMark,
@@ -25,8 +26,12 @@ import {
   updateTenantRecord,
 } from '../../services/edugapService';
 import { downloadBroadsheetPdf, downloadReportCardPdf } from '../../lib/pdfService';
+import { computeStudentAttendanceSummary, type ReportCardAttendanceSummary } from '../../lib/reportCardTheme';
 import { exportToExcel, formatChildrenSummary, generateId, normalizePhoneKey, parseExcelFile } from '../../lib/utils';
-import { Button, Card, Input, Modal, Select } from '../ui/Primitives';
+import { Button, Card, Input, Select } from '../ui/Primitives';
+import { SmsTopUpModal } from '../modals/SmsTopUpModal';
+import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
+import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
 
 interface AcademicsExamsModuleProps {
   mode: 'academics' | 'examinations';
@@ -43,6 +48,8 @@ interface AcademicsExamsModuleProps {
   attendance: AttendanceRecord[];
   actorUid: string;
   actorEmail: string;
+  canBroadcastSms?: boolean;
+  canConfigureReportCard?: boolean;
 }
 
 export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
@@ -60,20 +67,57 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   attendance,
   actorUid,
   actorEmail,
+  canBroadcastSms = true,
+  canConfigureReportCard,
 }) => {
-  const [subTab, setSubTab] = useState<'structure' | 'timetable' | 'rubric' | 'marks' | 'broadsheet'>(
+  const showColorConfig = canConfigureReportCard ?? canBroadcastSms;
+  const [showColorEditor, setShowColorEditor] = useState(false);
+  const [previewReportData, setPreviewReportData] = useState<{
+    student: Student;
+    className: string;
+    exam: Exam;
+    academicYearName: string;
+    termName: string;
+    marks: StudentMark[];
+    attendanceSummary: ReportCardAttendanceSummary;
+    teacherName?: string;
+    positionText?: string;
+  } | null>(null);
+  const [subTab, setSubTab] = useState<'structure' | 'timetable' | 'books' | 'rubric' | 'marks' | 'broadsheet'>(
     mode === 'academics' ? 'structure' : 'marks'
   );
   const [notice, setNotice] = useState('');
+  const [bookList, setBookList] = useState<RequiredBookItem[]>(school.requiredBookList || []);
+  const [bookClassFilter, setBookClassFilter] = useState<string>('all');
+  const [newBook, setNewBook] = useState({
+    title: '',
+    author: '',
+    publisher: '',
+    isbn: '',
+    classId: '',
+    subjectId: '',
+    estimatedPrice: '',
+    compulsory: true,
+    notes: '',
+  });
+  const [savingBookList, setSavingBookList] = useState(false);
 
-  // Academic creation states
+  // Academic creation states & full-page toggles
+  const [showAddClassPage, setShowAddClassPage] = useState(false);
   const [newClassName, setNewClassName] = useState('');
   const [newClassArms, setNewClassArms] = useState('A, B');
   const [newClassTeacherId, setNewClassTeacherId] = useState('');
+  const [newClassCapacity, setNewClassCapacity] = useState('40');
+
+  const [showAddSubjectPage, setShowAddSubjectPage] = useState(false);
   const [newSubject, setNewSubject] = useState({ code: '', name: '', department: 'Sciences', teacherId: '', classIds: [] as string[] });
+  const [newSubjectIsCore, setNewSubjectIsCore] = useState(true);
+
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
   const [editSubTeacherIds, setEditSubTeacherIds] = useState<string[]>([]);
   const [editSubClassIds, setEditSubClassIds] = useState<string[]>([]);
+
+  const [showAddSlotPage, setShowAddSlotPage] = useState(false);
   const [newSlot, setNewSlot] = useState({
     classId: classes[0]?.id || '',
     arm: classes[0]?.arms[0] || 'A',
@@ -83,6 +127,8 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     subjectId: subjects[0]?.id || '',
     teacherId: employees[0]?.id || '',
   });
+
+  const [showAddBookPage, setShowAddBookPage] = useState(false);
 
   const teachingStaff = useMemo(
     () => employees.filter((e) => e.category === 'Teaching' || e.roleTitle.toLowerCase().includes('teacher')),
@@ -94,12 +140,20 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   const [gradingScale, setGradingScale] = useState<GradeBand[]>(school.gradingScale);
 
   // Examination & Marks entry state
+  const [showCreateExamPage, setShowCreateExamPage] = useState(false);
   const [newExamTitle, setNewExamTitle] = useState('');
+  const [newExamYearId, setNewExamYearId] = useState(academicYears[0]?.id || '');
+  const [newExamTermId, setNewExamTermId] = useState(terms[0]?.id || '');
+  const [newExamStartDate, setNewExamStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [newExamEndDate, setNewExamEndDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [newExamShowPosition, setNewExamShowPosition] = useState(true);
   const [selectedExamId, setSelectedExamId] = useState(exams[0]?.id || '');
   const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || '');
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || '');
   const [draftScores, setDraftScores] = useState<Record<string, Record<string, number>>>({});
   const [sendingExamSms, setSendingExamSms] = useState(false);
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const [topUpReason, setTopUpReason] = useState('');
 
   const activeExam = exams.find((e) => e.id === selectedExamId) || exams[0];
   const totalWeight = components.reduce((s, c) => s + Number(c.weight || 0), 0);
@@ -112,12 +166,13 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newClassName.trim()) return;
+    const armsList = newClassArms.split(',').map((a) => a.trim()).filter(Boolean);
     const clsId = await createTenantRecord(school.id, 'classes', {
       name: newClassName.trim(),
       levelOrder: classes.length + 1,
-      arms: newClassArms.split(',').map((a) => a.trim()).filter(Boolean),
+      arms: armsList.length > 0 ? armsList : ['A'],
       ...(newClassTeacherId ? { classTeacherId: newClassTeacherId, classTeacherIds: [newClassTeacherId] } : {}),
-      capacity: 40,
+      capacity: Math.max(1, Number(newClassCapacity) || 40),
     });
     if (newClassTeacherId) {
       const emp = employees.find((x) => x.id === newClassTeacherId);
@@ -128,7 +183,10 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       }
     }
     setNewClassName('');
+    setNewClassArms('A, B');
     setNewClassTeacherId('');
+    setNewClassCapacity('40');
+    setShowAddClassPage(false);
     setNotice('Class created.');
   };
 
@@ -154,8 +212,8 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     const subId = await createTenantRecord(school.id, 'subjects', {
       code: newSubject.code.trim().toUpperCase(),
       name: newSubject.name.trim(),
-      department: newSubject.department,
-      isCore: true,
+      department: newSubject.department.trim() || 'General',
+      isCore: newSubjectIsCore,
       ...(newSubject.teacherId ? { teacherId: newSubject.teacherId, teacherIds: [newSubject.teacherId] } : {}),
       ...(newSubject.classIds.length > 0 ? { classIds: newSubject.classIds } : {}),
     });
@@ -168,6 +226,8 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       }
     }
     setNewSubject({ code: '', name: '', department: 'Sciences', teacherId: '', classIds: [] });
+    setNewSubjectIsCore(true);
+    setShowAddSubjectPage(false);
     setNotice('Subject added.');
   };
 
@@ -245,7 +305,74 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     e.preventDefault();
     if (!newSlot.classId || !newSlot.subjectId) return;
     await createTenantRecord(school.id, 'timetables', newSlot);
+    setShowAddSlotPage(false);
     setNotice('Timetable slot saved.');
+  };
+
+  const handleAddRequiredBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBook.title.trim()) return;
+    setSavingBookList(true);
+    try {
+      const matchedCls = classes.find((c) => c.id === newBook.classId);
+      const matchedSub = subjects.find((s) => s.id === newBook.subjectId);
+      const item: RequiredBookItem = {
+        id: generateId('rbook'),
+        title: newBook.title.trim(),
+        author: newBook.author.trim() || undefined,
+        publisher: newBook.publisher.trim() || undefined,
+        isbn: newBook.isbn.trim() || undefined,
+        classId: newBook.classId || '',
+        className: matchedCls?.name || 'All Classes',
+        subjectId: newBook.subjectId || '',
+        subjectName: matchedSub?.name || 'General',
+        termLabel: terms[0]?.name || 'Current Term',
+        estimatedPrice: newBook.estimatedPrice ? Math.max(0, Number(newBook.estimatedPrice)) : undefined,
+        compulsory: newBook.compulsory,
+        notes: newBook.notes.trim() || undefined,
+        addedBy: actorEmail,
+        createdAt: new Date().toISOString(),
+      };
+      const nextList = [item, ...bookList];
+      setBookList(nextList);
+      await updateSchoolProfile(school.id, { requiredBookList: nextList });
+      await logAuditEvent(
+        school.id,
+        actorUid,
+        actorEmail,
+        'BOOK_LIST_UPDATED',
+        'schools',
+        school.id,
+        `Added required book "${item.title}" for ${item.className}`
+      );
+      setNewBook({
+        title: '',
+        author: '',
+        publisher: '',
+        isbn: '',
+        classId: newBook.classId,
+        subjectId: '',
+        estimatedPrice: '',
+        compulsory: true,
+        notes: '',
+      });
+      setShowAddBookPage(false);
+      setNotice(`Added "${item.title}" to Required Book List.`);
+    } finally {
+      setSavingBookList(false);
+    }
+  };
+
+  const handleRemoveRequiredBook = async (bookId: string) => {
+    setSavingBookList(true);
+    try {
+      const nextList = bookList.filter((b) => b.id !== bookId);
+      setBookList(nextList);
+      await updateSchoolProfile(school.id, { requiredBookList: nextList });
+      setNotice('Removed book from Required Book List.');
+    } finally {
+      setSavingBookList(false);
+    }
   };
 
   const handleSaveRubric = async () => {
@@ -265,16 +392,17 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     e.preventDefault();
     if (!newExamTitle.trim()) return;
     const id = await createTenantRecord(school.id, 'exams', {
-      academicYearId: academicYears[0]?.id || '',
-      termId: terms[0]?.id || '',
+      academicYearId: newExamYearId || academicYears[0]?.id || '',
+      termId: newExamTermId || terms[0]?.id || '',
       title: newExamTitle.trim(),
-      startDate: new Date().toISOString().slice(0, 10),
-      endDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      startDate: newExamStartDate || new Date().toISOString().slice(0, 10),
+      endDate: newExamEndDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       status: 'marks_entry',
-      showPosition: true,
+      showPosition: newExamShowPosition,
     });
     setSelectedExamId(id);
     setNewExamTitle('');
+    setShowCreateExamPage(false);
     setNotice('Examination created and opened for marks entry.');
   };
 
@@ -361,11 +489,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
         logRecipientsPreview: messages.slice(0, 3).map((m) => m.recipient).join(', '),
       });
 
-      setNotice(
-        res.status === 'delivered'
-          ? `Sent deduplicated ${activeExam.title} publication SMS to ${messages.length} unique parents.`
-          : res.error || 'Exam notification SMS queued/logged (configure ARKESEL_API_KEY on server).'
-      );
+      if (res.status === 'delivered') {
+        setNotice(`Sent deduplicated ${activeExam.title} publication SMS to ${messages.length} unique parents.`);
+      } else if (res.limitReached) {
+        const msg = res.error || 'SMS quota limit reached. Top up an SMS package to send exam notifications.';
+        setNotice(msg);
+        setTopUpReason(msg);
+        setTopUpOpen(true);
+      } else {
+        setNotice(res.error || 'Exam notification SMS queued/logged (configure central Arkesel API key).');
+      }
     } finally {
       setSendingExamSms(false);
     }
@@ -388,6 +521,733 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     return list.sort((a, b) => b.avg - a.avg);
   }, [activeExam, marks, selectedClassId, classStudents, subjects]);
 
+  if (showAddClassPage) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAddClassPage(false)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Classes &amp; Subjects
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Create Academic Class &amp; Streams
+            </h2>
+            <p className="text-xs text-slate-500">
+              Define class level, classroom arms/streams, student capacity, and assign a primary class teacher.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setShowAddClassPage(false)}>
+            Cancel
+          </Button>
+        </div>
+
+        <form onSubmit={handleAddClass} className="space-y-6">
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Class Structure &amp; Capacity</h3>
+              <p className="text-xs text-slate-500">Classes created here become available across admissions, fee schedules, and examinations.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Class Name <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  required
+                  placeholder="e.g. Form 1, Primary 4, JHS 2"
+                  value={newClassName}
+                  onChange={(e) => setNewClassName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Streams / Arms (comma separated)
+                </label>
+                <Input
+                  placeholder="e.g. A, B, Science"
+                  value={newClassArms}
+                  onChange={(e) => setNewClassArms(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Maximum Student Capacity
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={newClassCapacity}
+                  onChange={(e) => setNewClassCapacity(e.target.value)}
+                />
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Class Teacher Allocation</h3>
+              <p className="text-xs text-slate-500">Assigned class teachers gain homeroom register and report-card sign-off access for this class.</p>
+            </div>
+            <div className="max-w-md">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Homeroom / Class Teacher (Optional)
+              </label>
+              <Select value={newClassTeacherId} onChange={(e) => setNewClassTeacherId(e.target.value)}>
+                <option value="">Leave Unassigned for Now</option>
+                {teachingStaff.map((t) => (
+                  <option key={t.id} value={t.id}>{t.fullName} ({t.roleTitle})</option>
+                ))}
+              </Select>
+            </div>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setShowAddClassPage(false)}>
+              Cancel &amp; Return
+            </Button>
+            <Button type="submit">
+              <Plus className="h-4 w-4" /> Create Academic Class
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (showAddSubjectPage) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAddSubjectPage(false)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Classes &amp; Subjects
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Add Curriculum Subject
+            </h2>
+            <p className="text-xs text-slate-500">
+              Register a subject, classify it under an academic department, and link teachers and classes.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setShowAddSubjectPage(false)}>
+            Cancel
+          </Button>
+        </div>
+
+        <form onSubmit={handleAddSubject} className="space-y-6">
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Subject Identification &amp; Department</h3>
+              <p className="text-xs text-slate-500">Subject codes appear on student report cards, broadsheets, and timetables.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Subject Code <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  required
+                  placeholder="e.g. MTH101"
+                  value={newSubject.code}
+                  onChange={(e) => setNewSubject({ ...newSubject, code: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Subject Name <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  required
+                  placeholder="e.g. Core Mathematics"
+                  value={newSubject.name}
+                  onChange={(e) => setNewSubject({ ...newSubject, name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Academic Department
+                </label>
+                <Input
+                  placeholder="e.g. Sciences, Languages, Humanities"
+                  value={newSubject.department}
+                  onChange={(e) => setNewSubject({ ...newSubject, department: e.target.value })}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={newSubjectIsCore}
+                onChange={(e) => setNewSubjectIsCore(e.target.checked)}
+              />
+              <span>Compulsory Core Subject (otherwise treated as an Elective)</span>
+            </label>
+          </Card>
+
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Teacher &amp; Class Allocation</h3>
+              <p className="text-xs text-slate-500">Leave classes unchecked to offer this subject across all active classes.</p>
+            </div>
+            <div className="max-w-md">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Primary Subject Teacher (Optional)
+              </label>
+              <Select value={newSubject.teacherId} onChange={(e) => setNewSubject({ ...newSubject, teacherId: e.target.value })}>
+                <option value="">Assign Teacher Later</option>
+                {teachingStaff.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
+              </Select>
+            </div>
+            {classes.length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                  Applicable Classes ({newSubject.classIds.length === 0 ? 'All Classes' : `${newSubject.classIds.length} selected`})
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {classes.map((c) => {
+                    const checked = newSubject.classIds.includes(c.id);
+                    return (
+                      <label key={c.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs cursor-pointer dark:border-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setNewSubject({
+                              ...newSubject,
+                              classIds: e.target.checked
+                                ? [...newSubject.classIds, c.id]
+                                : newSubject.classIds.filter((id) => id !== c.id),
+                            })
+                          }
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setShowAddSubjectPage(false)}>
+              Cancel &amp; Return
+            </Button>
+            <Button type="submit">
+              <Plus className="h-4 w-4" /> Save Curriculum Subject
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (editingSubject) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setEditingSubject(null)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Classes &amp; Subjects
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Assign Subject · {editingSubject.name} ({editingSubject.code})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Teachers assigned to this subject automatically gain access to the selected classes in the Teacher Portal.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setEditingSubject(null)}>
+            Cancel
+          </Button>
+        </div>
+
+        <Card className="p-6 space-y-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Assigned Subject Teacher(s)</h3>
+            <p className="text-xs text-slate-500">Select one or more teaching staff members responsible for instructing this subject.</p>
+          </div>
+          {teachingStaff.length === 0 ? (
+            <p className="text-xs text-slate-500">No teaching staff registered yet. Add teachers in HR &amp; Payroll first.</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {teachingStaff.map((t) => {
+                const checked = editSubTeacherIds.includes(t.id);
+                return (
+                  <label key={t.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs cursor-pointer dark:border-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setEditSubTeacherIds(
+                          e.target.checked
+                            ? [...editSubTeacherIds, t.id]
+                            : editSubTeacherIds.filter((id) => id !== t.id)
+                        )
+                      }
+                    />
+                    <span className="truncate font-medium">{t.fullName}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-6 space-y-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Classes Offering This Subject</h3>
+            <p className="text-xs text-slate-500">Leave unchecked to grant access across all classes in the school, or pick specific classes.</p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {classes.map((c) => {
+              const checked = editSubClassIds.includes(c.id);
+              return (
+                <label key={c.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs cursor-pointer dark:border-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setEditSubClassIds(
+                        e.target.checked
+                          ? [...editSubClassIds, c.id]
+                          : editSubClassIds.filter((id) => id !== c.id)
+                      )
+                    }
+                  />
+                  <span className="font-medium">{c.name}</span>
+                </label>
+              );
+            })}
+          </div>
+        </Card>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+          <Button type="button" variant="outline" onClick={() => setEditingSubject(null)}>
+            Cancel &amp; Return
+          </Button>
+          <Button
+            type="button"
+            onClick={async () => {
+              await updateTenantRecord(school.id, 'subjects', editingSubject.id, {
+                teacherId: editSubTeacherIds[0] || '',
+                teacherIds: editSubTeacherIds,
+                classIds: editSubClassIds,
+              });
+              for (const emp of teachingStaff) {
+                const existingSubjs = new Set<string>(emp.subjectIds || []);
+                if (editSubTeacherIds.includes(emp.id)) {
+                  if (!existingSubjs.has(editingSubject.id)) {
+                    existingSubjs.add(editingSubject.id);
+                    await updateTenantRecord(school.id, 'employees', emp.id, {
+                      subjectIds: Array.from(existingSubjs),
+                    });
+                  }
+                } else if (existingSubjs.has(editingSubject.id)) {
+                  existingSubjs.delete(editingSubject.id);
+                  await updateTenantRecord(school.id, 'employees', emp.id, {
+                    subjectIds: Array.from(existingSubjs),
+                  });
+                }
+              }
+              setNotice(`Updated teacher & class allocations for ${editingSubject.name}.`);
+              setEditingSubject(null);
+            }}
+          >
+            <Save className="h-4 w-4" /> Save Subject Allocations
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (showAddSlotPage) {
+    const selectedClsObj = classes.find((c) => c.id === newSlot.classId);
+    const armOptions = selectedClsObj?.arms?.length ? selectedClsObj.arms : ['A'];
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAddSlotPage(false)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Class Timetable
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Schedule Class Timetable Period
+            </h2>
+            <p className="text-xs text-slate-500">
+              Assign a lesson period with day, time window, class arm, curriculum subject, and teaching instructor.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setShowAddSlotPage(false)}>
+            Cancel
+          </Button>
+        </div>
+
+        <form onSubmit={handleAddTimetableSlot} className="space-y-6">
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Class, Stream &amp; Weekly Day</h3>
+              <p className="text-xs text-slate-500">Pick which class stream attends this scheduled lesson.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Class <span className="text-rose-500">*</span>
+                </label>
+                <Select
+                  value={newSlot.classId}
+                  onChange={(e) => {
+                    const cls = classes.find((c) => c.id === e.target.value);
+                    setNewSlot({ ...newSlot, classId: e.target.value, arm: cls?.arms?.[0] || 'A' });
+                  }}
+                >
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Class Arm / Stream
+                </label>
+                <Select value={newSlot.arm} onChange={(e) => setNewSlot({ ...newSlot, arm: e.target.value })}>
+                  {armOptions.map((arm) => <option key={arm} value={arm}>Arm {arm}</option>)}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Day of Week <span className="text-rose-500">*</span>
+                </label>
+                <Select value={newSlot.day} onChange={(e) => setNewSlot({ ...newSlot, day: e.target.value })}>
+                  {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Period Timing, Subject &amp; Teacher</h3>
+              <p className="text-xs text-slate-500">Scheduled periods appear on teacher and student timetables immediately.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Start Time <span className="text-rose-500">*</span>
+                </label>
+                <Input type="time" required value={newSlot.startTime} onChange={(e) => setNewSlot({ ...newSlot, startTime: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  End Time <span className="text-rose-500">*</span>
+                </label>
+                <Input type="time" required value={newSlot.endTime} onChange={(e) => setNewSlot({ ...newSlot, endTime: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Subject <span className="text-rose-500">*</span>
+                </label>
+                <Select value={newSlot.subjectId} onChange={(e) => setNewSlot({ ...newSlot, subjectId: e.target.value })}>
+                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Assigned Teacher
+                </label>
+                <Select value={newSlot.teacherId} onChange={(e) => setNewSlot({ ...newSlot, teacherId: e.target.value })}>
+                  <option value="">Select Teacher</option>
+                  {teachingStaff.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
+                </Select>
+              </div>
+            </div>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setShowAddSlotPage(false)}>
+              Cancel &amp; Return
+            </Button>
+            <Button type="submit">
+              <Plus className="h-4 w-4" /> Save Timetable Period
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (showAddBookPage) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAddBookPage(false)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Required Book List
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Add Required Textbook / Learning Material
+            </h2>
+            <p className="text-xs text-slate-500">
+              Published books are immediately visible to parents and students filtered by their ward&apos;s class.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setShowAddBookPage(false)}>
+            Cancel
+          </Button>
+        </div>
+
+        <form onSubmit={handleAddRequiredBook} className="space-y-6">
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Book Details &amp; Edition</h3>
+              <p className="text-xs text-slate-500">Specify the exact title, author, publisher, and ISBN so parents buy the correct edition.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Book / Workbook Title <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  required
+                  placeholder="e.g. New General Mathematics Book 2"
+                  value={newBook.title}
+                  onChange={(e) => setNewBook({ ...newBook, title: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Author Name
+                </label>
+                <Input
+                  placeholder="e.g. M. F. Macrae"
+                  value={newBook.author}
+                  onChange={(e) => setNewBook({ ...newBook, author: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Publisher
+                </label>
+                <Input
+                  placeholder="e.g. Pearson / Aki-Ola"
+                  value={newBook.publisher}
+                  onChange={(e) => setNewBook({ ...newBook, publisher: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  ISBN Reference
+                </label>
+                <Input
+                  placeholder="e.g. 978-0-582-00000-0"
+                  value={newBook.isbn}
+                  onChange={(e) => setNewBook({ ...newBook, isbn: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Estimated Bookstore Price ({school.currency})
+                </label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  placeholder="0.00"
+                  value={newBook.estimatedPrice}
+                  onChange={(e) => setNewBook({ ...newBook, estimatedPrice: e.target.value })}
+                />
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Class Assignment &amp; Parent Guidance</h3>
+              <p className="text-xs text-slate-500">Target a specific class and subject, mark whether it is compulsory, and include procurement notes.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Target Class
+                </label>
+                <Select value={newBook.classId} onChange={(e) => setNewBook({ ...newBook, classId: e.target.value })}>
+                  <option value="">All Classes</option>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Subject
+                </label>
+                <Select value={newBook.subjectId} onChange={(e) => setNewBook({ ...newBook, subjectId: e.target.value })}>
+                  <option value="">General</option>
+                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </Select>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Notes for Parents &amp; Students
+                </label>
+                <Input
+                  placeholder="Edition details, stationery requirement, or school bookshop availability note"
+                  value={newBook.notes}
+                  onChange={(e) => setNewBook({ ...newBook, notes: e.target.value })}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newBook.compulsory}
+                onChange={(e) => setNewBook({ ...newBook, compulsory: e.target.checked })}
+              />
+              <span>Compulsory Textbook (required for every student in this class)</span>
+            </label>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setShowAddBookPage(false)}>
+              Cancel &amp; Return
+            </Button>
+            <Button type="submit" disabled={savingBookList}>
+              <Plus className="h-4 w-4" /> {savingBookList ? 'Saving...' : 'Publish to Book List'}
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (showCreateExamPage) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowCreateExamPage(false)}
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Exam &amp; Marks Entry
+            </button>
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Create Examination Session
+            </h2>
+            <p className="text-xs text-slate-500">
+              Open a new grading session linked to an academic year, term, date range, and report-card ranking policy.
+            </p>
+          </div>
+          <Button type="button" variant="outline" onClick={() => setShowCreateExamPage(false)}>
+            Cancel
+          </Button>
+        </div>
+
+        <form onSubmit={handleCreateExam} className="space-y-6">
+          <Card className="p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Session Identity &amp; Academic Term</h3>
+              <p className="text-xs text-slate-500">This title appears as the examination header on generated report cards and broadsheets.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="md:col-span-3">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Examination Session Title <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  required
+                  placeholder="e.g. Term 2 End-of-Term Examination 2026"
+                  value={newExamTitle}
+                  onChange={(e) => setNewExamTitle(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Academic Year
+                </label>
+                <Select value={newExamYearId} onChange={(e) => setNewExamYearId(e.target.value)}>
+                  {academicYears.length === 0 ? (
+                    <option value="">Current Academic Year</option>
+                  ) : (
+                    academicYears.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)
+                  )}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Academic Term
+                </label>
+                <Select value={newExamTermId} onChange={(e) => setNewExamTermId(e.target.value)}>
+                  {terms.length === 0 ? (
+                    <option value="">Current Term</option>
+                  ) : (
+                    terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)
+                  )}
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Start Date</label>
+                  <Input type="date" value={newExamStartDate} onChange={(e) => setNewExamStartDate(e.target.value)} />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">End Date</label>
+                  <Input type="date" value={newExamEndDate} onChange={(e) => setNewExamEndDate(e.target.value)} />
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Report Card Display &amp; Active Rubric</h3>
+              <p className="text-xs text-slate-500">
+                Marks will be collected using your {components.length} active assessment components ({totalWeight}% total weight).
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newExamShowPosition}
+                onChange={(e) => setNewExamShowPosition(e.target.checked)}
+              />
+              <span>Display Student Class Position / Rank on Published Report Cards</span>
+            </label>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setShowCreateExamPage(false)}>
+              Cancel &amp; Return
+            </Button>
+            <Button type="submit">
+              <Plus className="h-4 w-4" /> Open Examination Session
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -404,6 +1264,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
           {[
             { key: 'structure', label: 'Classes & Subjects' },
             { key: 'timetable', label: 'Timetables' },
+            { key: 'books', label: 'Required Book List' },
             { key: 'rubric', label: 'Assessment Rubric (100%)' },
             { key: 'marks', label: 'Exam & Marks Entry' },
             { key: 'broadsheet', label: 'Broadsheet & Reports' },
@@ -433,21 +1294,15 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       {subTab === 'structure' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Classes, Arms &amp; Class Teachers</h3>
-              <span className="text-xs text-slate-500">{classes.length} classes</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold">Classes, Arms &amp; Class Teachers</h3>
+                <p className="text-xs text-slate-500">{classes.length} active classes</p>
+              </div>
+              <Button size="sm" onClick={() => setShowAddClassPage(true)}>
+                <Plus className="h-3.5 w-3.5" /> New Class
+              </Button>
             </div>
-            <form onSubmit={handleAddClass} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <Input className="sm:col-span-5" placeholder="Class name (e.g. Form 1)" value={newClassName} onChange={(e) => setNewClassName(e.target.value)} />
-              <Input className="sm:col-span-3" placeholder="Arms (A, B)" value={newClassArms} onChange={(e) => setNewClassArms(e.target.value)} />
-              <Select className="sm:col-span-3" value={newClassTeacherId} onChange={(e) => setNewClassTeacherId(e.target.value)}>
-                <option value="">Class Teacher (Optional)</option>
-                {teachingStaff.map((t) => (
-                  <option key={t.id} value={t.id}>{t.fullName}</option>
-                ))}
-              </Select>
-              <Button type="submit" size="sm" className="sm:col-span-1"><Plus className="h-3.5 w-3.5" /></Button>
-            </form>
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {classes.map((c) => (
                 <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
@@ -480,6 +1335,9 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                 <p className="text-xs text-slate-500">Upload subjects via Excel and assign teachers &amp; classes</p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                <Button type="button" size="sm" onClick={() => setShowAddSubjectPage(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Add Subject
+                </Button>
                 <Button
                   type="button"
                   size="sm"
@@ -541,17 +1399,6 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
               </div>
             </div>
 
-            <form onSubmit={handleAddSubject} className="grid grid-cols-12 gap-2">
-              <Input className="col-span-3" placeholder="Code" value={newSubject.code} onChange={(e) => setNewSubject({ ...newSubject, code: e.target.value })} />
-              <Input className="col-span-4" placeholder="Subject Name" value={newSubject.name} onChange={(e) => setNewSubject({ ...newSubject, name: e.target.value })} />
-              <Input className="col-span-2" placeholder="Dept" value={newSubject.department} onChange={(e) => setNewSubject({ ...newSubject, department: e.target.value })} />
-              <Select className="col-span-2" value={newSubject.teacherId} onChange={(e) => setNewSubject({ ...newSubject, teacherId: e.target.value })}>
-                <option value="">Teacher</option>
-                {teachingStaff.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
-              </Select>
-              <Button type="submit" size="sm" className="col-span-1"><Plus className="h-3.5 w-3.5" /></Button>
-            </form>
-
             {subjects.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700">
                 No subjects loaded yet. Download the Excel template above, populate your school&apos;s subjects, and click <strong>Upload Excel</strong>, or add subjects manually.
@@ -599,146 +1446,20 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
             )}
           </Card>
 
-          <Modal
-            open={Boolean(editingSubject)}
-            onClose={() => setEditingSubject(null)}
-            title={editingSubject ? `Assign Subject · ${editingSubject.name} (${editingSubject.code})` : ''}
-            subtitle="Teachers assigned to this subject automatically gain access to the selected classes in the Teacher Portal"
-          >
-            {editingSubject && (
-              <div className="space-y-4">
-                <div>
-                  <h4 className="text-xs font-semibold mb-2">Assigned Subject Teacher(s)</h4>
-                  {teachingStaff.length === 0 ? (
-                    <p className="text-xs text-slate-500">No teaching staff registered yet. Add teachers in HR &amp; Payroll first.</p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
-                      {teachingStaff.map((t) => {
-                        const checked = editSubTeacherIds.includes(t.id);
-                        return (
-                          <label key={t.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs cursor-pointer dark:border-slate-800">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setEditSubTeacherIds(
-                                  e.target.checked
-                                    ? [...editSubTeacherIds, t.id]
-                                    : editSubTeacherIds.filter((id) => id !== t.id)
-                                )
-                              }
-                            />
-                            <span className="truncate">{t.fullName}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <h4 className="text-xs font-semibold mb-1">Classes Offering This Subject</h4>
-                  <p className="text-[11px] text-slate-500 mb-2">Leave unchecked to grant access across all classes in the school, or pick specific classes.</p>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {classes.map((c) => {
-                      const checked = editSubClassIds.includes(c.id);
-                      return (
-                        <label key={c.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs cursor-pointer dark:border-slate-800">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setEditSubClassIds(
-                                e.target.checked
-                                  ? [...editSubClassIds, c.id]
-                                  : editSubClassIds.filter((id) => id !== c.id)
-                              )
-                            }
-                          />
-                          <span>{c.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="outline" onClick={() => setEditingSubject(null)}>Cancel</Button>
-                  <Button
-                    onClick={async () => {
-                      await updateTenantRecord(school.id, 'subjects', editingSubject.id, {
-                        teacherId: editSubTeacherIds[0] || '',
-                        teacherIds: editSubTeacherIds,
-                        classIds: editSubClassIds,
-                      });
-                      for (const emp of teachingStaff) {
-                        const existingSubjs = new Set<string>(emp.subjectIds || []);
-                        if (editSubTeacherIds.includes(emp.id)) {
-                          if (!existingSubjs.has(editingSubject.id)) {
-                            existingSubjs.add(editingSubject.id);
-                            await updateTenantRecord(school.id, 'employees', emp.id, {
-                              subjectIds: Array.from(existingSubjs),
-                            });
-                          }
-                        } else if (existingSubjs.has(editingSubject.id)) {
-                          existingSubjs.delete(editingSubject.id);
-                          await updateTenantRecord(school.id, 'employees', emp.id, {
-                            subjectIds: Array.from(existingSubjs),
-                          });
-                        }
-                      }
-                      setNotice(`Updated teacher & class allocations for ${editingSubject.name}.`);
-                      setEditingSubject(null);
-                    }}
-                  >
-                    Save Allocations
-                  </Button>
-                </div>
-              </div>
-            )}
-          </Modal>
         </div>
       )}
 
       {subTab === 'timetable' && (
         <Card className="p-6 space-y-5">
-          <h3 className="text-base font-semibold">Class Timetable Scheduler</h3>
-          <form onSubmit={handleAddTimetableSlot} className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <label className="block text-xs mb-1">Class</label>
-              <Select value={newSlot.classId} onChange={(e) => setNewSlot({ ...newSlot, classId: e.target.value })}>
-                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </Select>
+              <h3 className="text-base font-semibold">Class Timetable Scheduler</h3>
+              <p className="text-xs text-slate-500">Weekly lesson schedule across all active classes and teachers</p>
             </div>
-            <div>
-              <label className="block text-xs mb-1">Day</label>
-              <Select value={newSlot.day} onChange={(e) => setNewSlot({ ...newSlot, day: e.target.value })}>
-                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((d) => <option key={d} value={d}>{d}</option>)}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs mb-1">Start</label>
-              <Input type="time" value={newSlot.startTime} onChange={(e) => setNewSlot({ ...newSlot, startTime: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs mb-1">End</label>
-              <Input type="time" value={newSlot.endTime} onChange={(e) => setNewSlot({ ...newSlot, endTime: e.target.value })} />
-            </div>
-            <div>
-              <label className="block text-xs mb-1">Subject</label>
-              <Select value={newSlot.subjectId} onChange={(e) => setNewSlot({ ...newSlot, subjectId: e.target.value })}>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-xs mb-1">Teacher</label>
-              <Select value={newSlot.teacherId} onChange={(e) => setNewSlot({ ...newSlot, teacherId: e.target.value })}>
-                <option value="">Select Teacher</option>
-                {teachingStaff.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
-              </Select>
-            </div>
-            <Button type="submit" size="sm">Add Period</Button>
-          </form>
+            <Button size="sm" onClick={() => setShowAddSlotPage(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add Timetable Period
+            </Button>
+          </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -765,6 +1486,98 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
             </table>
           </div>
         </Card>
+      )}
+
+      {subTab === 'books' && (
+        <div className="space-y-5">
+          <Card className="p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>School Required Book List (Visible to Parents &amp; Students)</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Publish required textbooks, workbooks, and reading titles per class so parents can prepare materials for their wards.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  className="w-44 h-8 text-xs"
+                  value={bookClassFilter}
+                  onChange={(e) => setBookClassFilter(e.target.value)}
+                >
+                  <option value="all">All Classes ({bookList.length})</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </Select>
+                <Button size="sm" onClick={() => setShowAddBookPage(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Add Required Book
+                </Button>
+              </div>
+            </div>
+
+            {bookList.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700">
+                No required books published yet. Add required textbooks above to display them on the Parent &amp; Student portals.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <tr>
+                      <th className="py-2 pr-3">Title &amp; Author</th>
+                      <th className="py-2 pr-3">Class</th>
+                      <th className="py-2 pr-3">Subject</th>
+                      <th className="py-2 pr-3">Requirement</th>
+                      <th className="py-2 pr-3">Est. Price</th>
+                      <th className="py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {bookList
+                      .filter((b) => bookClassFilter === 'all' || !b.classId || b.classId === bookClassFilter)
+                      .map((b) => (
+                        <tr key={b.id}>
+                          <td className="py-2.5 pr-3">
+                            <div className="font-semibold text-slate-900 dark:text-white">{b.title}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {[b.author, b.isbn, b.notes].filter(Boolean).join(' · ') || 'Standard edition'}
+                            </div>
+                          </td>
+                          <td className="py-2.5 pr-3">{b.className || classes.find((c) => c.id === b.classId)?.name || 'All Classes'}</td>
+                          <td className="py-2.5 pr-3">{b.subjectName || subjects.find((s) => s.id === b.subjectId)?.name || 'General'}</td>
+                          <td className="py-2.5 pr-3">
+                            <span className={`font-semibold ${b.compulsory ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'}`}>
+                              {b.compulsory ? 'Compulsory' : 'Recommended'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono tabular-nums">
+                            {typeof b.estimatedPrice === 'number' && b.estimatedPrice > 0
+                              ? `${school.currency} ${b.estimatedPrice.toFixed(2)}`
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 text-right">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={savingBookList}
+                              onClick={() => handleRemoveRequiredBook(b.id)}
+                              className="text-rose-600 hover:text-rose-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {subTab === 'rubric' && (
@@ -863,14 +1676,20 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
 
       {subTab === 'marks' && (
         <div className="space-y-5">
-          <Card className="p-5 flex flex-wrap items-end justify-between gap-4">
-            <form onSubmit={handleCreateExam} className="flex flex-wrap items-end gap-2">
+          <Card className="p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1">New Examination Session</label>
-                <Input placeholder="e.g. Term 1 Final Exams" value={newExamTitle} onChange={(e) => setNewExamTitle(e.target.value)} />
+                <h3 className="text-sm font-semibold">Examination Session &amp; Approval Gate</h3>
+                <p className="text-xs text-slate-500">
+                  {activeExam
+                    ? `${activeExam.title} · ${activeExam.startDate} to ${activeExam.endDate}`
+                    : 'Create an examination session to begin recording student scores.'}
+                </p>
               </div>
-              <Button type="submit" size="sm"><Plus className="h-3.5 w-3.5" /> Create Exam</Button>
-            </form>
+              <Button size="sm" onClick={() => setShowCreateExamPage(true)}>
+                <Plus className="h-3.5 w-3.5" /> New Examination Session
+              </Button>
+            </div>
 
             {activeExam && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -895,7 +1714,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                     <Lock className="h-3.5 w-3.5" /> Lock Results
                   </Button>
                 )}
-                {(activeExam.status === 'published' || activeExam.status === 'locked') && (
+                {canBroadcastSms && (activeExam.status === 'published' || activeExam.status === 'locked') && (
                   <Button
                     size="sm"
                     variant="gold"
@@ -1002,7 +1821,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                 {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {showColorConfig && (
+                <Button
+                  size="sm"
+                  variant={showColorEditor ? 'primary' : 'outline'}
+                  onClick={() => setShowColorEditor((prev) => !prev)}
+                >
+                  <Palette className="h-3.5 w-3.5" /> Report Card Colors
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -1045,6 +1873,15 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
             </div>
           </div>
 
+          {showColorConfig && showColorEditor && (
+            <ReportCardThemeEditor
+              school={school}
+              actorUid={actorUid}
+              actorEmail={actorEmail}
+              onSaved={(msg) => setNotice(msg)}
+            />
+          )}
+
           <Card className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
@@ -1058,9 +1895,12 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {broadsheetRows.map((row, idx) => {
-                  const stuAttendance = attendance.filter((a) => a.type === 'student' && a.targetId === row.student.id);
-                  const presentCount = stuAttendance.filter((a) => a.status === 'present' || a.status === 'late').length;
-                  const clsName = classes.find((c) => c.id === row.student.classId)?.name || 'Class';
+                  const attSummary = computeStudentAttendanceSummary(attendance, row.student.id);
+                  const clsObj = classes.find((c) => c.id === row.student.classId);
+                  const clsName = clsObj?.name || 'Class';
+                  const homeroomTeacher = employees.find(
+                    (e) => e.id === clsObj?.classTeacherId || clsObj?.classTeacherIds?.includes(e.id)
+                  )?.fullName;
                   return (
                     <tr key={row.student.id}>
                       <td className="px-4 py-3 font-mono font-bold tabular-nums">{idx + 1}</td>
@@ -1071,7 +1911,28 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                         </td>
                       ))}
                       <td className="px-4 py-3 text-right font-mono font-bold tabular-nums">{row.avg.toFixed(1)}%</td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!activeExam}
+                          onClick={() =>
+                            activeExam &&
+                            setPreviewReportData({
+                              student: row.student,
+                              className: clsName,
+                              exam: activeExam,
+                              academicYearName: academicYears[0]?.name || '2026/2027',
+                              termName: terms[0]?.name || 'Term 1',
+                              marks: row.marks,
+                              attendanceSummary: attSummary,
+                              teacherName: homeroomTeacher,
+                              positionText: `${idx + 1} of ${broadsheetRows.length}`,
+                            })
+                          }
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"
@@ -1087,12 +1948,13 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                               termName: terms[0]?.name || 'Term 1',
                               marks: row.marks,
                               subjects,
-                              attendanceSummary: { present: presentCount, total: stuAttendance.length || 0 },
+                              attendanceSummary: attSummary,
+                              teacherName: homeroomTeacher,
                               positionText: `${idx + 1} of ${broadsheetRows.length}`,
                             })
                           }
                         >
-                          <FileDown className="h-3.5 w-3.5" /> Report PDF
+                          <FileDown className="h-3.5 w-3.5" /> PDF
                         </Button>
                       </td>
                     </tr>
@@ -1103,6 +1965,35 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
           </Card>
         </div>
       )}
+
+      {previewReportData && (
+        <ReportCardPreviewModal
+          open={Boolean(previewReportData)}
+          onClose={() => setPreviewReportData(null)}
+          school={school}
+          student={previewReportData.student}
+          className={previewReportData.className}
+          exam={previewReportData.exam}
+          academicYearName={previewReportData.academicYearName}
+          termName={previewReportData.termName}
+          marks={previewReportData.marks}
+          subjects={subjects}
+          attendanceSummary={previewReportData.attendanceSummary}
+          teacherName={previewReportData.teacherName}
+          positionText={previewReportData.positionText}
+        />
+      )}
+
+      <SmsTopUpModal
+        open={topUpOpen}
+        onClose={() => setTopUpOpen(false)}
+        school={school}
+        triggerReason={topUpReason}
+        onSuccess={(newCredits, newLimit) => {
+          setTopUpReason('');
+          setNotice(`SMS package credited! New balance: ${newCredits} / ${newLimit} credits.`);
+        }}
+      />
     </div>
   );
 };

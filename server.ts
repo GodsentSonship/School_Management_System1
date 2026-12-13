@@ -3,7 +3,28 @@ import dotenv from 'dotenv';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { registerSupabaseRoutes } from './server/supabaseRoutes';
+import {
+  DEFAULT_SMS_TOPUP_PACKAGES,
+  isMissingTableErr,
+  probePaymentGatewayAuth,
+  resolvePaymentGatewayCredentials,
+  resolvePlatformSmsCredentials,
+  type SmsTopUpPackageDef,
+} from './server/gatewayConfigStore';
+import { initiateGatewayPayment, verifyGatewayPayment } from './server/paymentProviders';
+import {
+  authenticateBearer,
+  getSupabaseAdminClient,
+  registerSupabaseRoutes,
+  verifySchoolAdminAccess,
+  verifySchoolMemberAccess,
+} from './server/supabaseRoutes';
+import {
+  checkArkeselSenderStatus,
+  handleArkeselSenderWebhook,
+  sanitizeSenderId,
+  syncAndAutoRegisterSchoolSenderId,
+} from './server/arkeselSenderService';
 
 dotenv.config();
 
@@ -40,6 +61,30 @@ function checkRateLimit(key: string, maxRequests = 60, windowMs = 60000): boolea
   return true;
 }
 
+const SMS_AUTHORIZED_ROLES = new Set([
+  'Platform Super Admin',
+  'School Proprietor',
+  'Headteacher/Principal',
+  'School Administrator',
+  'Assistant Administrator',
+  'Accountant',
+  'Bursar',
+]);
+
+const FEE_FINANCE_ROLES = new Set([
+  'Platform Super Admin',
+  'School Proprietor',
+  'Headteacher/Principal',
+  'School Administrator',
+  'Assistant Administrator',
+  'Accountant',
+  'Bursar',
+]);
+
+function isSmsAuthorizedRole(role?: string): boolean {
+  return Boolean(role && SMS_AUTHORIZED_ROLES.has(role));
+}
+
 function getSafeBaseOrigin(req: express.Request): string {
   const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
   if (originHeader && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(originHeader)) {
@@ -57,71 +102,53 @@ function getSafeBaseOrigin(req: express.Request): string {
 function normalizeSmsPhone(raw: string): string {
   const cleaned = String(raw || '').replace(/[^0-9+]/g, '');
   if (!cleaned) return '';
+  if (cleaned.startsWith('+2330') && cleaned.length === 14) return `+233${cleaned.slice(5)}`;
   if (cleaned.startsWith('+')) return cleaned;
   if (cleaned.startsWith('00') && cleaned.length > 10) return `+${cleaned.slice(2)}`;
-  // Normalize Ghana 10-digit local format (e.g. 0244123456 -> +233244123456)
+  if (cleaned.startsWith('2330') && cleaned.length === 13) return `+233${cleaned.slice(4)}`;
   if (cleaned.startsWith('0') && cleaned.length === 10) return `+233${cleaned.slice(1)}`;
   if (cleaned.startsWith('233') && cleaned.length === 12) return `+${cleaned}`;
   return cleaned;
 }
 
-function normalizeMomoMsisdn(raw: string): string {
-  const digits = String(raw || '').replace(/[^0-9]/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00') && digits.length > 10) return digits.slice(2);
-  if (digits.startsWith('0') && digits.length === 10) return `233${digits.slice(1)}`;
-  return digits;
-}
-
-function getMtnMomoConfig() {
-  const subKey = process.env.MTN_MOMO_SUBSCRIPTION_KEY || '';
-  const apiUser = process.env.MTN_MOMO_API_USER || '';
-  const apiKey = process.env.MTN_MOMO_API_KEY || '';
-  const environment = (process.env.MTN_MOMO_ENVIRONMENT || 'sandbox').trim() || 'sandbox';
-  const isSandbox = environment === 'sandbox';
-  const baseUrl = isSandbox
-    ? 'https://sandbox.momodeveloper.mtn.com'
-    : 'https://proxy.momoapi.mtn.com';
-  return { subKey, apiUser, apiKey, environment, isSandbox, baseUrl };
-}
-
-async function fetchMtnMomoAccessToken(): Promise<{
-  ok: boolean;
-  accessToken?: string;
-  error?: string;
-  statusCode?: number;
-}> {
-  const { subKey, apiUser, apiKey, baseUrl } = getMtnMomoConfig();
-  if (!subKey || !apiUser || !apiKey) {
-    return {
-      ok: false,
-      statusCode: 412,
-      error: 'MTN Mobile Money requires MTN_MOMO_SUBSCRIPTION_KEY, MTN_MOMO_API_USER, and MTN_MOMO_API_KEY.',
-    };
-  }
-  const basicAuth = Buffer.from(`${apiUser}:${apiKey}`).toString('base64');
-  const res = await fetch(`${baseUrl}/collection/token/`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-      'Ocp-Apim-Subscription-Key': subKey,
-    },
-  });
-  const text = await res.text();
-  let data: Record<string, unknown> = {};
+function parseSafeJson(rawText: string): Record<string, unknown> {
+  if (!rawText) return {};
   try {
-    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    return JSON.parse(rawText) as Record<string, unknown>;
   } catch {
-    data = { raw: text };
+    return { message: rawText.slice(0, 300) };
   }
-  if (!res.ok || typeof data.access_token !== 'string') {
-    return {
-      ok: false,
-      statusCode: res.status || 502,
-      error: String(data.message || data.error || 'Failed to obtain MTN MoMo access token.'),
+}
+
+async function fetchAuthoritativeSmsPackages(
+  adminClient?: ReturnType<typeof getSupabaseAdminClient>['client']
+): Promise<{ packages: SmsTopUpPackageDef[]; perSmsGhs: number }> {
+  if (!adminClient) {
+    return { packages: DEFAULT_SMS_TOPUP_PACKAGES, perSmsGhs: 0.08 };
+  }
+  try {
+    const { data } = await adminClient
+      .from('platform_config')
+      .select('pricing_rules')
+      .eq('id', 'global')
+      .maybeSingle();
+    const rules = (data?.pricing_rules || {}) as {
+      smsCreditPriceGhs?: number;
+      smsTopUpPackages?: SmsTopUpPackageDef[];
     };
+    const pkgs =
+      Array.isArray(rules.smsTopUpPackages) && rules.smsTopUpPackages.length > 0
+        ? rules.smsTopUpPackages.filter(
+            (p) => p && typeof p.id === 'string' && Number(p.credits) > 0 && Number(p.priceGhs) > 0
+          )
+        : DEFAULT_SMS_TOPUP_PACKAGES;
+    return {
+      packages: pkgs.length > 0 ? pkgs : DEFAULT_SMS_TOPUP_PACKAGES,
+      perSmsGhs: Number(rules.smsCreditPriceGhs) > 0 ? Number(rules.smsCreditPriceGhs) : 0.08,
+    };
+  } catch {
+    return { packages: DEFAULT_SMS_TOPUP_PACKAGES, perSmsGhs: 0.08 };
   }
-  return { ok: true, accessToken: data.access_token };
 }
 
 // Health check
@@ -132,8 +159,17 @@ app.get('/api/health', (_req, res) => {
 registerSupabaseRoutes(app, checkRateLimit);
 
 // Safe gateway configuration check (never exposes actual secrets)
-app.get('/api/integrations/status', (_req, res) => {
-  const paystackKey = process.env.PAYSTACK_SECRET_KEY || '';
+app.get('/api/integrations/status', async (_req, res) => {
+  const adminRes = getSupabaseAdminClient();
+  const [smsCreds, billingCreds] = await Promise.all([
+    resolvePlatformSmsCredentials(adminRes.client),
+    resolvePaymentGatewayCredentials({
+      context: 'platform_billing',
+      adminClient: adminRes.client,
+    }),
+  ]);
+
+  const paystackKey = billingCreds.paystackSecretKey;
   const paystackMode = !paystackKey
     ? 'unconfigured'
     : paystackKey.startsWith('sk_test_')
@@ -141,18 +177,20 @@ app.get('/api/integrations/status', (_req, res) => {
       : paystackKey.startsWith('sk_live_')
         ? 'live'
         : 'configured';
-  const momo = getMtnMomoConfig();
 
   res.json({
-    arkesel: Boolean(process.env.ARKESEL_API_KEY),
+    arkesel: Boolean(smsCreds.apiKey),
     paystack: Boolean(paystackKey),
-    hubtel: Boolean(process.env.HUBTEL_CLIENT_ID && process.env.HUBTEL_CLIENT_SECRET),
-    mtnMomo: Boolean(momo.subKey && momo.apiUser && momo.apiKey),
+    hubtel: Boolean(billingCreds.hubtelClientId && billingCreds.hubtelClientSecret),
+    mtnMomo: Boolean(billingCreds.mtnMomoSubKey && billingCreds.mtnMomoApiUser && billingCreds.mtnMomoApiKey),
+    gatewaySchemaReady: !smsCreds.schemaMissing,
     modes: {
-      arkeselSandbox: process.env.ARKESEL_SANDBOX === 'true',
+      arkeselSandbox: smsCreds.sandbox,
+      arkeselSource: smsCreds.source,
+      arkeselDefaultSenderId: smsCreds.defaultSenderId,
       paystackMode,
-      hubtelPosEnvConfigured: Boolean(process.env.HUBTEL_POS_SALES_ID),
-      mtnMomoEnvironment: momo.environment,
+      hubtelPosEnvConfigured: Boolean(billingCreds.hubtelPosId),
+      mtnMomoEnvironment: billingCreds.mtnMomoEnvironment,
     },
   });
 });
@@ -165,129 +203,106 @@ app.post('/api/integrations/test', async (req, res) => {
   }
 
   const { gateway } = req.body as { gateway?: 'arkesel' | 'paystack' | 'hubtel' | 'mtnMomo' };
+  const adminRes = getSupabaseAdminClient();
 
   if (gateway === 'arkesel') {
-    const apiKey = process.env.ARKESEL_API_KEY;
+    const smsCreds = await resolvePlatformSmsCredentials(adminRes.client);
+    const apiKey = smsCreds.apiKey;
     if (!apiKey) {
       return res.status(412).json({
         configured: false,
         ok: false,
+        schemaReady: !smsCreds.schemaMissing,
         missingEnv: ['ARKESEL_API_KEY'],
-        error: 'ARKESEL_API_KEY is not configured in server environment variables.',
+        error: smsCreds.schemaMissing
+          ? 'Arkesel API key is not configured yet: database table public.gateway_secrets has not been created in Supabase (run supabase/migrations/002_gateway_secrets_and_sms_topup.sql) and ARKESEL_API_KEY is not set in server environment variables.'
+          : 'Platform Arkesel SMS API Key is not configured yet on this server.',
       });
     }
     try {
       const response = await fetch('https://sms.arkesel.com/api/v2/clients/balance-details', {
         headers: { 'api-key': apiKey },
       });
-      const data = (await response.json()) as Record<string, unknown>;
-      return res.status(response.ok ? 200 : response.status).json({
+      const rawText = await response.text();
+      const data = parseSafeJson(rawText);
+      const isOk = response.ok && String(data.status || '').toLowerCase() !== 'error';
+      const arkeselData = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
+      const balanceVal = arkeselData.sms_balance ?? arkeselData.main_balance;
+      return res.status(isOk ? 200 : response.ok ? 422 : response.status).json({
         configured: true,
-        ok: response.ok,
+        ok: isOk,
         gateway: 'arkesel',
-        sandbox: process.env.ARKESEL_SANDBOX === 'true',
-        details: response.ok ? { status: data.status, data: data.data } : data,
+        sandbox: smsCreds.sandbox,
+        source: smsCreds.source,
+        error: isOk ? undefined : String(data.message || data.error || `Arkesel rejected API key (HTTP ${response.status}).`),
+        details: isOk
+          ? {
+              status: data.status,
+              data: data.data,
+              message: `Arkesel authenticated via ${smsCreds.source === 'database' ? 'encrypted DB vault' : 'server env'} (${smsCreds.sandbox ? 'Sandbox' : 'Live'})${balanceVal !== undefined ? ` · Balance: ${String(balanceVal)}` : ''}.`,
+            }
+          : data,
       });
     } catch (err) {
       return res.status(502).json({ configured: true, ok: false, error: err instanceof Error ? err.message : 'Arkesel unreachable' });
     }
   }
 
-  if (gateway === 'paystack') {
-    const secret = process.env.PAYSTACK_SECRET_KEY;
-    if (!secret) {
-      return res.status(412).json({
-        configured: false,
-        ok: false,
-        missingEnv: ['PAYSTACK_SECRET_KEY'],
-        error: 'PAYSTACK_SECRET_KEY is not configured in server environment variables.',
-      });
-    }
-    try {
-      const response = await fetch('https://api.paystack.co/transaction/totals', {
-        headers: { Authorization: `Bearer ${secret}` },
-      });
-      const data = (await response.json()) as Record<string, unknown>;
-      return res.status(response.ok ? 200 : response.status).json({
-        configured: true,
-        ok: response.ok && Boolean(data.status),
-        gateway: 'paystack',
-        mode: secret.startsWith('sk_test_') ? 'sandbox' : 'live',
-        details: { status: data.status, message: data.message },
-      });
-    } catch (err) {
-      return res.status(502).json({ configured: true, ok: false, error: err instanceof Error ? err.message : 'Paystack unreachable' });
-    }
-  }
-
-  if (gateway === 'hubtel') {
-    const clientId = process.env.HUBTEL_CLIENT_ID;
-    const clientSecret = process.env.HUBTEL_CLIENT_SECRET;
-    if (!clientId || !clientSecret) {
-      return res.status(412).json({
-        configured: false,
-        ok: false,
-        missingEnv: ['HUBTEL_CLIENT_ID', 'HUBTEL_CLIENT_SECRET'],
-        error: 'HUBTEL_CLIENT_ID and HUBTEL_CLIENT_SECRET are required.',
-      });
-    }
-    return res.json({
-      configured: true,
-      ok: true,
-      gateway: 'hubtel',
-      details: {
-        message: 'Hubtel credentials present. Note: Hubtel live API requires whitelisted server IP and a valid Merchant POS Sales ID.',
-        posSalesIdEnvSet: Boolean(process.env.HUBTEL_POS_SALES_ID),
-      },
+  if (gateway === 'paystack' || gateway === 'hubtel' || gateway === 'mtnMomo') {
+    const billingCreds = await resolvePaymentGatewayCredentials({
+      context: 'platform_billing',
+      adminClient: adminRes.client,
     });
-  }
-
-  if (gateway === 'mtnMomo') {
-    const momo = getMtnMomoConfig();
-    if (!momo.subKey || !momo.apiUser || !momo.apiKey) {
-      return res.status(412).json({
-        configured: false,
-        ok: false,
-        missingEnv: ['MTN_MOMO_SUBSCRIPTION_KEY', 'MTN_MOMO_API_USER', 'MTN_MOMO_API_KEY'],
-        error: 'MTN MoMo Collection credentials are not configured.',
-      });
-    }
     try {
-      const tokenRes = await fetchMtnMomoAccessToken();
-      return res.status(tokenRes.ok ? 200 : tokenRes.statusCode || 502).json({
-        configured: true,
-        ok: tokenRes.ok,
-        gateway: 'mtnMomo',
-        environment: momo.environment,
-        details: tokenRes.ok ? { message: 'OAuth Collection token retrieved successfully.' } : { error: tokenRes.error },
+      const result = await probePaymentGatewayAuth(gateway, billingCreds);
+      return res.status(result.status).json({
+        configured: result.configured,
+        ok: result.ok,
+        gateway,
+        details: { message: result.message, data: result.details },
+        error: result.ok ? undefined : result.message,
       });
     } catch (err) {
-      return res.status(502).json({ configured: true, ok: false, error: err instanceof Error ? err.message : 'MTN MoMo unreachable' });
+      return res.status(502).json({
+        configured: true,
+        ok: false,
+        error: err instanceof Error ? err.message : `${gateway} unreachable`,
+      });
     }
   }
 
   return res.status(400).json({ error: 'Specify gateway: arkesel | paystack | hubtel | mtnMomo' });
 });
 
-// Arkesel SMS Balance check
+// Arkesel SMS Balance check (using single Super Admin / platform Arkesel key)
 app.get('/api/sms/balance', async (_req, res) => {
-  const apiKey = process.env.ARKESEL_API_KEY;
+  const adminRes = getSupabaseAdminClient();
+  const smsCreds = await resolvePlatformSmsCredentials(adminRes.client);
+  const apiKey = smsCreds.apiKey;
   if (!apiKey) {
     return res.status(412).json({
       configured: false,
+      schemaReady: !smsCreds.schemaMissing,
       missingEnv: ['ARKESEL_API_KEY'],
-      error: 'Arkesel SMS gateway requires ARKESEL_API_KEY in server environment secrets.',
+      error: smsCreds.schemaMissing
+        ? 'Platform Arkesel SMS API Key is not configured yet: run supabase/migrations/002_gateway_secrets_and_sms_topup.sql in Supabase and save the key in Super Admin → Gateways (or set ARKESEL_API_KEY on this server).'
+        : 'Platform Arkesel SMS API Key is not configured by the Platform Owner yet.',
     });
   }
   try {
     const response = await fetch('https://sms.arkesel.com/api/v2/clients/balance-details', {
       headers: { 'api-key': apiKey },
     });
-    const data = (await response.json()) as Record<string, unknown>;
-    return res.status(response.ok ? 200 : response.status).json({
+    const rawText = await response.text();
+    const data = parseSafeJson(rawText);
+    const isOk = response.ok && String(data.status || '').toLowerCase() !== 'error';
+    return res.status(isOk ? 200 : response.ok ? 422 : response.status).json({
       configured: true,
-      sandbox: process.env.ARKESEL_SANDBOX === 'true',
+      ok: isOk,
+      sandbox: smsCreds.sandbox,
+      source: smsCreds.source,
       balance: data.data || data,
+      error: isOk ? undefined : String(data.message || 'Arkesel balance check failed.'),
     });
   } catch (err) {
     return res.status(502).json({
@@ -297,24 +312,625 @@ app.get('/api/sms/balance', async (_req, res) => {
   }
 });
 
-// Arkesel Bulk SMS dispatch endpoint (supports uniform or personalized deduplicated messages + free sandbox mode)
+// Available SMS Top-Up Packages (configured by Super Admin) & Platform Billing gateway availability
+app.get('/api/sms/topup/packages', async (_req, res) => {
+  const adminRes = getSupabaseAdminClient();
+  const [{ packages, perSmsGhs }, billingCreds] = await Promise.all([
+    fetchAuthoritativeSmsPackages(adminRes.client),
+    resolvePaymentGatewayCredentials({
+      context: 'platform_billing',
+      adminClient: adminRes.client,
+    }),
+  ]);
+  return res.json({
+    packages,
+    perSmsGhs,
+    gateways: {
+      paystack: Boolean(billingCreds.paystackSecretKey),
+      hubtel: Boolean(billingCreds.hubtelClientId && billingCreds.hubtelClientSecret && billingCreds.hubtelPosId),
+      mtnMomo: Boolean(billingCreds.mtnMomoSubKey && billingCreds.mtnMomoApiUser && billingCreds.mtnMomoApiKey),
+    },
+  });
+});
+
+// Initiate SMS Package Top-Up (School pays amount set by Super Admin to Platform Owner's payment gateway)
+app.post('/api/sms/topup/initiate', async (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`smstop:${ip}`, 20, 60000)) {
+    return res.status(429).json({ error: 'Too many top-up requests. Try again shortly.' });
+  }
+
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const { schoolId, packageId, method, phone, email } = req.body as {
+    schoolId?: string;
+    packageId?: string;
+    method?: string;
+    phone?: string;
+    email?: string;
+  };
+
+  if (!schoolId || !packageId || !method) {
+    return res.status(400).json({ error: 'schoolId, packageId, and payment method are required.' });
+  }
+
+  const memberCheck = await verifySchoolMemberAccess(
+    ctx.adminClient,
+    schoolId,
+    ctx.user.id,
+    ctx.isPlatformAdmin
+  );
+  if (!memberCheck.allowed || !isSmsAuthorizedRole(memberCheck.role)) {
+    return res.status(403).json({ error: 'Only School Administrators or Finance Officers may top up school SMS packages.' });
+  }
+
+  try {
+    const { data: sch } = await ctx.adminClient
+      .from('schools')
+      .select('id, name, school_code, data')
+      .eq('id', schoolId)
+      .maybeSingle();
+    if (!sch) return res.status(404).json({ error: 'School not found.' });
+
+    const { packages } = await fetchAuthoritativeSmsPackages(ctx.adminClient);
+    const chosenPkg = packages.find((p) => p.id === packageId);
+    if (!chosenPkg) {
+      return res.status(400).json({ error: 'Selected SMS top-up package does not exist.' });
+    }
+
+    const billingCreds = await resolvePaymentGatewayCredentials({
+      context: 'platform_billing',
+      adminClient: ctx.adminClient,
+    });
+
+    const reference = `SMSTOP-${Date.now().toString().slice(-7)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const schData = (sch.data || {}) as Record<string, unknown>;
+    const payerEmail =
+      (email && email.includes('@') ? email : ctx.user.email || String(schData.email || '')) || 'billing@edugap.app';
+
+    const initRes = await initiateGatewayPayment({
+      creds: billingCreds,
+      method,
+      amount: Number(chosenPkg.priceGhs),
+      currency: 'GHS',
+      email: payerEmail,
+      phone,
+      reference,
+      schoolCode: String(sch.school_code || 'EDUGAP'),
+      description: `EDUGAP SMS Package: ${chosenPkg.name} (${String(sch.name)})`,
+      baseOrigin: getSafeBaseOrigin(req),
+      missingPrefix: 'Platform Owner SMS Top-Up billing gateway is not configured yet',
+    });
+
+    if (initRes.httpStatus !== 200) {
+      return res.status(initRes.httpStatus).json(initRes.body);
+    }
+
+    const topupId = `smstop_${crypto.randomBytes(6).toString('hex')}`;
+    const providerRef = String(initRes.body.providerReference || reference);
+    const checkoutUrl = typeof initRes.body.checkoutUrl === 'string' ? initRes.body.checkoutUrl : '';
+
+    const { error: insErr } = await ctx.adminClient.from('sms_topups').insert({
+      id: topupId,
+      school_id: schoolId,
+      package_id: chosenPkg.id,
+      package_name: chosenPkg.name,
+      reference,
+      provider_reference: providerRef,
+      method,
+      credits_purchased: chosenPkg.credits,
+      amount_ghs: chosenPkg.priceGhs,
+      status: 'pending',
+      checkout_url: checkoutUrl || null,
+      created_by_uid: ctx.user.id,
+    });
+
+    if (insErr) {
+      if (isMissingTableErr(insErr)) {
+        return res.status(503).json({
+          code: 'SMS_TOPUP_SCHEMA_NOT_READY',
+          error: 'Database table sms_topups is not initialized yet. Run supabase/migrations/002_gateway_secrets_and_sms_topup.sql in Supabase SQL Editor.',
+        });
+      }
+      throw insErr;
+    }
+
+    return res.json({
+      topupId,
+      package: chosenPkg,
+      reference,
+      providerReference: providerRef,
+      checkoutUrl,
+      sandboxMode: Boolean(initRes.body.sandboxMode),
+      method,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to initiate SMS package top-up.' });
+  }
+});
+
+// Verify SMS Package Top-Up Payment & Idempotently Credit School SMS Balance
+app.post('/api/sms/topup/verify', async (req, res) => {
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const { schoolId, reference } = req.body as { schoolId?: string; reference?: string };
+  if (!schoolId || !reference) {
+    return res.status(400).json({ error: 'schoolId and reference are required.' });
+  }
+
+  const memberCheck = await verifySchoolMemberAccess(
+    ctx.adminClient,
+    schoolId,
+    ctx.user.id,
+    ctx.isPlatformAdmin
+  );
+  if (!memberCheck.allowed || !isSmsAuthorizedRole(memberCheck.role)) {
+    return res.status(403).json({ error: 'Only School Administrators or Finance Officers may verify SMS top-ups.' });
+  }
+
+  try {
+    const { data: topup, error: selErr } = await ctx.adminClient
+      .from('sms_topups')
+      .select('*')
+      .eq('school_id', schoolId)
+      .eq('reference', reference)
+      .maybeSingle();
+
+    if (selErr) {
+      if (isMissingTableErr(selErr)) {
+        return res.status(503).json({
+          code: 'SMS_TOPUP_SCHEMA_NOT_READY',
+          error: 'Run supabase/migrations/002_gateway_secrets_and_sms_topup.sql in Supabase SQL Editor.',
+        });
+      }
+      throw selErr;
+    }
+    if (!topup) {
+      return res.status(404).json({ error: 'SMS top-up order not found for this school.' });
+    }
+
+    if (topup.status === 'verified') {
+      const { data: sch } = await ctx.adminClient.from('schools').select('data').eq('id', schoolId).maybeSingle();
+      const schData = (sch?.data || {}) as Record<string, unknown>;
+      return res.json({
+        verified: true,
+        alreadyCredited: true,
+        transactionStatus: 'verified',
+        creditsAdded: Number(topup.credits_purchased),
+        smsCredits: Number(schData.smsCredits ?? 0),
+        smsLimit: Number(schData.smsLimit ?? 100),
+      });
+    }
+
+    const billingCreds = await resolvePaymentGatewayCredentials({
+      context: 'platform_billing',
+      adminClient: ctx.adminClient,
+    });
+
+    const verifyRes = await verifyGatewayPayment({
+      creds: billingCreds,
+      method: String(topup.method),
+      reference: String(topup.reference),
+      providerReference: topup.provider_reference ? String(topup.provider_reference) : undefined,
+    });
+
+    if (verifyRes.httpStatus !== 200) {
+      return res.status(verifyRes.httpStatus).json(verifyRes.body);
+    }
+
+    if (verifyRes.body.transactionStatus === 'failed') {
+      await ctx.adminClient
+        .from('sms_topups')
+        .update({
+          status: 'failed',
+          gateway_message: verifyRes.body.gatewayMessage || 'Payment declined',
+        })
+        .eq('id', topup.id)
+        .eq('status', 'pending');
+
+      return res.json({
+        verified: false,
+        transactionStatus: 'failed',
+        gatewayMessage: verifyRes.body.gatewayMessage || 'Payment failed.',
+      });
+    }
+
+    if (!verifyRes.body.verified) {
+      return res.json({
+        verified: false,
+        transactionStatus: 'pending',
+        gatewayMessage: verifyRes.body.gatewayMessage || 'Awaiting payment confirmation.',
+      });
+    }
+
+    // Verify amount settled matches package amount (for live/Paystack/Hubtel currency; MTN Sandbox uses EUR)
+    const paidAmount = verifyRes.body.amountPaid;
+    const paidCurr = String(verifyRes.body.currency || 'GHS').toUpperCase();
+    if (
+      typeof paidAmount === 'number' &&
+      paidCurr === 'GHS' &&
+      paidAmount + 0.05 < Number(topup.amount_ghs)
+    ) {
+      return res.status(400).json({
+        verified: false,
+        error: `Paid amount (${paidAmount} GHS) is below package price (${topup.amount_ghs} GHS).`,
+      });
+    }
+
+    // Idempotent transition from pending -> verified so concurrent requests cannot double-credit
+    const { data: claimedTopup } = await ctx.adminClient
+      .from('sms_topups')
+      .update({
+        status: 'verified',
+        gateway_message: verifyRes.body.gatewayMessage || 'Payment verified',
+        verified_at: new Date().toISOString(),
+      })
+      .eq('id', topup.id)
+      .eq('status', 'pending')
+      .select('*')
+      .maybeSingle();
+
+    const { data: sch } = await ctx.adminClient
+      .from('schools')
+      .select('id, name, data')
+      .eq('id', schoolId)
+      .maybeSingle();
+    const prevData = (sch?.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+    const currentCredits = Math.max(0, Number(prevData.smsCredits ?? 0));
+    const currentLimit = Math.max(0, Number(prevData.smsLimit ?? 100));
+
+    if (!claimedTopup) {
+      return res.json({
+        verified: true,
+        alreadyCredited: true,
+        transactionStatus: 'verified',
+        creditsAdded: Number(topup.credits_purchased),
+        smsCredits: currentCredits,
+        smsLimit: currentLimit,
+      });
+    }
+
+    const creditsAdded = Number(topup.credits_purchased);
+    const newCredits = currentCredits + creditsAdded;
+    const newLimit = Math.max(currentLimit, newCredits);
+
+    await ctx.adminClient
+      .from('schools')
+      .update({
+        data: {
+          ...prevData,
+          smsCredits: newCredits,
+          smsLimit: newLimit,
+          updatedAt: new Date().toISOString(),
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', schoolId);
+
+    await ctx.adminClient.from('platform_activities').insert({
+      id: `act_${crypto.randomBytes(6).toString('hex')}`,
+      actor_uid: ctx.user.id,
+      actor_email: ctx.user.email || '',
+      action: 'SCHOOL_SMS_TOPUP_VERIFIED',
+      target_type: 'school',
+      target_id: schoolId,
+      summary: `${String(sch?.name || schoolId)} topped up ${creditsAdded} SMS credits (${topup.package_name}, GHS ${topup.amount_ghs}).`,
+    });
+
+    return res.json({
+      verified: true,
+      transactionStatus: 'verified',
+      creditsAdded,
+      smsCredits: newCredits,
+      smsLimit: newLimit,
+      gatewayMessage: verifyRes.body.gatewayMessage || 'SMS credits added to school account.',
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to verify SMS top-up.' });
+  }
+});
+
+// List school SMS top-up history
+app.get('/api/sms/topup/history', async (req, res) => {
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const schoolId = String(req.query.schoolId || '').trim();
+  if (!schoolId) return res.status(400).json({ error: 'schoolId query parameter is required.' });
+
+  const memberCheck = await verifySchoolMemberAccess(
+    ctx.adminClient,
+    schoolId,
+    ctx.user.id,
+    ctx.isPlatformAdmin
+  );
+  if (!memberCheck.allowed || !isSmsAuthorizedRole(memberCheck.role)) {
+    return res.status(403).json({ error: 'Only School Administrators or Finance Officers may view SMS top-up history.' });
+  }
+
+  const { data, error } = await ctx.adminClient
+    .from('sms_topups')
+    .select('*')
+    .eq('school_id', schoolId)
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  if (error) {
+    if (isMissingTableErr(error)) return res.json({ topups: [] });
+    return res.status(500).json({ error: error.message });
+  }
+
+  return res.json({
+    topups: (data || []).map((r) => ({
+      id: r.id,
+      schoolId: r.school_id,
+      packageId: r.package_id,
+      packageName: r.package_name,
+      reference: r.reference,
+      providerReference: r.provider_reference,
+      method: r.method,
+      creditsPurchased: Number(r.credits_purchased),
+      amountGhs: Number(r.amount_ghs),
+      status: r.status,
+      checkoutUrl: r.checkout_url,
+      gatewayMessage: r.gateway_message,
+      createdAt: r.created_at,
+      verifiedAt: r.verified_at,
+    })),
+  });
+});
+
+// Public Arkesel Webhook for Sender ID Approval / Rejection callbacks
+app.post('/api/sms/sender-webhook', async (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`senderhook:${ip}`, 60, 60000)) {
+    return res.status(429).json({ error: 'Rate limit exceeded.' });
+  }
+  const adminRes = getSupabaseAdminClient();
+  if (!adminRes.ok || !adminRes.client) {
+    return res.status(503).json({ error: 'Supabase admin client unavailable.' });
+  }
+  try {
+    const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await handleArkeselSenderWebhook(adminRes.client, payload);
+    return res.json({ received: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Webhook processing failed.' });
+  }
+});
+
+// Check Arkesel Sender ID registration & approval status
+app.post('/api/sms/sender-status', async (req, res) => {
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const { schoolId, senderId } = (req.body || {}) as { schoolId?: string; senderId?: string };
+  if (!schoolId) {
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'schoolId is required unless authenticated as Platform Owner.' });
+    }
+  } else {
+    const memberRes = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberRes.allowed || !isSmsAuthorizedRole(memberRes.role)) {
+      return res.status(403).json({ error: 'School Administrator or Finance permissions required.' });
+    }
+  }
+
+  const cleanSender = sanitizeSenderId(senderId);
+  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
+    return res.status(400).json({ error: 'Sender ID must be 3 to 11 alphanumeric characters.' });
+  }
+
+  const smsCreds = await resolvePlatformSmsCredentials(ctx.adminClient);
+  if (!smsCreds.apiKey) {
+    return res.status(412).json({
+      configured: false,
+      error: 'Platform Arkesel SMS API Key is not configured yet.',
+    });
+  }
+
+  try {
+    if (schoolId) {
+      const syncRes = await syncAndAutoRegisterSchoolSenderId({
+        adminClient: ctx.adminClient,
+        schoolId,
+        senderId: cleanSender,
+        baseOrigin: getSafeBaseOrigin(req),
+        autoRegister: false,
+      });
+      return res.json({
+        configured: syncRes.configured,
+        senderId: syncRes.senderId,
+        registered: syncRes.registered,
+        approved: syncRes.approved,
+        newlyApproved: syncRes.newlyApproved,
+        verificationStatus: syncRes.status,
+        defaultSenderId: syncRes.defaultSenderId,
+        message: syncRes.message,
+      });
+    }
+
+    const st = await checkArkeselSenderStatus(smsCreds.apiKey, cleanSender);
+    return res.status(st.httpStatus === 404 || st.ok ? 200 : st.httpStatus).json({
+      configured: true,
+      senderId: cleanSender,
+      registered: st.registered,
+      approved: st.approved,
+      verificationStatus: st.verificationStatus,
+      defaultSenderId: smsCreds.defaultSenderId,
+      message: st.approved
+        ? st.message
+        : smsCreds.defaultSenderId
+          ? `${st.message} SMS will automatically deliver via approved platform Sender ID "${smsCreds.defaultSenderId}" until "${cleanSender}" is approved.`
+          : st.message,
+    });
+  } catch (err) {
+    return res.status(502).json({
+      configured: true,
+      error: err instanceof Error ? err.message : 'Unable to check Arkesel Sender ID status.',
+    });
+  }
+});
+
+// Sync a school's Sender ID with Arkesel (auto-registers in background if missing, detects approval & notifies School Admin)
+app.post('/api/sms/sender-sync', async (req, res) => {
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const { schoolId, autoRegisterIfMissing } = (req.body || {}) as {
+    schoolId?: string;
+    autoRegisterIfMissing?: boolean;
+  };
+  if (!schoolId) {
+    return res.status(400).json({ error: 'schoolId is required.' });
+  }
+
+  const memberRes = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+  if (!memberRes.allowed || !isSmsAuthorizedRole(memberRes.role)) {
+    return res.status(403).json({ error: 'School Administrator or Finance permissions required.' });
+  }
+
+  const syncRes = await syncAndAutoRegisterSchoolSenderId({
+    adminClient: ctx.adminClient,
+    schoolId,
+    baseOrigin: getSafeBaseOrigin(req),
+    autoRegister: autoRegisterIfMissing !== false,
+  });
+  return res.json(syncRes);
+});
+
+// Submit a school's custom Sender ID to Arkesel for approval (with callback_url & school status persistence)
+app.post('/api/sms/sender-register', async (req, res) => {
+  const ctx = await authenticateBearer(req, res);
+  if (!ctx) return;
+
+  const { schoolId, senderId } = (req.body || {}) as {
+    schoolId?: string;
+    senderId?: string;
+    description?: string;
+  };
+  if (!schoolId) {
+    return res.status(400).json({ error: 'schoolId is required.' });
+  }
+
+  const allowed = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+  if (!allowed) {
+    return res.status(403).json({ error: 'Only School Administrators or the Platform Owner can register Sender IDs.' });
+  }
+
+  const cleanSender = sanitizeSenderId(senderId);
+  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
+    return res.status(400).json({ error: 'Sender ID must be 3 to 11 alphanumeric characters.' });
+  }
+
+  const syncRes = await syncAndAutoRegisterSchoolSenderId({
+    adminClient: ctx.adminClient,
+    schoolId,
+    senderId: cleanSender,
+    baseOrigin: getSafeBaseOrigin(req),
+    autoRegister: true,
+  });
+  if (!syncRes.configured) {
+    return res.status(412).json({ ok: false, configured: false, error: syncRes.message });
+  }
+
+  return res.status(syncRes.registered || syncRes.approved ? 200 : 422).json({
+    ok: syncRes.registered || syncRes.approved,
+    ...syncRes,
+  });
+});
+
+// Arkesel Bulk SMS dispatch endpoint (uses single Super Admin API key, enforces per-school SMS limit)
 app.post('/api/sms/send', async (req, res) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`sms:${ip}`, 30, 60000)) {
     return res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
   }
 
-  const { senderId, recipients, message, messages, sandbox } = req.body as {
+  const { schoolId, senderId, recipients, message, messages, sandbox, applicationReference } = req.body as {
+    schoolId?: string;
     senderId?: string;
     recipients?: string[];
     message?: string;
     messages?: { recipient: string; message: string }[];
     sandbox?: boolean;
+    applicationReference?: string;
   };
 
-  const cleanSender = String(senderId || '').replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11);
-  if (!cleanSender) {
-    return res.status(400).json({ error: 'Valid senderId is required (max 11 alphanumeric characters).' });
+  const adminRes = getSupabaseAdminClient();
+  const smsCreds = await resolvePlatformSmsCredentials(adminRes.client);
+
+  let effectiveSenderRaw = senderId || '';
+  let schoolRowData: Record<string, unknown> | null = null;
+  let schoolAdminCtx: Awaited<ReturnType<typeof authenticateBearer>> = null;
+
+  if (schoolId) {
+    schoolAdminCtx = await authenticateBearer(req, res);
+    if (!schoolAdminCtx) return;
+
+    const memberRes = await verifySchoolMemberAccess(
+      schoolAdminCtx.adminClient,
+      schoolId,
+      schoolAdminCtx.user.id,
+      schoolAdminCtx.isPlatformAdmin
+    );
+    if (!memberRes.allowed || !isSmsAuthorizedRole(memberRes.role)) {
+      return res.status(403).json({ error: 'Only School Administrators or Finance Officers may dispatch school SMS.' });
+    }
+
+    const { data: sch } = await schoolAdminCtx.adminClient
+      .from('schools')
+      .select('id, data')
+      .eq('id', schoolId)
+      .maybeSingle();
+    if (!sch) {
+      return res.status(404).json({ error: 'School not found.' });
+    }
+    schoolRowData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+    if (!effectiveSenderRaw && typeof schoolRowData.smsSenderId === 'string') {
+      effectiveSenderRaw = schoolRowData.smsSenderId;
+    }
+  } else if (req.headers.authorization) {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the Platform Owner may send platform-level SMS without a schoolId.' });
+    }
+  } else {
+    // Public onboarding receipt confirmation only when tied to a newly created school_applications reference
+    const cleanRef = typeof applicationReference === 'string' ? applicationReference.trim().toUpperCase() : '';
+    if (!cleanRef || !adminRes.ok || !adminRes.client || !Array.isArray(recipients) || recipients.length !== 1) {
+      return res.status(401).json({ error: 'Authentication required to send SMS.' });
+    }
+    const { data: appRow } = await adminRes.client
+      .from('school_applications')
+      .select('id, created_at, data')
+      .eq('reference_number', cleanRef)
+      .maybeSingle();
+    if (!appRow) {
+      return res.status(403).json({ error: 'Valid application reference or authentication required.' });
+    }
+    const ageMs = Date.now() - new Date(String(appRow.created_at)).getTime();
+    const appData = (appRow.data && typeof appRow.data === 'object' ? appRow.data : {}) as Record<string, unknown>;
+    const allowedPhones = [String(appData.proposedAdminPhone || ''), String(appData.phone || '')]
+      .map((p) => normalizeSmsPhone(p).slice(-9))
+      .filter((p) => p.length >= 9);
+    const targetSuffix = normalizeSmsPhone(String(recipients[0] || '')).slice(-9);
+    if (!Number.isFinite(ageMs) || ageMs > 15 * 60 * 1000 || !allowedPhones.includes(targetSuffix)) {
+      return res.status(403).json({ error: 'Application confirmation SMS window expired or recipient mismatch.' });
+    }
+  }
+
+  const defaultEnvSender = smsCreds.defaultSenderId;
+  const requestedSender =
+    !effectiveSenderRaw || (effectiveSenderRaw.trim().toUpperCase() === 'EDUGAP' && defaultEnvSender)
+      ? defaultEnvSender || effectiveSenderRaw || 'EDUGAP'
+      : effectiveSenderRaw;
+  const cleanSender = String(requestedSender).replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11);
+  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
+    return res.status(400).json({ error: 'Valid senderId is required (3 to 11 alphanumeric characters).' });
   }
 
   const dedupeKey = (phone: string) => {
@@ -348,22 +964,76 @@ app.post('/api/sms/send', async (req, res) => {
   }
 
   if (dispatchItems.length === 0) {
-    return res.status(400).json({ error: 'Valid phone recipients and message content are required.' });
+    return res.status(400).json({ error: 'Valid phone recipients (e.g. 0244123456 or +233244123456) and message content are required.' });
   }
 
-  const apiKey = process.env.ARKESEL_API_KEY;
+  const neededCredits = dispatchItems.reduce(
+    (sum, item) => sum + Math.max(1, Math.ceil(item.message.length / 160)),
+    0
+  );
+
+  // Enforce per-school SMS credit limit before hitting Arkesel
+  if (schoolId && schoolRowData) {
+    const currentCredits = Math.max(0, Number(schoolRowData.smsCredits ?? 0));
+    const smsLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
+    if (currentCredits <= 0 || currentCredits < neededCredits) {
+      return res.status(402).json({
+        configured: Boolean(smsCreds.apiKey),
+        code: 'SMS_LIMIT_REACHED',
+        error:
+          currentCredits <= 0
+            ? 'Your school has reached its SMS limit (0 credits remaining). Top up an SMS package to continue sending.'
+            : `Insufficient SMS credits (${currentCredits} remaining, ${neededCredits} needed). Top up an SMS package to send.`,
+        remainingCredits: currentCredits,
+        neededCredits,
+        smsLimit,
+      });
+    }
+  }
+
+  const apiKey = smsCreds.apiKey;
   if (!apiKey) {
     return res.status(412).json({
       configured: false,
       missingEnv: ['ARKESEL_API_KEY'],
-      error: 'Arkesel SMS gateway requires ARKESEL_API_KEY in server environment secrets.',
+      error: 'Platform Arkesel SMS API Key is not configured yet. Ask the Platform Owner to configure it in Gateways.',
     });
   }
 
-  const useSandbox = typeof sandbox === 'boolean' ? sandbox : process.env.ARKESEL_SANDBOX === 'true';
+  const useSandbox = typeof sandbox === 'boolean' ? sandbox : smsCreds.sandbox;
+  const fallbackSender = defaultEnvSender
+    ? String(defaultEnvSender).replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11)
+    : '';
+
+  const dispatchBatchToArkesel = async (senderToUse: string, msgText: string, phoneList: string[]) => {
+    const bodyPayload: Record<string, unknown> = {
+      sender: senderToUse,
+      message: msgText,
+      recipients: phoneList,
+    };
+    if (useSandbox) {
+      bodyPayload.sandbox = true;
+    }
+
+    const response = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+    const rawText = await response.text();
+    const data = parseSafeJson(rawText);
+    const apiStatus = String(data.status || '').toLowerCase();
+    return {
+      ok: response.ok && apiStatus !== 'error' && apiStatus !== 'fail',
+      httpStatus: response.status,
+      data,
+    };
+  };
 
   try {
-    // Group identical messages into single Arkesel API calls while preserving unique per-parent texts
     const groupedByText = new Map<string, string[]>();
     for (const item of dispatchItems) {
       const list = groupedByText.get(item.message) || [];
@@ -371,34 +1041,90 @@ app.post('/api/sms/send', async (req, res) => {
       groupedByText.set(item.message, list);
     }
 
+    let activeSender = cleanSender;
+    let fallbackApplied = false;
     const gatewayResponses: unknown[] = [];
+
     for (const [msgText, phoneList] of groupedByText.entries()) {
-      const bodyPayload: Record<string, unknown> = {
-        sender: cleanSender,
-        message: msgText,
-        recipients: phoneList,
-      };
-      if (useSandbox) {
-        bodyPayload.sandbox = true;
+      let attempt = await dispatchBatchToArkesel(activeSender, msgText, phoneList);
+
+      if (!attempt.ok) {
+        const baseErr = String(attempt.data.message || attempt.data.error || 'Arkesel API rejected SMS request.');
+        const isSenderErr =
+          baseErr.toLowerCase().includes('sender') ||
+          baseErr.toLowerCase().includes('not registered') ||
+          baseErr.toLowerCase().includes('unapproved');
+
+        if (
+          isSenderErr &&
+          !fallbackApplied &&
+          fallbackSender &&
+          fallbackSender.replace(/\s+/g, '').length >= 3 &&
+          activeSender.toUpperCase() !== fallbackSender.toUpperCase()
+        ) {
+          const retry = await dispatchBatchToArkesel(fallbackSender, msgText, phoneList);
+          if (retry.ok) {
+            activeSender = fallbackSender;
+            fallbackApplied = true;
+            attempt = retry;
+          } else {
+            attempt = retry;
+          }
+        }
+
+        if (!attempt.ok) {
+          const finalErr = String(attempt.data.message || attempt.data.error || baseErr);
+          const senderHint = finalErr.toLowerCase().includes('sender')
+            ? ` (Ensure "${activeSender}" is registered & approved in Arkesel under Sender IDs.)`
+            : '';
+          return res.status(attempt.httpStatus >= 400 ? attempt.httpStatus : 422).json({
+            configured: true,
+            error: `${finalErr}${senderHint}`,
+            details: attempt.data,
+          });
+        }
       }
 
-      const response = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
-        method: 'POST',
-        headers: {
-          'api-key': apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = (await response.json()) as Record<string, unknown>;
-      if (!response.ok) {
-        return res.status(response.status).json({
-          configured: true,
-          error: String(data.message || 'Arkesel API rejected request'),
-          details: data,
-        });
-      }
-      gatewayResponses.push(data);
+      gatewayResponses.push(attempt.data);
+    }
+
+    let remainingCredits: number | undefined;
+    let smsLimit: number | undefined;
+
+    if (schoolId && schoolRowData && schoolAdminCtx) {
+      const currentCredits = Math.max(0, Number(schoolRowData.smsCredits ?? 0));
+      smsLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
+      remainingCredits = Math.max(0, currentCredits - neededCredits);
+      const nextUsed = Math.max(0, Number(schoolRowData.smsTotalUsed ?? 0)) + neededCredits;
+      const nowIso = new Date().toISOString();
+      const customApprovedNow =
+        !useSandbox &&
+        !fallbackApplied &&
+        activeSender.toUpperCase() === cleanSender.toUpperCase() &&
+        (!fallbackSender || activeSender.toUpperCase() !== fallbackSender.toUpperCase());
+
+      await schoolAdminCtx.adminClient
+        .from('schools')
+        .update({
+          data: {
+            ...schoolRowData,
+            smsCredits: remainingCredits,
+            smsLimit,
+            smsTotalUsed: nextUsed,
+            ...(customApprovedNow && schoolRowData.smsSenderStatus !== 'approved'
+              ? {
+                  smsSenderStatus: 'approved',
+                  smsSenderApprovedName: activeSender,
+                  smsSenderApprovedAt: nowIso,
+                  smsSenderApprovalAck: false,
+                  smsSenderMessage: `"${activeSender}" is approved and delivering live SMS on Arkesel.`,
+                }
+              : {}),
+            updatedAt: nowIso,
+          },
+          updated_at: nowIso,
+        })
+        .eq('id', schoolId);
     }
 
     return res.json({
@@ -406,6 +1132,15 @@ app.post('/api/sms/send', async (req, res) => {
       sandbox: useSandbox,
       status: 'delivered',
       dispatchedCount: dispatchItems.length,
+      creditsUsed: neededCredits,
+      remainingCredits,
+      smsLimit,
+      requestedSenderId: cleanSender,
+      senderIdUsed: activeSender,
+      fallbackApplied,
+      notice: fallbackApplied
+        ? `Custom Sender ID "${cleanSender}" is not yet approved on Arkesel, so SMS was delivered using the platform's approved Sender ID "${activeSender}".`
+        : undefined,
       gatewayResponse: gatewayResponses,
     });
   } catch (err) {
@@ -416,7 +1151,7 @@ app.post('/api/sms/send', async (req, res) => {
   }
 });
 
-// Payment Gateway Initiation (Paystack / Hubtel / MTN Mobile Money)
+// Payment Gateway Initiation (School fee collection uses School Admin's keys; platform billing uses Super Admin's keys)
 app.post('/api/payments/initiate', async (req, res) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`pay:${ip}`, 30, 60000)) {
@@ -424,6 +1159,9 @@ app.post('/api/payments/initiate', async (req, res) => {
   }
 
   const {
+    schoolId,
+    studentId,
+    context,
     method,
     amount,
     currency,
@@ -434,6 +1172,9 @@ app.post('/api/payments/initiate', async (req, res) => {
     description,
     hubtelPosId,
   } = req.body as {
+    schoolId?: string;
+    studentId?: string;
+    context?: 'school_fees' | 'platform_billing';
     method?: string;
     amount?: number;
     currency?: string;
@@ -449,241 +1190,88 @@ app.post('/api/payments/initiate', async (req, res) => {
     return res.status(400).json({ error: 'method, positive amount, and unique reference are required.' });
   }
 
-  const numericAmount = Number(amount);
+  const effectiveContext: 'school_fees' | 'platform_billing' =
+    context === 'platform_billing' ? 'platform_billing' : schoolId ? 'school_fees' : 'platform_billing';
+
+  let adminClient: ReturnType<typeof getSupabaseAdminClient>['client'];
+  if (effectiveContext === 'school_fees') {
+    if (!schoolId) {
+      return res.status(400).json({ error: 'schoolId is required for school fee payments.' });
+    }
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const memberCheck = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberCheck.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required to initiate fee payments.' });
+    }
+    const roleStr = String(memberCheck.role || '');
+    if (FEE_FINANCE_ROLES.has(roleStr)) {
+      // School admins and finance officers can initiate fee collection for students in this school
+    } else if (roleStr === 'Parent' || roleStr === 'Student') {
+      const targetStudentId = typeof studentId === 'string' ? studentId.trim() : '';
+      const linked = memberCheck.linkedStudentIds || [];
+      if (!targetStudentId || !linked.includes(targetStudentId)) {
+        return res.status(403).json({ error: 'Parents and Students may only initiate fee payments for their own linked student record.' });
+      }
+    } else {
+      return res.status(403).json({ error: 'Only School Administrators, Finance staff, or linked fee payers may initiate school fee payments.' });
+    }
+    adminClient = ctx.adminClient;
+  } else {
+    adminClient = getSupabaseAdminClient().client;
+  }
+
   const cleanRef = String(reference).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   if (!cleanRef) {
     return res.status(400).json({ error: 'Valid alphanumeric transaction reference is required.' });
   }
-  const baseOrigin = getSafeBaseOrigin(req);
 
-  // Paystack (supports Card + Mobile Money networks including MTN, Telecel Cash, AT Money via hosted checkout)
-  if (method === 'Paystack' || method === 'Telecel Cash' || method === 'AT Money') {
-    const secret = process.env.PAYSTACK_SECRET_KEY;
-    if (!secret) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['PAYSTACK_SECRET_KEY'],
-        error: `${method} online checkout requires PAYSTACK_SECRET_KEY in server environment secrets.`,
-      });
-    }
-    try {
-      const channels =
-        method === 'Telecel Cash' || method === 'AT Money'
-          ? ['mobile_money']
-          : ['card', 'mobile_money', 'bank', 'bank_transfer'];
+  try {
+    const creds = await resolvePaymentGatewayCredentials({
+      context: effectiveContext,
+      schoolId,
+      adminClient,
+      fallbackHubtelPosId: hubtelPosId,
+    });
 
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${secret}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: email && email.includes('@') ? email : 'billing@edugap.app',
-          amount: Math.round(numericAmount * 100),
-          currency: (currency || 'GHS').toUpperCase(),
-          reference: cleanRef,
-          channels,
-          callback_url: `${baseOrigin}/?payment_ref=${encodeURIComponent(cleanRef)}&gateway=Paystack`,
-          metadata: {
-            schoolCode,
-            phone,
-            selectedMethod: method,
-          },
-        }),
-      });
-      const payload = (await response.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: { authorization_url?: string; access_code?: string; reference?: string };
-      };
-      if (!response.ok || !payload.status) {
-        return res.status(response.ok ? 400 : response.status).json({
-          configured: true,
-          gateway: method,
-          error: payload.message || 'Paystack rejected payment initialization.',
-          payload,
-        });
-      }
-      return res.status(200).json({
-        configured: true,
-        gateway: method,
-        provider: 'Paystack',
-        sandboxMode: secret.startsWith('sk_test_'),
-        reference: payload.data?.reference || cleanRef,
-        providerReference: payload.data?.reference || cleanRef,
-        authorizationUrl: payload.data?.authorization_url || '',
-        checkoutUrl: payload.data?.authorization_url || '',
-        accessCode: payload.data?.access_code || '',
-        status: 'pending_verification',
-        payload,
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Paystack gateway unreachable' });
-    }
+    const result = await initiateGatewayPayment({
+      creds,
+      method,
+      amount: Number(amount),
+      currency: currency || 'GHS',
+      email,
+      phone,
+      reference: cleanRef,
+      schoolCode,
+      description: description || `School Fee Payment (${schoolCode || 'EDUGAP'})`,
+      baseOrigin: getSafeBaseOrigin(req),
+      missingPrefix:
+        effectiveContext === 'school_fees'
+          ? 'School Administrator must configure this payment gateway in Settings'
+          : 'Platform payment gateway is not configured',
+    });
+    return res.status(result.httpStatus).json(result.body);
+  } catch (err) {
+    return res.status(502).json({ error: err instanceof Error ? err.message : 'Payment gateway unreachable' });
   }
-
-  // Hubtel Online Checkout API
-  if (method === 'Hubtel') {
-    const clientId = process.env.HUBTEL_CLIENT_ID;
-    const clientSecret = process.env.HUBTEL_CLIENT_SECRET;
-    if (!clientId || !clientSecret) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['HUBTEL_CLIENT_ID', 'HUBTEL_CLIENT_SECRET'],
-        error: 'Hubtel requires HUBTEL_CLIENT_ID and HUBTEL_CLIENT_SECRET in server environment secrets.',
-      });
-    }
-    const merchantAccount = (hubtelPosId || process.env.HUBTEL_POS_SALES_ID || '').trim();
-    if (!merchantAccount) {
-      return res.status(400).json({
-        configured: true,
-        gateway: 'Hubtel',
-        error: 'Hubtel Merchant POS Sales ID is required. Configure it in School Settings (Hubtel POS Sales ID) or HUBTEL_POS_SALES_ID.',
-      });
-    }
-    try {
-      const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-      const hubtelPayload = {
-        totalAmount: Number(numericAmount.toFixed(2)),
-        description: (description || `School Fee Payment (${schoolCode || 'EDUGAP'})`).slice(0, 140),
-        callbackUrl: `${baseOrigin}/api/payments/hubtel-callback`,
-        returnUrl: `${baseOrigin}/?payment_ref=${encodeURIComponent(cleanRef)}&gateway=Hubtel`,
-        cancellationUrl: `${baseOrigin}/?payment_cancelled=${encodeURIComponent(cleanRef)}`,
-        merchantAccountNumber: merchantAccount,
-        clientReference: cleanRef.slice(0, 32),
-      };
-      const response = await fetch('https://payproxyapi.hubtel.com/items/initiate', {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(hubtelPayload),
-      });
-      const data = (await response.json()) as {
-        responseCode?: string;
-        status?: string;
-        message?: string;
-        data?: { checkoutUrl?: string; checkoutDirectUrl?: string; checkoutId?: string; clientReference?: string };
-      };
-      if (!response.ok || (data.responseCode && data.responseCode !== '0000')) {
-        return res.status(response.ok ? 400 : response.status).json({
-          configured: true,
-          gateway: 'Hubtel',
-          error: data.message || 'Hubtel Checkout initiation failed.',
-          details: data,
-        });
-      }
-      return res.status(200).json({
-        configured: true,
-        gateway: 'Hubtel',
-        provider: 'Hubtel',
-        reference: cleanRef.slice(0, 32),
-        providerReference: data.data?.checkoutId || cleanRef.slice(0, 32),
-        checkoutUrl: data.data?.checkoutUrl || data.data?.checkoutDirectUrl || '',
-        checkoutDirectUrl: data.data?.checkoutDirectUrl || '',
-        status: 'pending_verification',
-        payload: data,
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Hubtel gateway unreachable' });
-    }
-  }
-
-  // MTN Mobile Money Collections API v1.0 (Request-to-Pay)
-  if (method === 'MTN Mobile Money') {
-    const momo = getMtnMomoConfig();
-    if (!momo.subKey || !momo.apiUser || !momo.apiKey) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['MTN_MOMO_SUBSCRIPTION_KEY', 'MTN_MOMO_API_USER', 'MTN_MOMO_API_KEY'],
-        error: 'MTN Mobile Money API requires MTN_MOMO_SUBSCRIPTION_KEY, MTN_MOMO_API_USER, and MTN_MOMO_API_KEY in server environment secrets.',
-      });
-    }
-
-    const payerMsisdn = normalizeMomoMsisdn(phone || '');
-    if (payerMsisdn.length < 9 || payerMsisdn.length > 15) {
-      return res.status(400).json({
-        configured: true,
-        gateway: 'MTN Mobile Money',
-        error: 'A valid payer mobile money phone number (MSISDN) is required to send an MTN MoMo prompt.',
-      });
-    }
-
-    try {
-      const tokenRes = await fetchMtnMomoAccessToken();
-      if (!tokenRes.ok || !tokenRes.accessToken) {
-        return res.status(tokenRes.statusCode || 502).json({
-          configured: true,
-          gateway: 'MTN Mobile Money',
-          error: tokenRes.error || 'MTN MoMo authentication failed.',
-        });
-      }
-
-      const momoReferenceId = crypto.randomUUID();
-      // MTN MoMo official Sandbox mandates EUR currency; Production uses local currency (e.g., GHS)
-      const requestCurrency = momo.isSandbox ? 'EUR' : (currency || 'GHS').toUpperCase();
-
-      const rtpResponse = await fetch(`${momo.baseUrl}/collection/v1_0/requesttopay`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${tokenRes.accessToken}`,
-          'X-Reference-Id': momoReferenceId,
-          'X-Target-Environment': momo.environment,
-          'Ocp-Apim-Subscription-Key': momo.subKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: numericAmount.toFixed(2),
-          currency: requestCurrency,
-          externalId: cleanRef,
-          payer: {
-            partyIdType: 'MSISDN',
-            partyId: payerMsisdn,
-          },
-          payerMessage: (description || `School Fees ${schoolCode || 'EDUGAP'}`).slice(0, 120),
-          payeeNote: `EDUGAP Ref ${cleanRef}`.slice(0, 120),
-        }),
-      });
-
-      if (rtpResponse.status !== 202 && !rtpResponse.ok) {
-        const errBody = await rtpResponse.text();
-        return res.status(rtpResponse.status).json({
-          configured: true,
-          gateway: 'MTN Mobile Money',
-          error: `MTN MoMo Request-to-Pay rejected (${rtpResponse.status}): ${errBody || 'Unknown error'}`,
-        });
-      }
-
-      return res.status(200).json({
-        configured: true,
-        gateway: 'MTN Mobile Money',
-        provider: 'MTN MoMo',
-        sandboxMode: momo.isSandbox,
-        environment: momo.environment,
-        currencyUsed: requestCurrency,
-        reference: cleanRef,
-        providerReference: momoReferenceId,
-        status: 'pending_verification',
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'MTN MoMo gateway unreachable' });
-    }
-  }
-
-  return res.status(400).json({ error: 'Unsupported gateway method for remote initiation.' });
 });
 
-// Server-side Payment Verification (Paystack, Hubtel, MTN Mobile Money — never trust client alone)
+// Server-side Payment Verification (Paystack, Hubtel, MTN Mobile Money)
 app.post('/api/payments/verify', async (req, res) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`verify:${ip}`, 45, 60000)) {
     return res.status(429).json({ error: 'Too many verification requests.' });
   }
 
-  const { method, reference, providerReference, hubtelPosId } = req.body as {
+  const { schoolId, studentId, context, method, reference, providerReference, hubtelPosId } = req.body as {
+    schoolId?: string;
+    studentId?: string;
+    context?: 'school_fees' | 'platform_billing';
     method?: string;
     reference?: string;
     providerReference?: string;
@@ -694,198 +1282,80 @@ app.post('/api/payments/verify', async (req, res) => {
     return res.status(400).json({ error: 'method and reference are required.' });
   }
 
-  // Paystack (and Paystack-routed Mobile Money wallets)
-  if (method === 'Paystack' || method === 'Telecel Cash' || method === 'AT Money') {
-    const secret = process.env.PAYSTACK_SECRET_KEY;
-    if (!secret) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['PAYSTACK_SECRET_KEY'],
-        error: 'PAYSTACK_SECRET_KEY is required on the server to verify Paystack references.',
-      });
-    }
-    try {
-      const targetRef = providerReference || reference;
-      const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(targetRef)}`, {
-        headers: { Authorization: `Bearer ${secret}` },
-      });
-      const payload = (await response.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: {
-          status?: string;
-          amount?: number;
-          currency?: string;
-          channel?: string;
-          paid_at?: string;
-          gateway_response?: string;
-        };
-      };
-      const rawState = (payload.data?.status || '').toLowerCase();
-      const verified = Boolean(payload.status && rawState === 'success');
-      const transactionStatus = verified
-        ? 'verified'
-        : rawState === 'failed' || rawState === 'reversed'
-          ? 'failed'
-          : 'pending';
+  const effectiveContext: 'school_fees' | 'platform_billing' =
+    context === 'platform_billing' ? 'platform_billing' : schoolId ? 'school_fees' : 'platform_billing';
 
-      return res.json({
-        configured: true,
-        gateway: method,
-        verified,
-        transactionStatus,
-        reference,
-        providerReference: targetRef,
-        amountPaid: payload.data?.amount ? Number((payload.data.amount / 100).toFixed(2)) : undefined,
-        currency: payload.data?.currency,
-        gatewayMessage: payload.data?.gateway_response || payload.message || rawState,
-        gatewayData: payload.data || null,
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Paystack verification failed' });
+  let adminClient: ReturnType<typeof getSupabaseAdminClient>['client'];
+  if (effectiveContext === 'school_fees') {
+    if (!schoolId) {
+      return res.status(400).json({ error: 'schoolId is required for school fee payment verification.' });
     }
-  }
-
-  // Hubtel Transaction Status Check
-  if (method === 'Hubtel') {
-    const clientId = process.env.HUBTEL_CLIENT_ID;
-    const clientSecret = process.env.HUBTEL_CLIENT_SECRET;
-    if (!clientId || !clientSecret) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['HUBTEL_CLIENT_ID', 'HUBTEL_CLIENT_SECRET'],
-        error: 'HUBTEL_CLIENT_ID and HUBTEL_CLIENT_SECRET are required to verify Hubtel transactions.',
-      });
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const memberCheck = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberCheck.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required to verify school fee payments.' });
     }
-    const merchantAccount = (hubtelPosId || process.env.HUBTEL_POS_SALES_ID || '').trim();
-    if (!merchantAccount) {
-      return res.status(400).json({
-        configured: true,
-        error: 'Hubtel Merchant POS Sales ID is required in School Settings or HUBTEL_POS_SALES_ID to check status.',
-      });
-    }
-    try {
-      const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-      const url = `https://api-txnstatus.hubtel.com/transactions/${encodeURIComponent(merchantAccount)}/status?clientReference=${encodeURIComponent(reference.slice(0, 32))}`;
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-          Accept: 'application/json',
-        },
-      });
-      const payload = (await response.json()) as {
-        responseCode?: string;
-        message?: string;
-        data?: { status?: string; amount?: number; externalTransactionId?: string };
-      };
-      const rawStatus = (payload.data?.status || '').toLowerCase();
-      const verified = rawStatus === 'paid' || rawStatus === 'success';
-      const transactionStatus = verified
-        ? 'verified'
-        : rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'refunded'
-          ? 'failed'
-          : 'pending';
-
-      return res.status(response.ok ? 200 : response.status).json({
-        configured: true,
-        gateway: 'Hubtel',
-        verified,
-        transactionStatus,
-        reference,
-        amountPaid: payload.data?.amount,
-        gatewayMessage: payload.data?.status || payload.message || 'Status queried',
-        gatewayData: payload.data || payload,
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Hubtel verification failed' });
-    }
-  }
-
-  // MTN Mobile Money Collections Transaction Status Check
-  if (method === 'MTN Mobile Money') {
-    const momo = getMtnMomoConfig();
-    if (!momo.subKey || !momo.apiUser || !momo.apiKey) {
-      return res.status(412).json({
-        configured: false,
-        missingEnv: ['MTN_MOMO_SUBSCRIPTION_KEY', 'MTN_MOMO_API_USER', 'MTN_MOMO_API_KEY'],
-        error: 'MTN MoMo credentials are required on the server to verify MoMo transactions.',
-      });
-    }
-
-    const momoRef = (providerReference || reference).trim();
-    try {
-      const tokenRes = await fetchMtnMomoAccessToken();
-      if (!tokenRes.ok || !tokenRes.accessToken) {
-        return res.status(tokenRes.statusCode || 502).json({
-          configured: true,
-          error: tokenRes.error || 'Failed to obtain MTN MoMo access token.',
-        });
+    const roleStr = String(memberCheck.role || '');
+    if (FEE_FINANCE_ROLES.has(roleStr)) {
+      // School admins and finance officers can verify fee transactions for this school
+    } else if (roleStr === 'Parent' || roleStr === 'Student') {
+      let targetStudentId = typeof studentId === 'string' ? studentId.trim() : '';
+      if (!targetStudentId && ctx.adminClient) {
+        const { data: payRow } = await ctx.adminClient
+          .from('payments')
+          .select('student_id')
+          .eq('school_id', schoolId)
+          .eq('reference', reference)
+          .maybeSingle();
+        if (payRow?.student_id) targetStudentId = String(payRow.student_id);
       }
-
-      const response = await fetch(
-        `${momo.baseUrl}/collection/v1_0/requesttopay/${encodeURIComponent(momoRef)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${tokenRes.accessToken}`,
-            'X-Target-Environment': momo.environment,
-            'Ocp-Apim-Subscription-Key': momo.subKey,
-          },
-        }
-      );
-      const data = (await response.json()) as {
-        status?: string;
-        amount?: string;
-        currency?: string;
-        financialTransactionId?: string;
-        reason?: string;
-        message?: string;
-      };
-      if (!response.ok) {
-        return res.status(response.status).json({
-          configured: true,
-          verified: false,
-          transactionStatus: 'pending',
-          error: data.message || `MTN MoMo status lookup returned ${response.status}. Ensure UUID X-Reference-Id is passed.`,
-          gatewayData: data,
-        });
+      const linked = memberCheck.linkedStudentIds || [];
+      if (!targetStudentId || !linked.includes(targetStudentId)) {
+        return res.status(403).json({ error: 'Parents and Students may only verify fee payments for their own linked student record.' });
       }
-
-      const rawStatus = (data.status || '').toUpperCase();
-      const verified = rawStatus === 'SUCCESSFUL';
-      const transactionStatus = verified
-        ? 'verified'
-        : rawStatus === 'FAILED' || rawStatus === 'REJECTED' || rawStatus === 'TIMEOUT'
-          ? 'failed'
-          : 'pending';
-
-      return res.json({
-        configured: true,
-        gateway: 'MTN Mobile Money',
-        environment: momo.environment,
-        verified,
-        transactionStatus,
-        reference,
-        providerReference: momoRef,
-        amountPaid: data.amount ? Number(data.amount) : undefined,
-        currency: data.currency,
-        financialTransactionId: data.financialTransactionId,
-        gatewayMessage: data.reason || rawStatus || 'Pending customer approval',
-        gatewayData: data,
-      });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'MTN MoMo verification failed' });
+    } else {
+      return res.status(403).json({ error: 'Only School Administrators, Finance staff, or linked fee payers may verify school fee payments.' });
     }
+    adminClient = ctx.adminClient;
+  } else {
+    adminClient = getSupabaseAdminClient().client;
   }
 
-  return res.status(412).json({
-    configured: false,
-    error: `Server-side gateway credentials for ${method} are not configured.`,
-  });
+  try {
+    const creds = await resolvePaymentGatewayCredentials({
+      context: effectiveContext,
+      schoolId,
+      adminClient,
+      fallbackHubtelPosId: hubtelPosId,
+    });
+    const result = await verifyGatewayPayment({
+      creds,
+      method,
+      reference,
+      providerReference,
+    });
+    return res.status(result.httpStatus).json(result.body);
+  } catch (err) {
+    return res.status(502).json({ error: err instanceof Error ? err.message : 'Payment verification failed' });
+  }
 });
 
-// Paystack Webhook Signature Verification
-app.post('/api/payments/webhook', (req, res) => {
-  const secret = process.env.PAYSTACK_SECRET_KEY;
+// Paystack Webhook Signature Verification (supports optional ?schoolId=... for school-scoped fee webhooks)
+app.post('/api/payments/webhook', async (req, res) => {
+  const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+  const adminRes = getSupabaseAdminClient();
+  const creds = await resolvePaymentGatewayCredentials({
+    context: schoolId ? 'school_fees' : 'platform_billing',
+    schoolId: schoolId || undefined,
+    adminClient: adminRes.client,
+  });
+  const secret = creds.paystackSecretKey;
   if (!secret) {
     return res.status(412).json({ error: 'Webhook secret not configured.' });
   }
@@ -907,9 +1377,6 @@ app.post('/api/payments/webhook', (req, res) => {
 
 // Hubtel Callback Webhook Receiver
 app.post('/api/payments/hubtel-callback', (req, res) => {
-  if (!process.env.HUBTEL_CLIENT_ID || !process.env.HUBTEL_CLIENT_SECRET) {
-    return res.status(412).json({ error: 'Hubtel credentials not configured.' });
-  }
   const clientRef = typeof req.body?.Data?.ClientReference === 'string'
     ? req.body.Data.ClientReference
     : typeof req.body?.data?.clientReference === 'string'
@@ -923,9 +1390,6 @@ app.post('/api/payments/hubtel-callback', (req, res) => {
 
 // MTN MoMo Async Callback Receiver
 app.post('/api/payments/momo-callback', (req, res) => {
-  if (!process.env.MTN_MOMO_SUBSCRIPTION_KEY) {
-    return res.status(412).json({ error: 'MTN MoMo subscription key not configured.' });
-  }
   const externalId = typeof req.body?.externalId === 'string' ? req.body.externalId : undefined;
   const status = typeof req.body?.status === 'string' ? req.body.status : undefined;
   return res.json({ received: true, externalId, status });

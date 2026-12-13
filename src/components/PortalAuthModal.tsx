@@ -2,19 +2,22 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
-  Building2,
   CheckCircle2,
+  Crown,
   GraduationCap,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { extractInviteCode, getPublicInviteMeta } from '../services/edugapService';
+import type { PublicInviteMeta } from '../types/edugap';
 import { Button, Input, Modal } from './ui/Primitives';
 
-export type PortalLoginRole = 'School Administrator' | 'Teacher' | 'Parent' | 'Student';
+export type PortalLoginRole = 'Owner' | 'School Administrator' | 'Teacher' | 'Parent' | 'Student';
 export type AuthMethod = 'email';
 export type EmailAuthMode = 'signin' | 'signup' | 'reset';
 
@@ -44,6 +47,7 @@ interface PortalAuthModalProps {
   onAuthenticate: (opts: PortalAuthSubmitOpts) => Promise<void>;
   onCheckVerification?: () => Promise<void>;
   onResendVerification?: () => Promise<void>;
+  onSwitchToSignIn?: () => void;
   onSwitchAccount?: () => Promise<void>;
   onOpenPatronageInquiry?: () => void;
 }
@@ -52,38 +56,79 @@ const ROLE_CARDS: {
   role: PortalLoginRole;
   title: string;
   desc: string;
+  inactiveNote: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   {
+    role: 'Owner',
+    title: 'Sign in as Owner',
+    desc: 'Platform Owner console for school approvals, pricing, SMS keys & tenant oversight.',
+    inactiveNote: 'Use Owner portal login without an invite link',
+    icon: Crown,
+  },
+  {
+    role: 'School Administrator',
+    title: 'School Administrator',
+    desc: 'Full school workspace access via the link sent to your Email & SMS.',
+    inactiveNote: 'Sign in via Email / SMS link',
+    icon: ShieldCheck,
+  },
+  {
     role: 'Teacher',
     title: 'Teacher / Staff',
-    desc: 'Access assigned classes, subjects & staff chat.',
+    desc: 'Scoped access to assigned classes, subjects & staff chat via Admin link.',
+    inactiveNote: 'Sign in via Admin Email / SMS link',
     icon: BookOpen,
   },
   {
     role: 'Parent',
     title: 'Parent / Guardian',
-    desc: 'View your own child(ren), fees, results & complaints.',
+    desc: 'Child-only grades, attendance & fee access via Email / SMS link.',
+    inactiveNote: 'Sign in via Parent Email / SMS link',
     icon: Users,
   },
   {
     role: 'Student',
     title: 'Student',
-    desc: 'View timetable, learning materials, quizzes & grades.',
+    desc: 'Personal timetable, assignments & grades via school invite link.',
+    inactiveNote: 'Sign in via Student link',
     icon: GraduationCap,
   },
-  {
-    role: 'School Administrator',
-    title: 'School Administrator',
-    desc: 'Configure portals, academics, fees & issue invites.',
-    icon: ShieldCheck,
-  },
 ];
+
+function mapInviteHintToLoginRole(hint?: string): PortalLoginRole {
+  const clean = (hint || '').trim();
+  if (
+    clean === 'School Administrator' ||
+    clean === 'School Proprietor' ||
+    clean === 'Headteacher/Principal'
+  ) {
+    return 'School Administrator';
+  }
+  if (clean === 'Parent') return 'Parent';
+  if (clean === 'Student') return 'Student';
+  if (
+    clean === 'Teacher' ||
+    clean === 'Class Teacher' ||
+    clean === 'Accountant' ||
+    clean === 'Bursar' ||
+    clean === 'Assistant Administrator' ||
+    clean === 'Human Resource Manager' ||
+    clean === 'Examination Officer' ||
+    clean === 'Librarian' ||
+    clean === 'Storekeeper' ||
+    clean === 'Transport Manager' ||
+    clean === 'Non-Teaching Staff'
+  ) {
+    return 'Teacher';
+  }
+  return 'Teacher';
+}
 
 export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   open,
   onClose,
-  initialRole = 'Parent',
+  initialRole = 'Owner',
   pendingInviteId = '',
   isSignedIn,
   isEmailVerified = false,
@@ -95,6 +140,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   onAuthenticate,
   onCheckVerification,
   onResendVerification,
+  onSwitchToSignIn,
   onSwitchAccount,
   onOpenPatronageInquiry,
 }) => {
@@ -105,6 +151,32 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
 
+  const [ownerAccountExists, setOwnerAccountExists] = useState<boolean | null>(null);
+  const [ownerEmailHint, setOwnerEmailHint] = useState('');
+  const [inviteMeta, setInviteMeta] = useState<PublicInviteMeta | null>(null);
+  const [inviteChecking, setInviteChecking] = useState(false);
+  const [inviteLookupError, setInviteLookupError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    fetch('/api/supabase/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ownerAccountExists?: boolean; ownerEmail?: string } | null) => {
+        if (!active || !data) return;
+        if (typeof data.ownerAccountExists === 'boolean') {
+          setOwnerAccountExists(data.ownerAccountExists);
+        }
+        if (data.ownerEmail) {
+          setOwnerEmailHint(data.ownerEmail);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (pendingInviteId) {
       setInviteInput(pendingInviteId);
@@ -112,16 +184,104 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   }, [pendingInviteId]);
 
   useEffect(() => {
-    setSelectedRole(initialRole);
-  }, [initialRole]);
+    const token = extractInviteCode(inviteInput);
+    if (!token) {
+      setInviteMeta(null);
+      setInviteLookupError('');
+      setInviteChecking(false);
+      setSelectedRole('Owner');
+      return;
+    }
 
-  const hasInviteCode = Boolean(inviteInput.trim());
+    let active = true;
+    setInviteChecking(true);
+    setInviteLookupError('');
+    getPublicInviteMeta(token)
+      .then((meta) => {
+        if (!active) return;
+        if (!meta) {
+          setInviteMeta(null);
+          setInviteLookupError('Invitation code or link not found. Check the link from your Email or SMS.');
+          setSelectedRole('Owner');
+          return;
+        }
+        if (meta.inviteType === 'staff_join_link') {
+          setInviteMeta(null);
+          setInviteLookupError('This is a staff application form link. Open /join-school/' + meta.id + ' in your browser.');
+          setSelectedRole('Owner');
+          return;
+        }
+        if (meta.status === 'revoked') {
+          setInviteMeta(null);
+          setInviteLookupError('This portal link has been revoked by your School Administrator.');
+          setSelectedRole('Owner');
+          return;
+        }
+        if (
+          meta.status === 'pending' &&
+          meta.expiresAt &&
+          new Date(meta.expiresAt).getTime() < Date.now()
+        ) {
+          setInviteMeta(null);
+          setInviteLookupError('This portal invitation link has expired. Ask your administrator for a fresh link.');
+          setSelectedRole('Owner');
+          return;
+        }
+        setInviteMeta(meta);
+        setInviteLookupError('');
+        setSelectedRole(mapInviteHintToLoginRole(meta.role));
+        if (meta.status === 'claimed') {
+          setEmailMode((prev) => (prev === 'signup' ? 'signin' : prev));
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setInviteMeta(null);
+        setInviteLookupError('Unable to verify portal invitation link right now.');
+      })
+      .finally(() => {
+        if (active) setInviteChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [inviteInput]);
+
+  useEffect(() => {
+    if (!inviteMeta) {
+      setSelectedRole('Owner');
+    }
+  }, [initialRole, inviteMeta]);
+
+  // Single-owner lockout: if Owner is selected and an owner already exists, disallow Create Account mode
+  useEffect(() => {
+    if (!inviteMeta && selectedRole === 'Owner' && ownerAccountExists !== false && emailMode === 'signup') {
+      setEmailMode('signin');
+    }
+  }, [inviteMeta, selectedRole, ownerAccountExists, emailMode]);
+
+  const validInviteToken = inviteMeta ? extractInviteCode(inviteInput) : '';
+  const hasValidInvite = Boolean(inviteMeta && validInviteToken);
   const readyVerifiedSession = isSignedIn && isEmailVerified;
+  const allowCreateAccount = hasValidInvite
+    ? inviteMeta?.status === 'pending'
+    : ownerAccountExists === false;
 
-  const triggerSubmit = (intent: 'signin' | 'claim_invite' | 'register_school') => {
+  const isRoleActive = (role: PortalLoginRole): boolean => {
+    if (hasValidInvite && inviteMeta) {
+      return role === mapInviteHintToLoginRole(inviteMeta.role);
+    }
+    return role === 'Owner';
+  };
+
+  const canSubmit = !inviteChecking && (hasValidInvite || selectedRole === 'Owner');
+
+  const triggerSubmit = (intent: 'signin' | 'claim_invite') => {
+    if (!canSubmit) return;
     onAuthenticate({
       selectedRole,
-      inviteCode: inviteInput.trim() || undefined,
+      inviteCode: hasValidInvite ? validInviteToken : undefined,
       intent,
       authMethod: 'email',
       emailMode,
@@ -131,24 +291,35 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     });
   };
 
-  const primaryIntent: 'signin' | 'claim_invite' = hasInviteCode ? 'claim_invite' : 'signin';
+  const primaryIntent: 'signin' | 'claim_invite' = hasValidInvite ? 'claim_invite' : 'signin';
 
   const getPrimaryLabel = () => {
     if (loading) return 'Verifying...';
     if (readyVerifiedSession) {
-      return hasInviteCode ? `Activate ${selectedRole} Invite` : `Enter as ${selectedRole}`;
+      return hasValidInvite
+        ? `Open ${inviteMeta?.role || selectedRole} Portal`
+        : 'Sign in as Owner';
     }
     if (emailMode === 'reset') return 'Send Password Reset Email';
     if (emailMode === 'signup') return 'Create Account & Verify Email';
-    return hasInviteCode ? 'Sign In & Activate Invite' : `Sign In (${selectedRole})`;
+    if (hasValidInvite) {
+      return inviteMeta?.status === 'claimed'
+        ? `Sign In (${inviteMeta.role || selectedRole})`
+        : `Sign In & Activate ${inviteMeta?.role || selectedRole}`;
+    }
+    return 'Sign in as Owner';
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={pendingInviteId ? 'Complete Portal Sign-Up Invitation' : 'Sign In to EDUGAP School Portal'}
-      subtitle="Select your portal role, activate an invite code, or sign in with your verified Supabase account"
+      title={hasValidInvite ? `EDUGAP Portal Sign-In · ${inviteMeta?.schoolName}` : 'EDUGAP Sign-In'}
+      subtitle={
+        hasValidInvite
+          ? `Personal link verified for ${inviteMeta?.role || selectedRole} access.`
+          : 'Sign in as the Application Owner, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
+      }
       maxWidth="max-w-2xl"
       compact
     >
@@ -159,42 +330,72 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           </div>
         )}
 
-        {pendingInviteId && (
+        {hasValidInvite && inviteMeta && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200 flex items-start gap-2.5">
             <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold">Portal Invitation Detected:</span>{' '}
-              <span className="font-mono font-bold">{pendingInviteId}</span> — sign in or create your account below to open your portal.
+              <span className="font-semibold">
+                {inviteMeta.status === 'claimed' ? 'Verified Portal Sign-In Link:' : 'Verified Portal Activation Link:'}
+              </span>{' '}
+              <span className="font-mono font-bold">{inviteMeta.id}</span> for{' '}
+              <strong>{inviteMeta.schoolName}</strong> ({inviteMeta.role || selectedRole}).
             </div>
           </div>
         )}
 
-        {/* Role Selector */}
+        {/* Role Selector: Owner active by default; School Admin / Teacher / Parent / Student inactive unless via personal Email/SMS link */}
         <div>
-          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-            1. Choose Your Portal Role
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              1. Portal Access Role
+            </label>
+            {!hasValidInvite && (
+              <span className="text-[11px] text-slate-500">
+                School Admins, Teachers &amp; Parents sign in strictly via their Email/SMS link
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {ROLE_CARDS.map((item) => {
-              const active = selectedRole === item.role;
+              const enabled = isRoleActive(item.role);
+              const active = selectedRole === item.role && enabled;
+              const spanFull = item.role === 'Owner';
               return (
                 <button
                   key={item.role}
                   type="button"
-                  onClick={() => setSelectedRole(item.role)}
-                  className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'border-emerald-800 bg-emerald-50/70 dark:border-emerald-500 dark:bg-emerald-950/30'
-                      : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40'
+                  disabled={!enabled}
+                  onClick={() => {
+                    if (enabled) setSelectedRole(item.role);
+                  }}
+                  className={`${spanFull ? 'sm:col-span-2' : ''} flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                    !enabled
+                      ? 'border-slate-200 bg-slate-100/70 opacity-50 cursor-not-allowed dark:border-slate-800 dark:bg-slate-900/40'
+                      : active
+                        ? 'border-emerald-800 bg-emerald-50/70 cursor-pointer dark:border-emerald-500 dark:bg-emerald-950/30'
+                        : 'border-slate-200 hover:bg-slate-50 cursor-pointer dark:border-slate-800 dark:hover:bg-slate-800/40'
                   }`}
                 >
-                  <item.icon
-                    className={`h-4 w-4 shrink-0 mt-0.5 ${
-                      active ? 'text-emerald-800 dark:text-emerald-400' : 'text-slate-400'
-                    }`}
-                  />
-                  <div>
-                    <div className="text-sm font-semibold text-slate-950 dark:text-white leading-tight">{item.title}</div>
+                  {enabled ? (
+                    <item.icon
+                      className={`h-4 w-4 shrink-0 mt-0.5 ${
+                        active ? 'text-emerald-800 dark:text-emerald-400' : 'text-slate-400'
+                      }`}
+                    />
+                  ) : (
+                    <Lock className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-950 dark:text-white leading-tight">
+                        {item.title}
+                      </span>
+                      {!enabled && (
+                        <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                          {item.inactiveNote}
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">{item.desc}</p>
                   </div>
                 </button>
@@ -203,18 +404,24 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           </div>
         </div>
 
-        {/* Invitation Code / Link Box */}
+        {/* Invitation Link Box */}
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-            <KeyRound className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span>2. Invite Code or SMS Link (Optional for Returning Users)</span>
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <span className="flex items-center gap-2">
+              <KeyRound className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span>2. School Admin / Teacher / Parent Portal Link (Sent via Email &amp; SMS)</span>
+            </span>
+            {inviteChecking && <span className="text-[11px] font-normal text-slate-500">Checking link...</span>}
           </div>
           <Input
-            className="h-9 text-xs"
-            placeholder="Paste invite link (https://.../?invite=inv_...) or Invite Code (e.g. inv_...)"
+            className="h-9 text-xs font-mono"
+            placeholder="Paste your portal link (https://.../?invite=inv_...) to unlock School Admin, Teacher, or Parent sign-in"
             value={inviteInput}
             onChange={(e) => setInviteInput(e.target.value)}
           />
+          {inviteLookupError && (
+            <p className="text-[11px] text-red-700 dark:text-red-400">{inviteLookupError}</p>
+          )}
         </div>
 
         {/* Verification Notice */}
@@ -222,10 +429,13 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-2">
             <div className="flex items-start gap-2">
               <Mail className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
-              <div>
+              <div className="space-y-1">
                 <div className="font-semibold">Confirm Your Email Address to Unlock Portal Access</div>
-                <p className="mt-0.5 leading-snug">
+                <p className="leading-snug">
                   A verification email was sent to <span className="font-semibold">{signedInEmail || email}</span>. Open your inbox (and check Spam), click the confirmation link, then click <strong>I Have Verified — Continue</strong>.
+                </p>
+                <p className="text-[11px] leading-snug text-amber-900/90 dark:text-amber-300/90">
+                  Note: If clicking the email link opens a <code className="font-mono">localhost:3000</code> page, Supabase has already confirmed your email — return to this tab and click <strong>I Have Verified — Continue</strong> or <strong>Back to Sign In</strong>.
                 </p>
               </div>
             </div>
@@ -240,6 +450,18 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                   Resend Verification Email
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => {
+                  setEmailMode('signin');
+                  onSwitchToSignIn?.();
+                }}
+              >
+                Back to Sign In
+              </Button>
               {onSwitchAccount && (
                 <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={onSwitchAccount}>
                   <LogOut className="h-3.5 w-3.5" />
@@ -267,7 +489,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-1.5">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                3. Account Credentials (Email &amp; Password)
+                3. Account Credentials ({hasValidInvite ? `${inviteMeta?.role || selectedRole} Link` : 'Application Owner'})
               </span>
               <div className="flex items-center gap-3 text-xs">
                 <button
@@ -281,17 +503,19 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                 >
                   Sign In
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setEmailMode('signup')}
-                  className={`font-semibold cursor-pointer ${
-                    emailMode === 'signup'
-                      ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                  }`}
-                >
-                  Create Account
-                </button>
+                {allowCreateAccount && (
+                  <button
+                    type="button"
+                    onClick={() => setEmailMode('signup')}
+                    className={`font-semibold cursor-pointer ${
+                      emailMode === 'signup'
+                        ? 'text-emerald-800 dark:text-emerald-400 underline underline-offset-4'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setEmailMode('reset')}
@@ -307,7 +531,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {emailMode === 'signup' && (
+              {emailMode === 'signup' && allowCreateAccount && (
                 <Input
                   className="h-9 text-xs sm:col-span-2"
                   placeholder="Full Name (e.g. Kwame Mensah)"
@@ -318,7 +542,11 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               <Input
                 className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
                 type="email"
-                placeholder="Email address (e.g. admin@school.edu.gh)"
+                placeholder={
+                  !hasValidInvite && ownerEmailHint
+                    ? `Owner email (${ownerEmailHint})`
+                    : 'Email address (e.g. name@school.edu.gh)'
+                }
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -326,7 +554,13 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                 <Input
                   className="h-9 text-xs"
                   type="password"
-                  placeholder={emailMode === 'signup' ? 'Create password (min 6 chars)' : 'Password'}
+                  placeholder={
+                    emailMode === 'signup'
+                      ? 'Create password (min 6 chars)'
+                      : hasValidInvite
+                        ? 'Temporary or personal password'
+                        : 'Password'
+                  }
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
@@ -334,8 +568,14 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             </div>
             <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {emailMode === 'reset'
-                ? 'Enter your email address to receive a secure password reset link via Supabase Auth.'
-                : 'Works across all domains, Vercel deployments, and mobile devices with automatic tenant isolation.'}
+                ? 'Enter your email address to receive a secure password reset link.'
+                : hasValidInvite
+                  ? emailMode === 'signin'
+                    ? 'Enter your Email and the Temporary Password sent via SMS/Email (or your existing password) to sign in and activate your portal immediately. Switch to "Create Account" only if no password was provided.'
+                    : 'Create your own portal password and confirm your email address if you did not receive a temporary password.'
+                  : !hasValidInvite && ownerAccountExists
+                    ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
+                    : 'Verified portal sign-in with strict school and role isolation.'}
             </p>
           </div>
         ) : null}
@@ -357,22 +597,11 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            {selectedRole === 'School Administrator' && emailMode !== 'reset' ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={loading}
-                onClick={() => triggerSubmit('register_school')}
-              >
-                <Building2 className="h-4 w-4" />
-                Register New School Tenant
-              </Button>
-            ) : (
-              <div className="text-[11px] text-slate-500">
-                Supabase Auth &amp; Row Level Security protect child &amp; school records.
-              </div>
-            )}
+            <div className="text-[11px] text-slate-500">
+              {hasValidInvite
+                ? 'Link-authenticated school portal session.'
+                : 'Single-owner sign-in; schools & parents use their Email/SMS links.'}
+            </div>
             {onOpenPatronageInquiry && (
               <button
                 type="button"
@@ -392,7 +621,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               <Button
                 type="button"
                 size="sm"
-                disabled={loading}
+                disabled={loading || !canSubmit}
                 onClick={() => triggerSubmit(primaryIntent)}
               >
                 {getPrimaryLabel()}

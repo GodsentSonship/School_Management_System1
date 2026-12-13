@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { CalendarCheck, MessageSquare, QrCode, Send } from 'lucide-react';
+import { AlertCircle, CalendarCheck, Coins, MessageSquare, QrCode, RefreshCw, Send } from 'lucide-react';
 import type {
   AttendanceRecord,
   ClassRoom,
@@ -10,9 +10,15 @@ import type {
   SmsLog,
   Student,
 } from '../../types/edugap';
-import { createTenantRecord, sendSchoolSmsDispatch, updateSchoolProfile } from '../../services/edugapService';
+import {
+  createTenantRecord,
+  saveSchoolSmsSettings,
+  sendSchoolSmsDispatch,
+  syncSchoolSenderStatus,
+} from '../../services/edugapService';
 import { formatChildrenSummary, formatDate, getInitials, normalizePhoneKey } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
+import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 
 interface CommunicationAttendanceModuleProps {
   mode: 'sms' | 'attendance';
@@ -23,6 +29,7 @@ interface CommunicationAttendanceModuleProps {
   invoices: Invoice[];
   attendance: AttendanceRecord[];
   smsLogs: SmsLog[];
+  allowedTabs?: ('sms' | 'student_att' | 'staff_att' | 'qr')[];
 }
 
 const SMS_TEMPLATES = [
@@ -42,11 +49,27 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
   invoices,
   attendance,
   smsLogs,
+  allowedTabs,
 }) => {
-  const [tab, setTab] = useState<'sms' | 'student_att' | 'staff_att' | 'qr'>(
-    mode === 'sms' ? 'sms' : 'student_att'
+  const effectiveAllowedTabs = useMemo<('sms' | 'student_att' | 'staff_att' | 'qr')[]>(
+    () =>
+      allowedTabs && allowedTabs.length > 0
+        ? allowedTabs
+        : ['sms', 'student_att', 'staff_att', 'qr'],
+    [allowedTabs]
   );
+  const canUseSmsTab = effectiveAllowedTabs.includes('sms');
+  const [tab, setTab] = useState<'sms' | 'student_att' | 'staff_att' | 'qr'>(() => {
+    const preferred: 'sms' | 'student_att' | 'staff_att' | 'qr' = mode === 'sms' ? 'sms' : 'student_att';
+    return effectiveAllowedTabs.includes(preferred) ? preferred : effectiveAllowedTabs[0];
+  });
+  useEffect(() => {
+    if (!effectiveAllowedTabs.includes(tab)) {
+      setTab(effectiveAllowedTabs[0]);
+    }
+  }, [effectiveAllowedTabs, tab]);
   const [notice, setNotice] = useState('');
+  const [errorNotice, setErrorNotice] = useState('');
 
   // SMS State
   const [audience, setAudience] = useState<'all_parents' | 'teachers' | 'staff' | 'debtors' | 'class' | 'others'>('all_parents');
@@ -58,12 +81,89 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
   const [confirmSmsModal, setConfirmSmsModal] = useState(false);
   const [sendingSms, setSendingSms] = useState(false);
   const [includeAllChildrenDetails, setIncludeAllChildrenDetails] = useState(true);
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const [topUpTriggerReason, setTopUpTriggerReason] = useState('');
+  const [arkeselStatus, setArkeselStatus] = useState<{
+    checked: boolean;
+    configured: boolean;
+    sandbox: boolean;
+    defaultSenderId?: string;
+    balanceText?: string;
+    testing?: boolean;
+  }>({ checked: false, configured: true, sandbox: false });
+  const [syncingSender, setSyncingSender] = useState(false);
 
   useEffect(() => {
     if (school.smsSenderId) {
       setSenderId(school.smsSenderId);
     }
   }, [school.smsSenderId]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/integrations/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            arkesel?: boolean;
+            modes?: { arkeselSandbox?: boolean; arkeselDefaultSenderId?: string };
+          } | null
+        ) => {
+          if (!active || !data) return;
+          setArkeselStatus({
+            checked: true,
+            configured: Boolean(data.arkesel),
+            sandbox: Boolean(data.modes?.arkeselSandbox),
+            defaultSenderId: data.modes?.arkeselDefaultSenderId || '',
+          });
+        }
+      )
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleTestArkeselGateway = async () => {
+    setErrorNotice('');
+    setNotice('');
+    setArkeselStatus((prev) => ({ ...prev, testing: true }));
+    try {
+      const res = await fetch('/api/sms/balance');
+      const data = (await res.json()) as {
+        configured?: boolean;
+        ok?: boolean;
+        sandbox?: boolean;
+        error?: string;
+        balance?: { sms_balance?: unknown; main_balance?: unknown; message?: string };
+      };
+      if (!res.ok || data.configured === false || data.ok === false) {
+        setArkeselStatus({
+          checked: true,
+          configured: Boolean(data.configured),
+          sandbox: Boolean(data.sandbox),
+          testing: false,
+        });
+        setErrorNotice(data.error || 'Arkesel SMS gateway check failed.');
+        return;
+      }
+      const smsBal = data.balance?.sms_balance ?? data.balance?.main_balance ?? 'Connected';
+      setArkeselStatus({
+        checked: true,
+        configured: true,
+        sandbox: Boolean(data.sandbox),
+        balanceText: String(smsBal),
+        testing: false,
+      });
+      setNotice(
+        `Arkesel SMS gateway authenticated (${data.sandbox ? 'Sandbox Mode' : 'Live Mode'}). Account SMS units: ${String(smsBal)}.`
+      );
+    } catch (err) {
+      setArkeselStatus((prev) => ({ ...prev, testing: false }));
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to reach Arkesel SMS status endpoint.');
+    }
+  };
 
   // Attendance State
   const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
@@ -236,23 +336,52 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
   );
 
   const handleSaveSenderId = async () => {
+    setErrorNotice('');
+    setNotice('');
     const cleaned = senderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
     if (cleaned.replace(/\s+/g, '').length < 3) {
-      setNotice('Sender ID / school initials must be at least 3 alphanumeric characters.');
+      setErrorNotice('Sender ID / school initials must be at least 3 alphanumeric characters.');
       return;
     }
     setSavingSenderId(true);
     try {
-      await updateSchoolProfile(school.id, { smsSenderId: cleaned });
+      const res = await saveSchoolSmsSettings(school.id, { smsSenderId: cleaned });
       setSenderId(cleaned);
-      setNotice(`Saved "${cleaned}" as default School SMS Sender ID.`);
+      setNotice(
+        res.senderSync?.message ||
+          `Saved "${cleaned}" as default School SMS Sender ID and synced with Arkesel.`
+      );
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to save Sender ID.');
     } finally {
       setSavingSenderId(false);
     }
   };
 
+  const handleRefreshSenderApproval = async (overrideSenderId?: string) => {
+    setErrorNotice('');
+    setNotice('');
+    setSyncingSender(true);
+    try {
+      if (overrideSenderId) {
+        const res = await saveSchoolSmsSettings(school.id, { smsSenderId: overrideSenderId });
+        setSenderId(overrideSenderId);
+        setNotice(res.senderSync?.message || `Switched active SMS routing to "${overrideSenderId}".`);
+      } else {
+        const res = await syncSchoolSenderStatus(school.id, true);
+        setNotice(res.message);
+      }
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to check Sender ID status.');
+    } finally {
+      setSyncingSender(false);
+    }
+  };
+
   const handleDispatchSms = async () => {
     setSendingSms(true);
+    setErrorNotice('');
+    setNotice('');
     try {
       const cleanedSenderId = (senderId || school.smsSenderId || 'EDUGAP')
         .replace(/[^a-zA-Z0-9 ]/g, '')
@@ -272,11 +401,21 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
       });
 
       if (result.status === 'delivered') {
+        const usedSender = result.senderIdUsed || cleanedSenderId;
         setNotice(
-          `Sent ${recipients.length} deduplicated SMS messages from ${cleanedSenderId} (${result.creditsUsed} credits used).`
+          result.fallbackApplied && result.notice
+            ? `Sent ${recipients.length} deduplicated SMS messages (${result.creditsUsed} credits used). ${result.notice}`
+            : `Sent ${recipients.length} deduplicated SMS messages from ${usedSender} (${result.creditsUsed} credits used).`
         );
+      } else if (result.limitReached) {
+        const msg =
+          result.error ||
+          `SMS limit reached (${result.remainingCredits ?? school.smsCredits} credits available, ${result.neededCredits ?? estimatedCredits} needed). Top up an SMS package to continue.`;
+        setErrorNotice(msg);
+        setTopUpTriggerReason(msg);
+        setTopUpOpen(true);
       } else {
-        setNotice(result.error || 'SMS logged as requiring server Arkesel API key configuration.');
+        setErrorNotice(result.error || 'SMS could not be delivered. Contact Platform Owner to verify the central Arkesel SMS API key.');
       }
     } finally {
       setSendingSms(false);
@@ -317,11 +456,33 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold">
-            {mode === 'sms' ? 'Arkesel Bulk SMS & Communication Centre' : 'Student & Staff Attendance System'}
+            {mode === 'sms' && canUseSmsTab
+              ? 'Arkesel Bulk SMS & Communication Centre'
+              : !effectiveAllowedTabs.includes('student_att') && effectiveAllowedTabs.includes('staff_att')
+                ? 'Staff Attendance & Clock-In Register'
+                : 'Student & Staff Attendance System'}
           </h2>
-          <p className="text-xs text-slate-500">
-            SMS Balance: <span className="font-mono font-bold tabular-nums">{school.smsCredits} credits</span> · Sender ID: {senderId}
-          </p>
+          {canUseSmsTab && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>
+                SMS Credits:{' '}
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                  {school.smsCredits} / {school.smsLimit ?? 100} cr
+                </span>{' '}
+                · Sender ID: <strong className="font-mono">{senderId}</strong>
+              </span>
+              <Button
+                size="sm"
+                variant="gold"
+                onClick={() => {
+                  setTopUpTriggerReason('');
+                  setTopUpOpen(true);
+                }}
+              >
+                <Coins className="h-3.5 w-3.5" /> Top Up SMS Package
+              </Button>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
           {[
@@ -329,7 +490,9 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
             { key: 'student_att', label: 'Student Register', icon: CalendarCheck },
             { key: 'staff_att', label: 'Staff Clock-In', icon: CalendarCheck },
             { key: 'qr', label: 'QR Attendance', icon: QrCode },
-          ].map((t) => (
+          ]
+            .filter((t) => effectiveAllowedTabs.includes(t.key as 'sms' | 'student_att' | 'staff_att' | 'qr'))
+            .map((t) => (
             <button
               key={t.key}
               type="button"
@@ -350,6 +513,118 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
       {notice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
           {notice}
+        </div>
+      )}
+
+      {errorNotice && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{errorNotice}</span>
+          </div>
+          {school.smsCredits <= 0 && (
+            <Button
+              size="sm"
+              variant="gold"
+              onClick={() => {
+                setTopUpTriggerReason(errorNotice);
+                setTopUpOpen(true);
+              }}
+            >
+              <Coins className="h-3.5 w-3.5" /> Top Up Now
+            </Button>
+          )}
+        </div>
+      )}
+
+      {tab === 'sms' && school.smsCredits <= 10 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <strong>{school.smsCredits <= 0 ? 'SMS Quota Reached' : 'Low SMS Balance Warning'}:</strong>{' '}
+            Your school has <strong className="font-mono">{school.smsCredits}</strong> of{' '}
+            <strong className="font-mono">{school.smsLimit ?? 100}</strong> SMS credits remaining. Top up an SMS package at Platform Owner rates to avoid interruptions.
+          </div>
+          <Button
+            size="sm"
+            variant="gold"
+            onClick={() => {
+              setTopUpTriggerReason('Your school SMS credits are low or exhausted.');
+              setTopUpOpen(true);
+            }}
+          >
+            <Coins className="h-3.5 w-3.5" /> Buy SMS Package
+          </Button>
+        </div>
+      )}
+
+      {tab === 'sms' && arkeselStatus.checked && !arkeselStatus.configured && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="font-semibold">Platform Arkesel SMS Gateway Not Configured on This Server</div>
+            <p>
+              Ask the Platform Owner to save the central Arkesel API key in <strong>Super Admin → Gateways</strong> (requires running <code className="font-mono font-semibold">002_gateway_secrets_and_sms_topup.sql</code> in Supabase) or set <code className="font-mono font-semibold">ARKESEL_API_KEY</code> in this deployment&apos;s server environment secrets.
+            </p>
+          </div>
+          <Button size="sm" variant="outline" disabled={arkeselStatus.testing} onClick={handleTestArkeselGateway}>
+            <RefreshCw className={`h-3.5 w-3.5 ${arkeselStatus.testing ? 'animate-spin' : ''}`} />
+            {arkeselStatus.testing ? 'Checking...' : 'Re-Check Gateway'}
+          </Button>
+        </div>
+      )}
+
+      {tab === 'sms' && arkeselStatus.checked && arkeselStatus.configured && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1">
+            <div>
+              Arkesel Gateway: <strong className="text-emerald-700 dark:text-emerald-400">Connected</strong>
+              {arkeselStatus.sandbox && ' · Free Sandbox Mode (test only, no live handset delivery)'}
+              {school.smsSenderStatus === 'approved' ? (
+                <>
+                  {' · '}Sender ID Status:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    Approved ({school.smsSenderApprovedName || senderId}) — Routing all SMS
+                  </strong>
+                </>
+              ) : school.smsSenderStatus === 'pending' ? (
+                <>
+                  {' · '}Sender ID ({senderId}):{' '}
+                  <strong className="text-amber-700 dark:text-amber-400">Pending Arkesel Approval</strong>
+                  {arkeselStatus.defaultSenderId && ` · Delivering via fallback "${arkeselStatus.defaultSenderId}"`}
+                </>
+              ) : (
+                arkeselStatus.defaultSenderId && ` · Approved Fallback Sender: ${arkeselStatus.defaultSenderId}`
+              )}
+              {arkeselStatus.balanceText && ` · Arkesel Units: ${arkeselStatus.balanceText}`}
+            </div>
+            {school.smsSenderApprovedName &&
+              school.smsSenderApprovedName !== senderId && (
+                <div className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                  Your approved Sender ID <strong className="font-mono">{school.smsSenderApprovedName}</strong> is ready.{' '}
+                  <button
+                    type="button"
+                    onClick={() => handleRefreshSenderApproval(school.smsSenderApprovedName)}
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    Route all SMS via {school.smsSenderApprovedName}
+                  </button>
+                </div>
+              )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={syncingSender}
+              onClick={() => handleRefreshSenderApproval()}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingSender ? 'animate-spin' : ''}`} />
+              {syncingSender ? 'Syncing...' : 'Sync Sender Approval'}
+            </Button>
+            <Button size="sm" variant="outline" disabled={arkeselStatus.testing} onClick={handleTestArkeselGateway}>
+              <RefreshCw className={`h-3.5 w-3.5 ${arkeselStatus.testing ? 'animate-spin' : ''}`} />
+              {arkeselStatus.testing ? 'Testing...' : 'Check Arkesel Balance'}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -482,11 +757,24 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
                   <div key={log.id} className="py-3 space-y-1 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold">{log.senderId} → {log.recipientCount} recipients</span>
-                      <span className={`font-medium capitalize ${log.status === 'delivered' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}`}>
+                      <span
+                        className={`font-medium capitalize ${
+                          log.status === 'delivered'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : log.status === 'failed'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-600'
+                        }`}
+                      >
                         {log.status.replace('_', ' ')}
                       </span>
                     </div>
                     <p className="text-slate-600 dark:text-slate-300">{log.message}</p>
+                    {log.errorReason && (
+                      <p className="text-[11px] text-red-700 dark:text-red-400">
+                        Reason: {log.errorReason}
+                      </p>
+                    )}
                     <p className="text-[11px] font-mono text-slate-500">{formatDate(log.createdAt)} · {log.creditsUsed} credits</p>
                   </div>
                 ))
@@ -628,16 +916,47 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
           </p>
           <div className="rounded-lg bg-slate-100 p-3 text-xs dark:bg-slate-800 space-y-1">
             <div>Estimated Credit Cost: <strong className="font-mono tabular-nums">{estimatedCredits} credits</strong></div>
-            <div>Available Balance: <strong className="font-mono tabular-nums">{school.smsCredits} credits</strong></div>
+            <div>Available Balance: <strong className="font-mono tabular-nums">{school.smsCredits} / {school.smsLimit ?? 100} credits</strong></div>
           </div>
-          <div className="flex justify-end gap-2">
+          {estimatedCredits > school.smsCredits && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              You need <strong>{estimatedCredits - school.smsCredits}</strong> more SMS credits to complete this broadcast. Top up an SMS package first.
+            </div>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" onClick={() => setConfirmSmsModal(false)}>Cancel</Button>
-            <Button disabled={sendingSms} onClick={handleDispatchSms}>
-              {sendingSms ? 'Dispatching...' : 'Confirm & Send'}
-            </Button>
+            {estimatedCredits > school.smsCredits ? (
+              <Button
+                variant="gold"
+                onClick={() => {
+                  setConfirmSmsModal(false);
+                  setTopUpTriggerReason(
+                    `Insufficient SMS balance: campaign needs ${estimatedCredits} credits, but ${school.smsCredits} credits remain.`
+                  );
+                  setTopUpOpen(true);
+                }}
+              >
+                <Coins className="h-3.5 w-3.5" /> Top Up SMS Package
+              </Button>
+            ) : (
+              <Button disabled={sendingSms} onClick={handleDispatchSms}>
+                {sendingSms ? 'Dispatching...' : 'Confirm & Send'}
+              </Button>
+            )}
           </div>
         </div>
       </Modal>
+
+      <SmsTopUpModal
+        open={topUpOpen}
+        onClose={() => setTopUpOpen(false)}
+        school={school}
+        triggerReason={topUpTriggerReason}
+        onSuccess={(newCredits, newLimit) => {
+          setErrorNotice('');
+          setNotice(`SMS package credited! New school SMS balance: ${newCredits} / ${newLimit} credits.`);
+        }}
+      />
     </div>
   );
 };
