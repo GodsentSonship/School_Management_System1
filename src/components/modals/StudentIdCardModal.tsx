@@ -69,7 +69,7 @@ export const StudentIdCardVisual: React.FC<StudentIdCardVisualProps> = ({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-xl border shadow-sm flex flex-col justify-between select-none ${sizeClass}`}
+      className={`relative shrink-0 overflow-hidden rounded-xl border shadow-sm flex flex-col justify-between select-none ${sizeClass}`}
       style={{
         backgroundColor: cfg.surfaceColor,
         color: cfg.textColor,
@@ -485,8 +485,8 @@ export const StudentIdCardModal: React.FC<StudentIdCardModalProps> = ({
           </div>
         </div>
 
-        <div className="id-card-printable rounded-xl border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-950/60">
-          <div className="flex flex-wrap items-center justify-center gap-6">
+        <div className="id-card-printable overflow-x-auto max-w-full rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-5 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 min-w-0">
             {(viewMode === 'both' || viewMode === 'front') && (
               <div className="space-y-1.5 flex flex-col items-center">
                 <span className="no-print text-[11px] font-semibold uppercase tracking-wider text-slate-500">

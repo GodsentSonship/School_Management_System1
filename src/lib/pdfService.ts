@@ -1,8 +1,10 @@
 import jsPDF from 'jspdf';
 import autoTable, { type UserOptions } from 'jspdf-autotable';
 import type {
+  ClassRoom,
   Employee,
   Exam,
+  FeeStructure,
   Invoice,
   PaymentRecord,
   PayrollRun,
@@ -26,7 +28,14 @@ import {
   getReportCardConfig,
   getReportCardTemplateId,
 } from './documentTemplates';
+import {
+  computeStudentFeeBillSummary,
+  resolveInvoiceFeePool,
+  resolvePaymentFeePool,
+  type StudentFeeBillSummary,
+} from './feeScheduleUtils';
 import { formatDate, formatMoney } from './utils';
+import { computePayslipPresentation } from '../components/PayslipSheet';
 
 // ============================================================================
 // ASSET & COLOR UTILITIES
@@ -344,8 +353,12 @@ async function renderFinancialMasthead(
   startY: number;
   primaryRgb: [number, number, number];
   accentRgb: [number, number, number];
+  textRgb: [number, number, number];
   primaryFgRgb: [number, number, number];
   watermarkPng?: string;
+  tableTheme: 'striped' | 'grid' | 'plain';
+  watermarkOpacity: number;
+  showLogoWatermark: boolean;
 }> {
   const tplId = getFinancialTemplateId(school);
   const cfg = getFinancialConfig(school);
@@ -355,7 +368,18 @@ async function renderFinancialMasthead(
     tplId === 'minimal_monochrome' ? ([100, 116, 139] as [number, number, number]) : hexToRgb(cfg.accentColor);
   const surfaceRgb =
     tplId === 'minimal_monochrome' ? ([255, 255, 255] as [number, number, number]) : hexToRgb(cfg.surfaceColor);
+  const textRgb =
+    tplId === 'minimal_monochrome' ? ([15, 23, 42] as [number, number, number]) : hexToRgb(cfg.textColor || '#0F172A');
   const primaryFgRgb = hexToRgb(getContrastTextColor(cfg.primaryColor));
+  const wmOpacity = cfg.watermarkOpacity ?? 0.07;
+  const tableTheme: 'striped' | 'grid' | 'plain' =
+    tplId === 'minimal_monochrome'
+      ? 'grid'
+      : cfg.tableStyle === 'grid'
+        ? 'grid'
+        : cfg.tableStyle === 'bordered'
+          ? 'plain'
+          : 'striped';
 
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -365,8 +389,92 @@ async function renderFinancialMasthead(
 
   const [headerLogoPng, watermarkPng] = await Promise.all([
     rasterizeLogoToPng(school.logoUrl, { opacity: 1, size: 256 }),
-    cfg.showLogoWatermark ? rasterizeLogoToPng(school.logoUrl, { opacity: 0.07, size: 512 }) : Promise.resolve(undefined),
+    cfg.showLogoWatermark ? rasterizeLogoToPng(school.logoUrl, { opacity: wmOpacity, size: 512 }) : Promise.resolve(undefined),
   ]);
+
+  if (cfg.headerLayout === 'centered') {
+    const centerX = pageW / 2;
+    if (tplId === 'bordered_voucher') {
+      doc.setDrawColor(...primaryRgb);
+      doc.setLineWidth(1.2);
+      doc.rect(7, 7, pageW - 14, pageH - 14, 'S');
+      doc.setDrawColor(...accentRgb);
+      doc.setLineWidth(0.35);
+      doc.rect(9, 9, pageW - 18, pageH - 18, 'S');
+    } else if (tplId === 'emerald_official') {
+      doc.setFillColor(...primaryRgb);
+      doc.rect(0, 0, pageW, 34, 'F');
+      doc.setFillColor(...accentRgb);
+      doc.rect(0, 34, pageW, 1.6, 'F');
+    } else if (tplId === 'corporate_blue') {
+      doc.setFillColor(...primaryRgb);
+      doc.rect(0, 0, 5, pageH, 'F');
+    }
+
+    const onDarkHeader = tplId === 'emerald_official';
+    let textTop = headerLogoPng ? 24 : 14;
+    if (headerLogoPng) {
+      if (onDarkHeader) {
+        doc.setFillColor(255, 255, 255);
+        doc.roundedRect(centerX - 8, 4, 16, 16, 2, 2, 'F');
+        safeAddImage(doc, headerLogoPng, centerX - 7, 5, 14, 14);
+        textTop = 25;
+      } else {
+        safeAddImage(doc, headerLogoPng, centerX - 7, 10, 14, 14);
+        textTop = 28.5;
+      }
+    }
+
+    if (onDarkHeader) {
+      doc.setTextColor(...primaryFgRgb);
+    } else if (tplId === 'minimal_monochrome') {
+      doc.setTextColor(15, 23, 42);
+    } else {
+      doc.setTextColor(...primaryRgb);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text(school.name.toUpperCase(), centerX, textTop, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    if (!onDarkHeader) doc.setTextColor(71, 85, 105);
+    doc.text(
+      `${school.address || school.town}, ${school.country} | Tel: ${school.phone} | Code: ${school.schoolCode}`,
+      centerX,
+      textTop + 4.8,
+      { align: 'center' }
+    );
+
+    const badgeY = onDarkHeader ? 39 : textTop + 8.5;
+    doc.setFillColor(...accentRgb);
+    doc.roundedRect(centerX - 42, badgeY, 84, 7, 1.2, 1.2, 'F');
+    const accentFg = hexToRgb(getContrastTextColor(cfg.accentColor));
+    doc.setTextColor(...accentFg);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text(subtitleCode ? `${documentTitle} · ${subtitleCode}` : documentTitle, centerX, badgeY + 4.8, {
+      align: 'center',
+    });
+
+    if (!onDarkHeader) {
+      doc.setDrawColor(...accentRgb);
+      doc.setLineWidth(0.5);
+      doc.line(14, badgeY + 10, pageW - 14, badgeY + 10);
+    }
+    doc.setTextColor(...textRgb);
+    return {
+      startY: badgeY + 14,
+      primaryRgb,
+      accentRgb,
+      textRgb,
+      primaryFgRgb,
+      watermarkPng,
+      tableTheme,
+      watermarkOpacity: wmOpacity,
+      showLogoWatermark: cfg.showLogoWatermark,
+    };
+  }
 
   if (tplId === 'bordered_voucher') {
     doc.setDrawColor(...primaryRgb);
@@ -405,8 +513,8 @@ async function renderFinancialMasthead(
     doc.setDrawColor(...accentRgb);
     doc.setLineWidth(0.7);
     doc.line(14, 33, pageW - 14, 33);
-    doc.setTextColor(15, 23, 42);
-    return { startY: 38, primaryRgb, accentRgb, primaryFgRgb, watermarkPng };
+    doc.setTextColor(...textRgb);
+    return { startY: 38, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity: wmOpacity, showLogoWatermark: cfg.showLogoWatermark };
   }
 
   if (tplId === 'corporate_blue') {
@@ -439,8 +547,8 @@ async function renderFinancialMasthead(
     doc.setDrawColor(...accentRgb);
     doc.setLineWidth(0.6);
     doc.line(14, 31, pageW - 14, 31);
-    doc.setTextColor(15, 23, 42);
-    return { startY: 36, primaryRgb, accentRgb, primaryFgRgb, watermarkPng };
+    doc.setTextColor(...textRgb);
+    return { startY: 36, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity: wmOpacity, showLogoWatermark: cfg.showLogoWatermark };
   }
 
   if (tplId === 'minimal_monochrome') {
@@ -468,7 +576,7 @@ async function renderFinancialMasthead(
     doc.line(14, 29, pageW - 14, 29);
     doc.setLineWidth(0.25);
     doc.line(14, 30.2, pageW - 14, 30.2);
-    return { startY: 36, primaryRgb, accentRgb, primaryFgRgb: [255, 255, 255], watermarkPng };
+    return { startY: 36, primaryRgb, accentRgb, textRgb, primaryFgRgb: [255, 255, 255], watermarkPng, tableTheme, watermarkOpacity: wmOpacity, showLogoWatermark: cfg.showLogoWatermark };
   }
 
   // Default: 'emerald_official'
@@ -507,8 +615,8 @@ async function renderFinancialMasthead(
     doc.setFont('helvetica', 'normal');
     doc.text(subtitleCode, pageW - 14, 20.5, { align: 'right' });
   }
-  doc.setTextColor(15, 23, 42);
-  return { startY: 36, primaryRgb, accentRgb, primaryFgRgb, watermarkPng };
+  doc.setTextColor(...textRgb);
+  return { startY: 36, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity: wmOpacity, showLogoWatermark: cfg.showLogoWatermark };
 }
 
 function renderFinancialFooter(
@@ -551,7 +659,17 @@ function renderFinancialFooter(
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
     doc.text(cfg.bursarTitle, 14, y + 16);
-    doc.text('Authorized Receiver / Stamp', pageW - 74, y + 16);
+    doc.text(cfg.receiverStampLabel || 'Authorized Stamp & Receiver', pageW - 74, y + 16);
+    if (cfg.showOfficialStamp) {
+      doc.setDrawColor(...accentRgb);
+      doc.setLineWidth(0.5);
+      doc.circle(pageW / 2, y + 10, 7.5, 'S');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.5);
+      doc.setTextColor(...primaryRgb);
+      doc.text('VERIFIED', pageW / 2, y + 9.2, { align: 'center' });
+      doc.text(school.schoolCode.slice(0, 8), pageW / 2, y + 12.2, { align: 'center' });
+    }
     y += 22;
   }
 
@@ -579,6 +697,13 @@ export async function downloadReportCardPdf(params: {
   positionText?: string;
   headteacherComment?: string;
   classTeacherComment?: string;
+  feeBill?: StudentFeeBillSummary;
+  feeStructures?: FeeStructure[];
+  invoices?: Invoice[];
+  payments?: PaymentRecord[];
+  classes?: ClassRoom[];
+  currentTermId?: string;
+  currentAcademicYearId?: string;
 }): Promise<void> {
   const {
     school,
@@ -594,6 +719,13 @@ export async function downloadReportCardPdf(params: {
     positionText,
     headteacherComment,
     classTeacherComment,
+    feeBill,
+    feeStructures,
+    invoices,
+    payments,
+    classes,
+    currentTermId,
+    currentAcademicYearId,
   } = params;
 
   const tplId = getReportCardTemplateId(school);
@@ -615,10 +747,153 @@ export async function downloadReportCardPdf(params: {
   doc.setFillColor(...surfaceRgb);
   doc.rect(0, 0, pageW, pageH, 'F');
 
+  const showRcWm = rcConfig.showLogoWatermark !== false;
   const [watermarkPng, headerLogoPng] = await Promise.all([
-    rasterizeLogoToPng(school.logoUrl, { opacity: rcConfig.watermarkOpacity, size: 512 }),
+    showRcWm ? rasterizeLogoToPng(school.logoUrl, { opacity: rcConfig.watermarkOpacity, size: 512 }) : Promise.resolve(undefined),
     rasterizeLogoToPng(school.logoUrl, { opacity: 1, size: 256 }),
   ]);
+
+  const resolvedFeeBill =
+    feeBill ||
+    (feeStructures?.length || invoices?.length
+      ? computeStudentFeeBillSummary({
+          school,
+          student,
+          feeStructures,
+          invoices,
+          payments,
+          classes,
+          currentTermId: currentTermId || exam.termId || school.activeTermId,
+          currentAcademicYearId:
+            currentAcademicYearId || exam.academicYearId || school.activeAcademicYearId,
+        })
+      : null);
+
+  const appendPdfFeeScheduleSection = (currentBottomY: number) => {
+    if (
+      rcConfig.showFeeSchedule === false ||
+      !resolvedFeeBill ||
+      (resolvedFeeBill.items.length === 0 &&
+        resolvedFeeBill.previousTermArrears <= 0 &&
+        resolvedFeeBill.currentTermBilledTotal <= 0)
+    ) {
+      return;
+    }
+
+    const estRows = Math.max(1, resolvedFeeBill.items.length) + 4;
+    const estHeight = 18 + estRows * 6.5;
+    let startY = currentBottomY + 6;
+
+    if (startY + estHeight > pageH - 14) {
+      doc.addPage();
+      doc.setFillColor(...surfaceRgb);
+      doc.rect(0, 0, pageW, pageH, 'F');
+      if (showRcWm) {
+        drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 112, primaryRgb, rcConfig.watermarkOpacity);
+      }
+      doc.setTextColor(...primaryRgb);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11.5);
+      doc.text(`${school.name.toUpperCase()} — TERMLY FEE BILL & ARREARS`, marginX, 16);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...textRgb);
+      doc.text(
+        `Student: ${student.firstName} ${student.lastName} (${student.studentIdCode})   |   Class: ${className}   |   Session: ${academicYearName} · ${termName}`,
+        marginX,
+        22
+      );
+      doc.setDrawColor(...primaryRgb);
+      doc.setLineWidth(0.4);
+      doc.line(marginX, 24.5, pageW - marginX, 24.5);
+      startY = 29;
+    }
+
+    const modeBadge =
+      resolvedFeeBill.collectionMode === 'daily'
+        ? `Daily Mode (Term divided by ${resolvedFeeBill.termSchoolDays} days)`
+        : resolvedFeeBill.collectionMode === 'weekly'
+          ? 'Weekly Collection Plan'
+          : 'Termly Bill';
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(...primaryRgb);
+    doc.text('TERMLY SCHOOL FEE SCHEDULE & PREVIOUS TERM ARREARS', marginX, startY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(...textRgb);
+    doc.text(modeBadge, pageW - marginX, startY, { align: 'right' });
+
+    const isDaily = resolvedFeeBill.collectionMode === 'daily';
+    const headRow = isDaily
+      ? [['Fee Item', 'Billing', `Daily (÷ ${resolvedFeeBill.termSchoolDays}d)`, 'Termly Amount']]
+      : [['Fee Item', 'Billing', 'Termly Amount']];
+
+    const itemRows: (string | { content: string; colSpan?: number; styles?: Record<string, unknown> })[][] =
+      resolvedFeeBill.items.length > 0
+        ? resolvedFeeBill.items.map((item) =>
+            isDaily
+              ? [
+                  `${item.name} (${item.category})`,
+                  item.billingFrequency.replace('_', ' '),
+                  formatMoney(item.dailyAmount, school.currency),
+                  formatMoney(item.termlyAmount, school.currency),
+                ]
+              : [
+                  `${item.name} (${item.category})`,
+                  item.billingFrequency.replace('_', ' '),
+                  formatMoney(item.termlyAmount, school.currency),
+                ]
+          )
+        : [
+            isDaily
+              ? ['Termly Tuition & Academic Bill', 'term', formatMoney(resolvedFeeBill.dailyPayableRate, school.currency), formatMoney(resolvedFeeBill.currentTermBilledTotal, school.currency)]
+              : ['Termly Tuition & Academic Bill', 'term', formatMoney(resolvedFeeBill.currentTermBilledTotal, school.currency)],
+          ];
+
+    const summaryRows: (string | { content: string; colSpan?: number; styles?: Record<string, unknown> })[][] = [
+      isDaily
+        ? [
+            { content: 'Current Term Fee Subtotal', colSpan: 2, styles: { fontStyle: 'bold', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+            { content: `${formatMoney(resolvedFeeBill.dailyPayableRate, school.currency)}/day`, styles: { fontStyle: 'bold', halign: 'right', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+            { content: formatMoney(resolvedFeeBill.currentTermBilledTotal, school.currency), styles: { fontStyle: 'bold', halign: 'right', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+          ]
+        : [
+            { content: 'Current Term Fee Subtotal', colSpan: 2, styles: { fontStyle: 'bold', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+            { content: formatMoney(resolvedFeeBill.currentTermBilledTotal, school.currency), styles: { fontStyle: 'bold', halign: 'right', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+          ],
+      [
+        { content: 'Arrears from Previous Term', colSpan: isDaily ? 3 : 2, styles: { fontStyle: 'bold', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+        { content: formatMoney(resolvedFeeBill.previousTermArrears, school.currency), styles: { fontStyle: 'bold', halign: 'right', fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+      ],
+      ...(resolvedFeeBill.paidAmount > 0
+        ? [
+            [
+              { content: 'Less Payments Verified / Paid', colSpan: isDaily ? 3 : 2, styles: { fillColor: secondaryRgb, textColor: secondaryFgRgb } },
+              { content: `-${formatMoney(resolvedFeeBill.paidAmount, school.currency)}`, styles: { halign: 'right', fillColor: secondaryRgb, textColor: [21, 128, 61] } },
+            ],
+          ]
+        : []),
+      [
+        { content: 'NET FEE BALANCE PAYABLE', colSpan: isDaily ? 3 : 2, styles: { fontStyle: 'bold', fillColor: primaryRgb, textColor: primaryFgRgb } },
+        { content: formatMoney(resolvedFeeBill.netBalanceDue, school.currency), styles: { fontStyle: 'bold', halign: 'right', fillColor: primaryRgb, textColor: primaryFgRgb } },
+      ],
+    ];
+
+    runCediAutoTable(doc, {
+      startY: startY + 2.5,
+      margin: { left: marginX, right: marginX },
+      theme: 'grid',
+      head: headRow,
+      body: [...itemRows, ...summaryRows],
+      headStyles: { fillColor: primaryRgb, textColor: primaryFgRgb, fontSize: 8, fontStyle: 'bold' },
+      styles: { fontSize: 8, cellPadding: 2, lineColor: primaryRgb, lineWidth: 0.2, textColor: textRgb },
+      columnStyles: isDaily
+        ? { 1: { halign: 'center' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' } }
+        : { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
+    });
+  };
 
   const presentDays = attendanceSummary.present ?? 0;
   const totalDays = attendanceSummary.total ?? 0;
@@ -757,7 +1032,10 @@ export async function downloadReportCardPdf(params: {
       doc.text(`Next Term Reopens: ${school.reopeningDate}`, marginX + 4, cursorY + 23);
     }
 
-    drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 112, primaryRgb, rcConfig.watermarkOpacity);
+    if (showRcWm) {
+      drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 112, primaryRgb, rcConfig.watermarkOpacity);
+    }
+    appendPdfFeeScheduleSection(cursorY + 29);
     doc.save(`ReportCard_${student.studentIdCode}_${termName.replace(/\s+/g, '_')}.pdf`);
     return;
   }
@@ -851,7 +1129,10 @@ export async function downloadReportCardPdf(params: {
       doc.text(`Next Term Reopens: ${school.reopeningDate}`, marginX + 4, afterY + 26);
     }
 
-    drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 115, primaryRgb, rcConfig.watermarkOpacity);
+    if (showRcWm) {
+      drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 115, primaryRgb, rcConfig.watermarkOpacity);
+    }
+    appendPdfFeeScheduleSection(afterY + 33);
     doc.save(`ReportCard_${student.studentIdCode}_${termName.replace(/\s+/g, '_')}.pdf`);
     return;
   }
@@ -906,7 +1187,10 @@ export async function downloadReportCardPdf(params: {
     );
     doc.text(`Teacher: ${classTeacherComment || 'Good progress.'}   |   Principal: ${headteacherComment || school.headteacherName}`, marginX, endY + 5);
 
-    drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 112, primaryRgb, rcConfig.watermarkOpacity);
+    if (showRcWm) {
+      drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 112, primaryRgb, rcConfig.watermarkOpacity);
+    }
+    appendPdfFeeScheduleSection(endY + 9);
     doc.save(`ReportCard_${student.studentIdCode}_${termName.replace(/\s+/g, '_')}.pdf`);
     return;
   }
@@ -1116,10 +1400,21 @@ export async function downloadReportCardPdf(params: {
   doc.line(rightX + 48, remarksY + remarksH - 5.5, rightX + rightW - 4, remarksY + remarksH - 5.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.5);
-  doc.text('Class Teacher Sign', rightX + 4, remarksY + remarksH - 2.2);
-  doc.text('Headteacher Sign', rightX + 48, remarksY + remarksH - 2.2);
+  doc.text((rcConfig.classTeacherSignatureLabel || 'Class Teacher Sign').slice(0, 22), rightX + 4, remarksY + remarksH - 2.2);
+  doc.text((rcConfig.headteacherSignatureLabel || 'Headteacher Sign').slice(0, 22), rightX + 48, remarksY + remarksH - 2.2);
 
-  drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 118, primaryRgb, rcConfig.watermarkOpacity);
+  if (rcConfig.footerMotto) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...textRgb);
+    doc.text(rcConfig.footerMotto, pageW / 2, pageH - 8, { align: 'center' });
+  }
+
+  if (showRcWm) {
+    drawDocumentWatermark(doc, school, watermarkPng, pageW, 152, 118, primaryRgb, rcConfig.watermarkOpacity);
+  }
+
+  appendPdfFeeScheduleSection(remarksY + remarksH + 4);
 
   doc.save(`ReportCard_${student.studentIdCode}_${termName.replace(/\s+/g, '_')}.pdf`);
 }
@@ -1134,16 +1429,32 @@ export async function downloadReceiptPdf(
   invoice: Invoice | undefined,
   student: Student | undefined
 ) {
+  const cfg = getFinancialConfig(school);
   const doc = new jsPDF();
-  const { startY, primaryRgb, accentRgb, primaryFgRgb, watermarkPng } = await renderFinancialMasthead(
-    doc,
-    school,
-    'OFFICIAL PAYMENT RECEIPT',
-    payment.reference
-  );
+  const { startY, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity, showLogoWatermark } =
+    await renderFinancialMasthead(
+      doc,
+      school,
+      (cfg.receiptTitleText || 'OFFICIAL PAYMENT RECEIPT').toUpperCase(),
+      payment.reference
+    );
+
+  const feePool = resolvePaymentFeePool(payment, invoice ? [invoice] : undefined);
+  const poolLabel =
+    feePool === 'bus'
+      ? 'Bus Fee Dedicated Fund'
+      : feePool === 'feeding'
+        ? 'Feeding Fee Dedicated Fund'
+        : 'Academic School Fees Pool';
+  const settlementDesc =
+    feePool === 'bus'
+      ? 'Bus Fee Settlement (Segregated Fund)'
+      : feePool === 'feeding'
+        ? 'Feeding Fee Settlement (Segregated Fund)'
+        : 'School Fee Settlement';
 
   doc.setFontSize(9.8);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...textRgb);
   doc.setFont('helvetica', 'bold');
   doc.text(`Receipt Reference: ${payment.reference}`, 14, startY + 2);
   doc.text(`Status: ${payment.status.toUpperCase()}`, 145, startY + 2);
@@ -1157,21 +1468,22 @@ export async function downloadReceiptPdf(
     startY + 16
   );
   doc.text(`Received By: ${payment.receivedBy}`, 14, startY + 23);
+  doc.text(`Fund Account: ${poolLabel}`, 145, startY + 23);
 
-  const tplId = getFinancialTemplateId(school);
   runCediAutoTable(doc, {
     startY: startY + 31,
-    theme: tplId === 'minimal_monochrome' ? 'grid' : 'striped',
+    theme: tableTheme,
     head: [['Description', 'Invoice Ref', 'Amount Paid', 'Remaining Balance']],
     body: [
       [
-        'School Fee Settlement',
+        settlementDesc,
         invoice ? invoice.invoiceNumber : payment.invoiceId,
         formatMoney(payment.amount, school.currency),
         invoice ? formatMoney(invoice.balance, school.currency) : '—',
       ],
     ],
     headStyles: { fillColor: primaryRgb, textColor: primaryFgRgb, fontStyle: 'bold' },
+    styles: { textColor: textRgb },
     columnStyles: {
       2: { halign: 'right', fontStyle: 'bold' },
       3: { halign: 'right' },
@@ -1179,7 +1491,9 @@ export async function downloadReceiptPdf(
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || startY + 72;
-  drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, 0.07);
+  if (showLogoWatermark) {
+    drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, watermarkOpacity);
+  }
   renderFinancialFooter(doc, school, finalY, primaryRgb, accentRgb, false);
 
   doc.save(`Receipt_${payment.reference}.pdf`);
@@ -1187,15 +1501,24 @@ export async function downloadReceiptPdf(
 
 export async function downloadInvoicePdf(school: School, invoice: Invoice, student: Student | undefined) {
   const doc = new jsPDF();
-  const { startY, primaryRgb, accentRgb, primaryFgRgb, watermarkPng } = await renderFinancialMasthead(
-    doc,
-    school,
-    'STUDENT FEE INVOICE',
-    invoice.invoiceNumber
-  );
+  const { startY, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity, showLogoWatermark } =
+    await renderFinancialMasthead(
+      doc,
+      school,
+      'STUDENT FEE INVOICE',
+      invoice.invoiceNumber
+    );
+
+  const invPool = resolveInvoiceFeePool(invoice);
+  const invPoolLabel =
+    invPool === 'bus'
+      ? 'Bus Fee Dedicated Fund'
+      : invPool === 'feeding'
+        ? 'Feeding Fee Dedicated Fund'
+        : 'Academic School Fees Pool';
 
   doc.setFontSize(9.8);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...textRgb);
   doc.setFont('helvetica', 'bold');
   doc.text(`Invoice Number: ${invoice.invoiceNumber}`, 14, startY + 2);
   doc.text(`Due Date: ${invoice.dueDate}`, 145, startY + 2);
@@ -1209,8 +1532,8 @@ export async function downloadInvoicePdf(school: School, invoice: Invoice, stude
   if (student?.guardianName) {
     doc.text(`Guardian: ${student.guardianName} (${student.guardianPhone || ''})`, 14, startY + 16);
   }
+  doc.text(`Fund Pool: ${invPoolLabel}`, 145, startY + 16);
 
-  const tplId = getFinancialTemplateId(school);
   const rows: (string | { content: string; styles?: Record<string, unknown> })[][] = [
     ...invoice.items.map((item) => [item.label, formatMoney(item.amount, school.currency)]),
     ['Discount / Waiver', `-${formatMoney(invoice.discount, school.currency)}`],
@@ -1228,17 +1551,20 @@ export async function downloadInvoicePdf(school: School, invoice: Invoice, stude
 
   runCediAutoTable(doc, {
     startY: startY + 24,
-    theme: tplId === 'minimal_monochrome' ? 'grid' : 'striped',
+    theme: tableTheme,
     head: [['Fee Description / Line Item', `Amount (${school.currency})`]],
     body: rows as never,
     headStyles: { fillColor: primaryRgb, textColor: primaryFgRgb, fontStyle: 'bold' },
+    styles: { textColor: textRgb },
     columnStyles: {
       1: { halign: 'right' },
     },
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || startY + 95;
-  drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, 0.07);
+  if (showLogoWatermark) {
+    drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, watermarkOpacity);
+  }
   renderFinancialFooter(doc, school, finalY, primaryRgb, accentRgb, true);
 
   doc.save(`Invoice_${invoice.invoiceNumber}.pdf`);
@@ -1250,15 +1576,17 @@ export async function downloadFinancialStatementPdf(
   headers: string[],
   rows: string[][]
 ) {
+  const cfg = getFinancialConfig(school);
   const doc = new jsPDF();
-  const { startY, primaryRgb, accentRgb, primaryFgRgb, watermarkPng } = await renderFinancialMasthead(
-    doc,
-    school,
-    reportTitle,
-    `Issued ${new Date().toISOString().slice(0, 10)}`
-  );
+  const resolvedTitle = reportTitle || (cfg.statementTitleText || 'FINANCIAL REPORT SHEET');
+  const { startY, primaryRgb, accentRgb, textRgb, primaryFgRgb, watermarkPng, tableTheme, watermarkOpacity, showLogoWatermark } =
+    await renderFinancialMasthead(
+      doc,
+      school,
+      resolvedTitle,
+      `Issued ${new Date().toISOString().slice(0, 10)}`
+    );
 
-  const tplId = getFinancialTemplateId(school);
   const colStyles: Record<number, { halign: 'left' | 'right' | 'center' }> = {};
   headers.forEach((h, idx) => {
     const low = h.toLowerCase();
@@ -1269,71 +1597,445 @@ export async function downloadFinancialStatementPdf(
 
   runCediAutoTable(doc, {
     startY: startY + 2,
-    theme: tplId === 'minimal_monochrome' ? 'grid' : 'striped',
+    theme: tableTheme,
     head: [headers],
     body: rows,
     headStyles: { fillColor: primaryRgb, textColor: primaryFgRgb, fontSize: 9, fontStyle: 'bold' },
-    styles: { fontSize: 8.5 },
+    styles: { fontSize: 8.5, textColor: textRgb },
     columnStyles: colStyles,
   });
 
   const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || startY + 95;
-  drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, 0.06);
+  if (showLogoWatermark) {
+    drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, watermarkOpacity);
+  }
   renderFinancialFooter(doc, school, finalY, primaryRgb, accentRgb, false);
 
-  doc.save(`${reportTitle.replace(/\s+/g, '_')}.pdf`);
+  doc.save(`${resolvedTitle.replace(/\s+/g, '_')}.pdf`);
 }
 
 export async function downloadPayslipPdf(
   school: School,
   payroll: PayrollRun,
   item: PayrollRun['items'][number],
-  employee?: Employee
+  employee?: Partial<Employee> | null
 ) {
   const doc = new jsPDF();
-  const { startY, primaryRgb, accentRgb, primaryFgRgb, watermarkPng } = await renderFinancialMasthead(
-    doc,
-    school,
-    'EMPLOYEE PAYSLIP',
-    payroll.month
-  );
+  const pageW = doc.internal.pageSize.getWidth(); // 210mm
+  const marginX = 14;
+  const contentW = pageW - marginX * 2; // 182mm
+  const rightEdge = pageW - marginX; // 196mm
+  const currency = school.currency || 'GHS';
 
-  doc.setFontSize(9.8);
+  const data = computePayslipPresentation(payroll.month, item, employee);
+
+  const [headerLogoPng, watermarkPng] = await Promise.all([
+    rasterizeLogoToPng(school.logoUrl, { opacity: 1, size: 256 }),
+    rasterizeLogoToPng(school.logoUrl, { opacity: 0.05, size: 512 }),
+  ]);
+
+  // White page backdrop
+  doc.setFillColor(255, 255, 255);
+  doc.rect(0, 0, pageW, doc.internal.pageSize.getHeight(), 'F');
+
+  // Subtle school crest watermark in center
+  if (watermarkPng) {
+    drawDocumentWatermark(doc, school, watermarkPng, pageW, 160, 88, [39, 70, 123], 0.05);
+  }
+
+  // Discreet Official School Letterhead Strip
+  let y = 11;
+  let schoolTextX = marginX;
+  if (headerLogoPng) {
+    safeAddImage(doc, headerLogoPng, marginX, y, 11, 11);
+    schoolTextX = marginX + 14;
+  }
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Pay Period: ${payroll.month}`, 14, startY + 2);
-  doc.text(`Employee: ${item.employeeName}`, 14, startY + 9);
+  doc.setFontSize(10.5);
+  doc.text(school.name.toUpperCase(), schoolTextX, y + 4.2);
   doc.setFont('helvetica', 'normal');
-  if (employee) {
-    doc.text(`Staff Code: ${employee.employeeCode}   ·   Department: ${employee.department}`, 14, startY + 16);
-  }
-  doc.text(`Disbursement Method: ${item.paymentMethod}`, 14, startY + 23);
+  doc.setFontSize(7.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `${school.address || school.town}, ${school.country}  |  Tel: ${school.phone}  |  Code: ${school.schoolCode}`,
+    schoolTextX,
+    y + 9
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(51, 65, 85);
+  doc.text(data.paymentMethod, rightEdge, y + 4.2, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Status: ${(payroll.status || 'approved').toUpperCase()}`, rightEdge, y + 9, { align: 'right' });
 
-  const tplId = getFinancialTemplateId(school);
-  runCediAutoTable(doc, {
-    startY: startY + 31,
-    theme: tplId === 'minimal_monochrome' ? 'grid' : 'striped',
-    head: [['Earnings & Deductions', `Amount (${school.currency})`]],
-    body: [
-      ['Basic Salary', formatMoney(item.basic, school.currency)],
-      ['Allowances & Stipends', formatMoney(item.allowances, school.currency)],
-      ['Statutory & Other Deductions', `-${formatMoney(item.deductions, school.currency)}`],
-      [
-        { content: 'Net Payable Salary', styles: { fontStyle: 'bold' } },
-        { content: formatMoney(item.netPay, school.currency), styles: { fontStyle: 'bold' } },
-      ],
-    ] as never,
-    headStyles: { fillColor: primaryRgb, textColor: primaryFgRgb, fontStyle: 'bold' },
-    columnStyles: {
-      1: { halign: 'right' },
-    },
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.35);
+  doc.line(marginX, y + 13.5, rightEdge, y + 13.5);
+
+  y += 18;
+
+  // Top Banner: Left Ice-Blue "Payslip" Box + Right Date Started / Date Ended
+  const leftW = 86;
+  const rightX = marginX + leftW + 8; // 108
+  const rightW = rightEdge - rightX; // 88
+
+  doc.setFillColor(207, 224, 245); // #CFE0F5
+  doc.rect(marginX, y, leftW, 17, 'F');
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(19);
+  doc.text('Payslip', marginX + leftW / 2, y + 10.8, { align: 'center' });
+
+  const dateHalfW = rightW / 2;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Date Started', rightX + dateHalfW / 2, y + 5.5, { align: 'center' });
+  doc.text('Date Ended', rightX + dateHalfW + dateHalfW / 2, y + 5.5, { align: 'center' });
+
+  doc.setFillColor(243, 244, 246); // #F3F4F6
+  doc.rect(rightX, y + 8.5, rightW, 8.5, 'F');
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(rightX + dateHalfW, y + 1, rightX + dateHalfW, y + 17);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text(data.dateStarted, rightX + dateHalfW / 2, y + 14.2, { align: 'center' });
+  doc.text(data.dateEnded, rightX + dateHalfW + dateHalfW / 2, y + 14.2, { align: 'center' });
+
+  y += 24;
+
+  // Payment Period (Left) + Employee Info Grid (Right)
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('PAYMENT PERIOD', marginX + leftW / 2, y + 6, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(data.paymentPeriodLabel, marginX + leftW / 2, y + 14.5, { align: 'center' });
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.5);
+  doc.line(marginX, y + 18, marginX + leftW, y + 18);
+
+  const taxLabel =
+    employee?.taxNumber || item.taxNumber
+      ? 'Tax Number:'
+      : employee?.ssnitNumber
+        ? 'SSNIT No.:'
+        : 'Department:';
+  const metaRows: [string, string, boolean][] = [
+    ['Employee Name:', data.employeeName, true],
+    ['ID:', data.employeeCode, false],
+    [taxLabel, data.taxNumber, false],
+  ];
+  const labelColW = 34;
+  const valColX = rightX + labelColW;
+  const valColW = rightW - labelColW;
+  metaRows.forEach(([lbl, val, isBold], idx) => {
+    const ry = y + idx * 7;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(lbl, rightX, ry + 4.8);
+
+    doc.setFillColor(243, 244, 246);
+    doc.rect(valColX, ry + 0.5, valColW, 5.8, 'F');
+    doc.setFont('helvetica', isBold ? 'bold' : 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(val || '—'), valColX + valColW / 2, ry + 4.6, {
+      align: 'center',
+      maxWidth: valColW - 4,
+    });
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.line(rightX, ry + 6.7, rightEdge, ry + 6.7);
   });
 
-  const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || startY + 82;
-  drawDocumentWatermark(doc, school, watermarkPng, 210, 155, 95, primaryRgb, 0.07);
-  renderFinancialFooter(doc, school, finalY, primaryRgb, accentRgb, false);
+  y += 25;
 
-  doc.save(`Payslip_${item.employeeName.replace(/\s+/g, '_')}_${payroll.month}.pdf`);
+  // HR Attendance Summary Strip (Days Worked & Days Late)
+  const attBoxGap = 6;
+  const attBoxW = (contentW - attBoxGap) / 2;
+  const attLabelW = 36;
+  const attValW = attBoxW - attLabelW;
+
+  const drawAttBox = (
+    bx: number,
+    label: string,
+    valueText: string,
+    highlightAmber: boolean
+  ) => {
+    doc.setFillColor(207, 224, 245); // #CFE0F5
+    doc.rect(bx, y, attLabelW, 7, 'F');
+    doc.setFillColor(243, 244, 246); // #F3F4F6
+    doc.rect(bx + attLabelW, y, attValW, 7, 'F');
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.rect(bx, y, attBoxW, 7);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(label, bx + 2.5, y + 4.8);
+
+    doc.setTextColor(highlightAmber ? 180 : 15, highlightAmber ? 83 : 23, highlightAmber ? 9 : 42);
+    doc.text(valueText, bx + attLabelW + attValW / 2, y + 4.8, { align: 'center' });
+  };
+
+  const daysWorkedLabel =
+    data.daysWorked !== undefined
+      ? `${data.daysWorked}${data.expectedWorkDays ? ` / ${data.expectedWorkDays}` : ''} days`
+      : '—';
+  const daysLateLabel = data.daysLate !== undefined ? `${data.daysLate} days` : '—';
+
+  drawAttBox(marginX, 'DAYS WORKED:', daysWorkedLabel, false);
+  drawAttBox(marginX + attBoxW + attBoxGap, 'DAYS LATE:', daysLateLabel, (data.daysLate ?? 0) > 0);
+
+  y += 12;
+
+  // EARNINGS Section
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.75);
+  doc.line(marginX, y, rightEdge, y);
+  doc.setFillColor(185, 206, 233); // #B9CEE9
+  doc.rect(marginX, y + 0.4, contentW, 7.6, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text('EARNINGS', marginX + 3, y + 5.6);
+  y += 8.5;
+
+  const colDailyX = 128;
+  const colHourlyX = 158;
+  const colMonthlyX = rightEdge - 2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Daily', colDailyX, y + 5, { align: 'right' });
+  doc.text('Hourly', colHourlyX, y + 5, { align: 'right' });
+  doc.text('Monthly', colMonthlyX, y + 5, { align: 'right' });
+  y += 7;
+
+  const earningsRows: {
+    label: string;
+    note?: string;
+    daily?: string;
+    hourly?: string;
+    hours?: string;
+    monthly: string;
+  }[] = [
+    {
+      label: 'Basic Salary',
+      daily: formatMoney(data.dailyRate, currency),
+      hourly: formatMoney(data.hourlyRate, currency),
+      monthly: formatMoney(data.basic, currency),
+    },
+    ...(data.bonus > 0
+      ? [{ label: 'Bonus', monthly: formatMoney(data.bonus, currency) }]
+      : []),
+    {
+      label: 'Allowance',
+      monthly: formatMoney(data.allowances, currency),
+    },
+    ...(data.overtimeAmount > 0
+      ? [
+          {
+            label: 'Over Time',
+            note: data.overtimeRatePct ? `${data.overtimeRatePct}%` : undefined,
+            hours: data.overtimeHours ? `${data.overtimeHours}` : undefined,
+            monthly: formatMoney(data.overtimeAmount, currency),
+          },
+        ]
+      : []),
+  ];
+
+  earningsRows.forEach((row, idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(250, 251, 253);
+      doc.rect(marginX, y, contentW, 7.5, 'F');
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(row.label, marginX + 2, y + 5.2);
+
+    if (row.note) {
+      doc.setFont('helvetica', 'bolditalic');
+      doc.setTextColor(21, 128, 61);
+      doc.text(row.note, marginX + 50, y + 5.2, { align: 'center' });
+    }
+    if (row.daily) {
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      drawPdfCediText(doc, row.daily, colDailyX, y + 5.2, { align: 'right', color: [30, 41, 59] });
+    }
+    if (row.hourly) {
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      drawPdfCediText(doc, row.hourly, colHourlyX, y + 5.2, { align: 'right', color: [30, 41, 59] });
+    } else if (row.hours) {
+      doc.setFont('helvetica', 'bolditalic');
+      doc.setTextColor(30, 41, 59);
+      doc.text(row.hours, colHourlyX, y + 5.2, { align: 'right' });
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    drawPdfCediText(doc, row.monthly, colMonthlyX, y + 5.2, { align: 'right', color: [15, 23, 42] });
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, y + 7.5, rightEdge, y + 7.5);
+    y += 7.5;
+  });
+
+  // GROSS PAY Summary Bar (Right-aligned)
+  y += 1.5;
+  const sumLabelX = 82;
+  const sumValX = 160;
+  doc.setFillColor(207, 224, 245); // #CFE0F5
+  doc.rect(sumLabelX, y, sumValX - sumLabelX, 8, 'F');
+  doc.setFillColor(243, 244, 246);
+  doc.rect(sumValX, y, rightEdge - sumValX, 8, 'F');
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.5);
+  doc.line(sumLabelX, y, rightEdge, y);
+  doc.line(sumLabelX, y + 8, rightEdge, y + 8);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('GROSS PAY:', sumLabelX + (sumValX - sumLabelX) / 2, y + 5.5, { align: 'center' });
+  drawPdfCediText(doc, formatMoney(data.grossPay, currency), rightEdge - 2, y + 5.5, {
+    align: 'right',
+    color: [15, 23, 42],
+  });
+
+  y += 16;
+
+  // DEDUCTIONS Section
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.75);
+  doc.line(marginX, y, rightEdge, y);
+  doc.setFillColor(185, 206, 233);
+  doc.rect(marginX, y + 0.4, contentW, 7.6, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text('DEDUCTIONS', marginX + 3, y + 5.6);
+  y += 9;
+
+  data.deductionRows.forEach((row, idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(250, 251, 253);
+      doc.rect(marginX, y, contentW, 7.5, 'F');
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(row.label, marginX + 2, y + 5.2);
+
+    if (row.badgeText) {
+      doc.setFont('helvetica', 'bolditalic');
+      doc.setTextColor(190, 18, 60);
+      doc.text(row.badgeText, 120, y + 5.2, { align: 'center' });
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    drawPdfCediText(doc, formatMoney(row.amount, currency), colMonthlyX, y + 5.2, {
+      align: 'right',
+      color: [15, 23, 42],
+    });
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, y + 7.5, rightEdge, y + 7.5);
+    y += 7.5;
+  });
+
+  // TOTAL DEDUCTIONS Summary Bar
+  y += 1.5;
+  doc.setFillColor(207, 224, 245);
+  doc.rect(sumLabelX, y, sumValX - sumLabelX, 8, 'F');
+  doc.setFillColor(243, 244, 246);
+  doc.rect(sumValX, y, rightEdge - sumValX, 8, 'F');
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.5);
+  doc.line(sumLabelX, y, rightEdge, y);
+  doc.line(sumLabelX, y + 8, rightEdge, y + 8);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('TOTAL DEDUCTIONS:', sumLabelX + (sumValX - sumLabelX) / 2, y + 5.5, { align: 'center' });
+  drawPdfCediText(doc, formatMoney(data.totalDeductions, currency), rightEdge - 2, y + 5.5, {
+    align: 'right',
+    color: [15, 23, 42],
+  });
+
+  y += 15;
+
+  // NET PAY Full-Width Bar
+  doc.setFillColor(196, 215, 242); // #C4D7F2
+  doc.rect(marginX, y, sumValX - marginX, 9.5, 'F');
+  doc.setFillColor(243, 244, 246);
+  doc.rect(sumValX, y, rightEdge - sumValX, 9.5, 'F');
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.75);
+  doc.line(marginX, y, rightEdge, y);
+  doc.line(marginX, y + 9.5, rightEdge, y + 9.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text('NET PAY:', marginX + 3, y + 6.4);
+  drawPdfCediText(doc, formatMoney(data.netPay, currency), rightEdge - 2, y + 6.4, {
+    align: 'right',
+    color: [15, 23, 42],
+  });
+
+  y += 22;
+
+  // Footer Row: Employer's Signature (Left) + Thank You! Box (Right)
+  const footerSigCenterX = marginX + 43;
+  doc.setFont('times', 'italic');
+  doc.setFontSize(12);
+  doc.setTextColor(30, 41, 59);
+  doc.text(school.headteacherName || 'Signature', footerSigCenterX, y + 8, { align: 'center' });
+
+  doc.setDrawColor(71, 85, 105);
+  doc.setLineWidth(0.4);
+  doc.line(marginX + 6, y + 11, marginX + 80, y + 11);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
+  doc.text("EMPLOYER'S SIGNATURE", footerSigCenterX, y + 15.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `${data.roleTitle}${data.department ? ` · ${data.department}` : ''}`,
+    footerSigCenterX,
+    y + 20,
+    { align: 'center' }
+  );
+
+  const thankX = rightX;
+  doc.setFillColor(207, 224, 245); // #CFE0F5
+  doc.rect(thankX, y, rightW, 22, 'F');
+  doc.setFont('times', 'bold');
+  doc.setFontSize(22);
+  doc.setTextColor(30, 58, 110); // #1E3A6E
+  doc.text('Thank You!', thankX + rightW / 2, y + 13.8, { align: 'center' });
+
+  doc.save(`Payslip_${data.employeeName.replace(/\s+/g, '_')}_${payroll.month}.pdf`);
 }
 
 // ============================================================================
@@ -1885,6 +2587,79 @@ export async function downloadSampleFinancialPdf(school: School): Promise<void> 
     createdAt: '',
   };
   await downloadInvoicePdf(school, sampleInvoice, sampleStu);
+}
+
+export async function downloadSampleReceiptPdf(school: School) {
+  const samplePayment: PaymentRecord = {
+    id: 'sample_pay',
+    schoolId: school.id,
+    invoiceId: 'INV-2026-001',
+    studentId: 'sample_stu',
+    amount: 1500,
+    method: 'MTN Mobile Money',
+    reference: `RCP-${school.schoolCode}-2026-084`,
+    status: 'verified',
+    idempotencyKey: 'sample_key_001',
+    receivedBy: school.headteacherName || 'School Bursar',
+    paidAt: new Date().toISOString(),
+  };
+  const sampleInvoice: Invoice = {
+    id: 'INV-2026-001',
+    schoolId: school.id,
+    studentId: 'sample_stu',
+    academicYearId: 'ay1',
+    termId: 't1',
+    invoiceNumber: 'INV-2026-001',
+    items: [{ label: 'Term Tuition & Levies', amount: 2150 }],
+    subtotal: 2150,
+    discount: 0,
+    scholarship: 0,
+    totalAmount: 2150,
+    paidAmount: 1500,
+    balance: 650,
+    status: 'partial',
+    dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+    createdAt: new Date().toISOString(),
+  };
+  const sampleStu: Student = {
+    id: 'sample_stu',
+    schoolId: school.id,
+    studentIdCode: `${school.schoolCode}-2026-001`,
+    firstName: 'Ama',
+    lastName: 'Mensah',
+    dateOfBirth: '2012-05-14',
+    gender: 'Female',
+    nationality: 'Ghanaian',
+    address: school.town || 'Accra',
+    admissionDate: '2025-09-01',
+    classId: 'cls1',
+    classArm: 'A',
+    boardingStatus: 'Day',
+    studentCategory: 'Regular',
+    status: 'active',
+    guardianName: 'Kwame Mensah',
+    guardianPhone: '0240000000',
+    guardianRelationship: 'Father',
+    emergencyContactName: 'Kwame Mensah',
+    emergencyContactPhone: '0240000000',
+    academicHistory: [],
+    createdAt: '',
+  };
+  await downloadReceiptPdf(school, samplePayment, sampleInvoice, sampleStu);
+}
+
+export async function downloadSampleStatementPdf(school: School) {
+  const cfg = getFinancialConfig(school);
+  await downloadFinancialStatementPdf(
+    school,
+    cfg.statementTitleText || 'FINANCIAL REPORT SHEET',
+    ['Student ID', 'Student Name', 'Class', 'Billed', 'Paid', 'Balance'],
+    [
+      [`${school.schoolCode}-2026-001`, 'Ama Mensah', 'Basic 6 (A)', formatMoney(2150, school.currency), formatMoney(1500, school.currency), formatMoney(650, school.currency)],
+      [`${school.schoolCode}-2026-002`, 'Kofi Boateng', 'Basic 6 (A)', formatMoney(2150, school.currency), formatMoney(2150, school.currency), formatMoney(0, school.currency)],
+      [`${school.schoolCode}-2026-003`, 'Abena Osei', 'Basic 5 (B)', formatMoney(1950, school.currency), formatMoney(1200, school.currency), formatMoney(750, school.currency)],
+    ]
+  );
 }
 
 // ============================================================================

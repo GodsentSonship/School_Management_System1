@@ -8,14 +8,107 @@
 }
 
 @layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
   body {
     font-family: var(--font-sans);
   }
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
+  img,
+  video,
+  canvas {
+    max-width: 100%;
+  }
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(244, 114, 182, 0.28) transparent;
+}
+
+.sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(244, 114, 182, 0.26);
+  border-radius: 9999px;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(244, 114, 182, 0.48);
+}
+
+.sidebar-active-cutout {
+  position: relative;
+  background-color: #ffffff;
+  color: #160a14;
+  border-top-left-radius: 14px;
+  border-bottom-left-radius: 14px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow: -4px 4px 18px rgba(0, 0, 0, 0.25);
+}
+
+.sidebar-active-cutout::before,
+.sidebar-active-cutout::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  background: transparent;
+  pointer-events: none;
+}
+
+.sidebar-active-cutout::before {
+  top: -14px;
+  border-bottom-right-radius: 14px;
+  box-shadow: 5px 5px 0 5px #ffffff;
+}
+
+.sidebar-active-cutout::after {
+  bottom: -14px;
+  border-top-right-radius: 14px;
+  box-shadow: 5px -5px 0 5px #ffffff;
+}
+
+@keyframes edugap-ticker-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.edugap-ticker-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: edugap-ticker-scroll var(--ticker-duration, 38s) linear infinite;
+}
+
+.edugap-ticker-container:hover .edugap-ticker-track,
+.edugap-ticker-container:focus-within .edugap-ticker-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edugap-ticker-track {
+    animation: none;
   }
 }
 

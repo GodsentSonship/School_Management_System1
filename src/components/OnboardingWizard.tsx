@@ -351,7 +351,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     <Building2 className="h-8 w-8 text-slate-400" />
                   )}
                 </div>
-                <div className="flex-1 min-w-[200px] space-y-1.5">
+                <div className="flex-1 min-w-0 w-full sm:min-w-[200px] space-y-1.5">
                   <div className="text-sm font-semibold">School Crest / Official Logo</div>
                   <p className="text-xs text-slate-500">
                     Appears on the school portal header, Terminal Report Cards, Student ID Cards, Invoices, and Official Receipts.

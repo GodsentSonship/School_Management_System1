@@ -21,8 +21,11 @@ export type RoleName =
   | 'Assistant Administrator'
   | 'Accountant'
   | 'Bursar'
+  | 'Financial Officer'
+  | 'Account Officer'
   | 'Teacher'
   | 'Class Teacher'
+  | 'Departmental Head'
   | 'Non-Teaching Staff'
   | 'Examination Officer'
   | 'Human Resource Manager'
@@ -103,6 +106,9 @@ export interface PlatformPricingRules {
   smsCreditPriceGhs: number;
   smsTopUpPackages?: SmsTopUpPackage[];
   moduleMonthlyPricesGhs: Record<ModuleKey, number>;
+  privacyPolicyTitle?: string;
+  privacyPolicyText?: string;
+  privacyPolicyUpdatedAt?: string;
 }
 
 export interface SmsTopUpRecord {
@@ -183,12 +189,16 @@ export type ReportCardTemplateId =
 export interface ReportCardTemplateConfig {
   titleText: string;
   watermarkOpacity: number;
+  showLogoWatermark?: boolean;
   showGradingScale: boolean;
   showAttendanceBreakdown: boolean;
   showClassPosition: boolean;
   showSubjectRemarks: boolean;
   showNextTermDate: boolean;
+  showFeeSchedule?: boolean;
   footerMotto?: string;
+  classTeacherSignatureLabel?: string;
+  headteacherSignatureLabel?: string;
 }
 
 export type FinancialTemplateId =
@@ -201,12 +211,32 @@ export interface FinancialTemplateConfig {
   primaryColor: string;
   accentColor: string;
   surfaceColor: string;
+  textColor?: string;
+  watermarkOpacity?: number;
+  receiptTitleText?: string;
+  statementTitleText?: string;
+  headerLayout?: 'split' | 'centered';
+  tableStyle?: 'striped' | 'grid' | 'bordered';
   showLogoWatermark: boolean;
   showSignatureBlocks: boolean;
   showPaymentInstructions: boolean;
+  showOfficialStamp?: boolean;
   paymentInstructionsText: string;
   bursarTitle: string;
+  receiverStampLabel?: string;
   footerNote: string;
+}
+
+export interface AcademicDepartmentConfig {
+  id: string;
+  name: string;
+  shortCode?: string;
+  description?: string;
+  headEmployeeId?: string;
+  headName?: string;
+  headEmail?: string;
+  headPhone?: string;
+  order: number;
 }
 
 export interface School {
@@ -274,6 +304,9 @@ export interface School {
   momoMerchantCode?: string;
   hubtelPosId?: string;
   reopeningDate?: string;
+  reopeningRegistrationEnabled?: boolean;
+  reopeningRegistrationDeadline?: string;
+  reopeningTermLabel?: string;
   portalSetupConfigured?: boolean;
   allowTeacherSignup?: boolean;
   allowParentSignup?: boolean;
@@ -284,6 +317,25 @@ export interface School {
   requiredStaffSignupFields?: string[];
   requiredBookList?: RequiredBookItem[];
   subscriptionAmountPaidGhs?: number;
+  admissionFeeAmount?: number;
+  admissionFeeEnabled?: boolean;
+  defaultBillingCadence?: 'term' | 'daily' | 'weekly' | 'mixed';
+  feeCollectionMode?: 'termly' | 'daily' | 'weekly';
+  termSchoolDays?: number;
+  workStartTime?: string;
+  lateGraceMinutes?: number;
+  expectedWorkDaysPerMonth?: number;
+  biometricTerminalConfig?: {
+    enabled: boolean;
+    terminalName?: string;
+    deviceType?: string;
+    webhookEndpoint?: string;
+    keyPreview?: string;
+    lastSyncAt?: string;
+    lastSyncSummary?: string;
+    updatedAt?: string;
+  };
+  academicDepartments?: AcademicDepartmentConfig[];
   createdAt: string;
   updatedAt: string;
 }
@@ -328,6 +380,7 @@ export interface PortalInvite {
     | 'Assistant Administrator'
     | 'Teacher'
     | 'Class Teacher'
+    | 'Departmental Head'
     | 'Accountant'
     | 'Bursar'
     | 'Human Resource Manager'
@@ -382,6 +435,7 @@ export interface ClassRoom {
   id: string;
   schoolId: string;
   name: string;
+  department?: string;
   levelOrder: number;
   arms: string[];
   classTeacherId?: string;
@@ -404,6 +458,7 @@ export interface Subject {
 export interface TimetableSlot {
   id: string;
   schoolId: string;
+  department?: string;
   classId: string;
   arm: string;
   day: string;
@@ -412,6 +467,19 @@ export interface TimetableSlot {
   subjectId: string;
   teacherId: string;
   room?: string;
+}
+
+export interface StudentReopeningRegistration {
+  status: 'registered';
+  termLabel?: string;
+  reopeningDate?: string;
+  boardingStatus?: 'Day' | 'Boarding';
+  arrivalDate?: string;
+  guardianConfirmed?: boolean;
+  note?: string;
+  registeredAt: string;
+  registeredByUid: string;
+  registeredByEmail: string;
 }
 
 export interface Student {
@@ -425,6 +493,8 @@ export interface Student {
   gender: 'Male' | 'Female';
   nationality: string;
   address: string;
+  phone?: string;
+  email?: string;
   previousSchool?: string;
   admissionDate: string;
   classId: string;
@@ -448,6 +518,7 @@ export interface Student {
   emergencyContactName: string;
   emergencyContactPhone: string;
   medicalNotes?: string;
+  reopeningRegistration?: StudentReopeningRegistration;
   academicHistory: { academicYear: string; className: string; outcome: string }[];
   createdAt: string;
 }
@@ -488,6 +559,8 @@ export interface Employee {
   assignedClassIds?: string[];
   status: 'active' | 'on_leave' | 'terminated';
   photoUrl?: string;
+  taxNumber?: string;
+  ssnitNumber?: string;
   leaveBalanceDays: number;
   lastAppraisalScore?: number;
 }
@@ -521,6 +594,9 @@ export interface StudentMark {
   approvedBy?: string;
 }
 
+export type FeePool = 'academic' | 'bus' | 'feeding';
+export type FeeScopeType = 'all' | 'department' | 'class';
+
 export interface FeeStructure {
   id: string;
   schoolId: string;
@@ -537,14 +613,24 @@ export interface FeeStructure {
     | 'Sports'
     | 'Feeding'
     | 'Transport'
+    | 'Classes'
     | 'Boarding'
     | 'Uniform'
     | 'Other';
   amount: number;
+  billingFrequency?: 'term' | 'daily' | 'weekly' | 'one_time';
+  schoolDaysPerWeek?: number;
+  allowWeeklyPayment?: boolean;
+  scopeType?: FeeScopeType;
+  departmentName?: string;
   classId?: string;
+  classIds?: string[];
+  feePool?: FeePool;
   boardingStatus?: 'All' | 'Day' | 'Boarding';
   termId?: string;
   academicYearId?: string;
+  createdByRole?: string;
+  updatedAt?: string;
 }
 
 export interface Invoice {
@@ -554,7 +640,11 @@ export interface Invoice {
   studentId: string;
   academicYearId: string;
   termId: string;
-  items: { label: string; amount: number }[];
+  feePool?: FeePool;
+  billingMode?: 'term' | 'daily' | 'weekly' | 'one_time' | 'mixed';
+  billingDaysCount?: number;
+  billingWeeksCount?: number;
+  items: { label: string; amount: number; category?: string; feePool?: FeePool }[];
   subtotal: number;
   discount: number;
   scholarship: number;
@@ -576,6 +666,7 @@ export interface PaymentRecord {
   idempotencyKey: string;
   invoiceId: string;
   studentId: string;
+  feePool?: FeePool;
   amount: number;
   method: 'Cash' | 'Bank Transfer' | 'MTN Mobile Money' | 'Telecel Cash' | 'AT Money' | 'Paystack' | 'Hubtel';
   status: 'pending' | 'verified' | 'failed' | 'reversed';
@@ -601,6 +692,7 @@ export interface JournalEntry {
   date: string;
   description: string;
   reference: string;
+  feePool?: FeePool;
   lines: { accountCode: string; accountName: string; debit: number; credit: number }[];
   createdBy: string;
   createdAt: string;
@@ -612,12 +704,43 @@ export interface ExpenseRecord {
   voucherNumber: string;
   date: string;
   category: string;
+  feePool?: FeePool;
   supplierName: string;
   description: string;
   amount: number;
   paymentAccount: string;
   status: 'pending' | 'approved' | 'paid';
   approvedBy?: string;
+}
+
+export interface PayrollRunItem {
+  employeeId: string;
+  employeeName: string;
+  employeeCode?: string;
+  department?: string;
+  roleTitle?: string;
+  taxNumber?: string;
+  basic: number;
+  bonus?: number;
+  allowances: number;
+  overtimeRatePct?: number;
+  overtimeHours?: number;
+  overtimeAmount?: number;
+  deductions: number;
+  taxPct?: number;
+  taxAmount?: number;
+  ssnitPct?: number;
+  ssnitAmount?: number;
+  healthInsurancePct?: number;
+  healthInsuranceAmount?: number;
+  absenteeismDays?: number;
+  absenteeismAmount?: number;
+  daysWorked?: number;
+  daysLate?: number;
+  expectedWorkDays?: number;
+  otherDeductionsAmount?: number;
+  netPay: number;
+  paymentMethod: string;
 }
 
 export interface PayrollRun {
@@ -629,16 +752,16 @@ export interface PayrollRun {
   totalNet: number;
   staffCount: number;
   status: 'draft' | 'approved' | 'paid';
-  items: {
-    employeeId: string;
-    employeeName: string;
-    basic: number;
-    allowances: number;
-    deductions: number;
-    netPay: number;
-    paymentMethod: string;
-  }[];
+  items: PayrollRunItem[];
   createdAt: string;
+}
+
+export interface StaffPayslipRecord {
+  runId: string;
+  month: string;
+  status: PayrollRun['status'];
+  createdAt: string;
+  item: PayrollRunItem;
 }
 
 export interface AttendanceRecord {
@@ -653,6 +776,8 @@ export interface AttendanceRecord {
   status: 'present' | 'late' | 'absent' | 'excused';
   clockInTime?: string;
   clockOutTime?: string;
+  clockSource?: 'manual' | 'clock_timer' | 'biometric_terminal';
+  deviceId?: string;
   reason?: string;
 }
 
@@ -741,16 +866,72 @@ export interface BoardingHouse {
   assignedStudentIds: string[];
 }
 
+export interface BoardStroke {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  tool: 'pen' | 'highlighter' | 'eraser' | 'line' | 'rect' | 'circle' | 'text';
+  color: string;
+  size: number;
+  points: { x: number; y: number }[];
+  text?: string;
+  createdAt: string;
+}
+
+export interface ClassroomSlide {
+  id: string;
+  title?: string;
+  bodyText?: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
+  notes?: string;
+  strokes?: BoardStroke[];
+}
+
+export interface AssignmentSubmission {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  submittedByUid: string;
+  answerText: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSizeBytes?: number;
+  submittedAt: string;
+  status: 'submitted' | 'graded';
+  score?: number;
+  maxScore?: number;
+  feedback?: string;
+  gradedAt?: string;
+  gradedBy?: string;
+}
+
 export interface LearningMaterial {
   id: string;
   schoolId: string;
   title: string;
   subjectId: string;
   classId: string;
-  type: 'PDF Note' | 'Video Lesson' | 'Assignment' | 'Online Quiz' | 'Online Classroom';
+  type: 'PDF Note' | 'Slide Deck' | 'Video Lesson' | 'Assignment' | 'Online Quiz' | 'Online Classroom';
   description: string;
   resourceUrl?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSizeBytes?: number;
   dueDate?: string;
+  maxScore?: number;
+  slides?: ClassroomSlide[];
+  recordedTeaching?: {
+    slides: ClassroomSlide[];
+    summaryNotes?: string;
+    savedAt: string;
+    teacherName?: string;
+  };
+  submissions?: AssignmentSubmission[];
   meetingUrl?: string;
   roomCode?: string;
   platform?: 'Google Meet' | 'Zoom' | 'Microsoft Teams' | 'Jitsi Meet' | 'School Stream';
@@ -1051,4 +1232,5 @@ export interface ParentWardContextPayload {
   wardBookIssues: BookIssue[];
   wardTransport: ParentWardTransportInfo[];
   wardBoarding: ParentWardBoardingInfo[];
+  feeStructures?: FeeStructure[];
 }

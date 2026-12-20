@@ -16,6 +16,12 @@ import {
   sanitizeSenderId,
   syncAndAutoRegisterSchoolSenderId,
 } from './arkeselSenderService';
+import {
+  applyClassroomAction,
+  authorizeAndGetClassroomRoom,
+  buildParticipantList,
+  buildRoomSyncPayload,
+} from './classroomState';
 
 const DEFAULT_OWNER_EMAIL = 'godsentbuz@gmail.com';
 
@@ -288,7 +294,11 @@ const STAFF_INVITE_ROLES = new Set([
   'School Administrator',
   'Teacher',
   'Class Teacher',
+  'Departmental Head',
   'Accountant',
+  'Bursar',
+  'Financial Officer',
+  'Account Officer',
   'Human Resource Manager',
   'Examination Officer',
   'Librarian',
@@ -750,6 +760,240 @@ export async function authenticateBearer(
   return { user: data.user, isPlatformAdmin, adminClient: adminRes.client };
 }
 
+export type ServerFeePool = 'academic' | 'bus' | 'feeding';
+
+const SERVER_FEE_ADMIN_ROLES = new Set([
+  'School Proprietor',
+  'Headteacher/Principal',
+  'School Administrator',
+  'Assistant Administrator',
+]);
+
+const SERVER_FINANCE_OFFICER_ROLES = new Set([
+  'Accountant',
+  'Bursar',
+  'Financial Officer',
+  'Account Officer',
+]);
+
+const ALLOWED_FEE_CATEGORIES = new Set([
+  'Tuition',
+  'Admission',
+  'Registration',
+  'Examination',
+  'ICT',
+  'PTA',
+  'Development',
+  'Library',
+  'Sports',
+  'Feeding',
+  'Transport',
+  'Classes',
+  'Boarding',
+  'Uniform',
+  'Other',
+]);
+
+function roundMoney2(n: number): number {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+
+function inferServerClassDeptHelper(className: string, schoolType?: string): string {
+  const norm = String(className || '').trim().toLowerCase();
+  if (/creche|nursery|kg\s*\d*|kindergarten|pre[- ]?school|playgroup|daycare|reception/.test(norm)) {
+    return 'Pre School';
+  }
+  if (/\b(?:basic|primary|pry|grade|class|year|bs|b|p)\s*[123]\b/.test(norm) || /^(?:b|p)[123]$/.test(norm)) {
+    return 'Lower Primary';
+  }
+  if (/\b(?:basic|primary|pry|grade|class|year|bs|b|p)\s*[456]\b/.test(norm) || /^(?:b|p)[456]$/.test(norm)) {
+    return 'Upper Primary';
+  }
+  if (/jhs|junior\s*high|jss|\b(?:basic|bs|b)\s*[789]\b/.test(norm) || /^(?:jhs|b)[123789]$/.test(norm)) {
+    return 'Junior High';
+  }
+  if (schoolType === 'Basic School' || schoolType === 'Primary School') return 'Lower Primary';
+  if (schoolType === 'Nursery and Kindergarten') return 'Pre School';
+  return 'General Studies';
+}
+
+function normServerDeptHelper(raw?: string): string {
+  const c = String(raw || '').trim().toLowerCase();
+  if (!c) return '';
+  if (/pre[- ]?school|preschool|kindergarten|nursery|creche/.test(c)) return 'Pre School';
+  if (/lower\s*primary/.test(c)) return 'Lower Primary';
+  if (/upper\s*primary/.test(c)) return 'Upper Primary';
+  if (/junior\s*high|jhs/.test(c)) return 'Junior High';
+  return String(raw || '').trim();
+}
+
+export function resolveServerFeePool(categoryOrPool?: string, explicitPool?: string): ServerFeePool {
+  if (explicitPool === 'bus' || explicitPool === 'feeding' || explicitPool === 'academic') {
+    return explicitPool;
+  }
+  const cat = String(categoryOrPool || '').trim().toLowerCase();
+  if (cat === 'transport' || cat === 'bus' || cat === 'bus fee') return 'bus';
+  if (cat === 'feeding' || cat === 'canteen' || cat === 'feeding fee') return 'feeding';
+  return 'academic';
+}
+
+export function resolveServerInvoiceFeePool(invData: Record<string, unknown>): ServerFeePool {
+  const rawPool = String(invData.feePool || '');
+  if (rawPool === 'bus' || rawPool === 'feeding' || rawPool === 'academic') {
+    return rawPool;
+  }
+  const invNum = String(invData.invoiceNumber || '').toUpperCase();
+  if (invNum.startsWith('BUS-')) return 'bus';
+  if (invNum.startsWith('FEED-')) return 'feeding';
+  const items = Array.isArray(invData.items) ? (invData.items as Record<string, unknown>[]) : [];
+  if (items.length > 0) {
+    const pools = new Set<ServerFeePool>(
+      items.map((it) => {
+        if (it.feePool === 'bus' || it.feePool === 'feeding' || it.feePool === 'academic') {
+          return it.feePool;
+        }
+        if (it.category) return resolveServerFeePool(String(it.category));
+        const lbl = String(it.label || '').toLowerCase();
+        if (lbl.includes('bus fee') || lbl.includes('school bus') || lbl.includes('transport fee')) return 'bus';
+        if (lbl.includes('feeding fee') || lbl.includes('canteen fee')) return 'feeding';
+        return 'academic';
+      })
+    );
+    if (pools.size === 1) return Array.from(pools)[0];
+  }
+  return 'academic';
+}
+
+function getSegregatedLedgerAccounts(pool: ServerFeePool, paymentMethod = 'Cash') {
+  if (pool === 'bus') {
+    return {
+      cashCode: '1040',
+      cashName: 'Bus Fee Dedicated Fund',
+      receivableCode: '1240',
+      receivableName: 'Bus Fee Receivable (Segregated)',
+      incomeCode: '4040',
+      incomeName: 'Bus & Transport Fee Income',
+      expenseCode: '5040',
+      expenseName: 'Bus & Fleet Operations Expense',
+      invoicePrefix: 'BUS-INV',
+      receiptPrefix: 'BUS',
+      poolLabel: 'Bus Fee Fund (Segregated)',
+    };
+  }
+  if (pool === 'feeding') {
+    return {
+      cashCode: '1050',
+      cashName: 'Feeding Fee Dedicated Fund',
+      receivableCode: '1250',
+      receivableName: 'Feeding Fee Receivable (Segregated)',
+      incomeCode: '4050',
+      incomeName: 'Feeding & Canteen Fee Income',
+      expenseCode: '5050',
+      expenseName: 'School Feeding & Canteen Expense',
+      invoicePrefix: 'FEED-INV',
+      receiptPrefix: 'FEED',
+      poolLabel: 'Feeding Fee Fund (Segregated)',
+    };
+  }
+  const cashCode =
+    paymentMethod === 'Cash' ? '1010' : paymentMethod === 'Bank Transfer' ? '1020' : '1030';
+  const cashName =
+    paymentMethod === 'Cash'
+      ? 'Cash on Hand'
+      : paymentMethod === 'Bank Transfer'
+        ? 'School Bank Account'
+        : 'Mobile Money Clearing (MoMo)';
+  return {
+    cashCode,
+    cashName,
+    receivableCode: '1200',
+    receivableName: 'Accounts Receivable (Student Fees)',
+    incomeCode: '4010',
+    incomeName: 'Tuition & Academic Fee Income',
+    expenseCode: '5020',
+    expenseName: 'Utilities, Supplies & Operations',
+    invoicePrefix: 'INV',
+    receiptPrefix: 'RCPT',
+    poolLabel: 'Academic School Fees Pool',
+  };
+}
+
+async function ensureSegregatedCoaAccounts(adminClient: SupabaseClient, schoolId: string) {
+  try {
+    const { data: existing } = await adminClient
+      .from('chart_of_accounts')
+      .select('data')
+      .eq('school_id', schoolId);
+    const existingCodes = new Set(
+      (existing || []).map((r) => String(((r.data || {}) as Record<string, unknown>).code || ''))
+    );
+    const required = [
+      { code: '1040', name: 'Bus Fee Dedicated Fund', type: 'Asset' },
+      { code: '1050', name: 'Feeding Fee Dedicated Fund', type: 'Asset' },
+      { code: '1240', name: 'Bus Fee Receivable (Segregated)', type: 'Asset' },
+      { code: '1250', name: 'Feeding Fee Receivable (Segregated)', type: 'Asset' },
+      { code: '4040', name: 'Bus & Transport Fee Income', type: 'Income' },
+      { code: '4050', name: 'Feeding & Canteen Fee Income', type: 'Income' },
+      { code: '5040', name: 'Bus & Fleet Operations Expense', type: 'Expense' },
+      { code: '5050', name: 'School Feeding & Canteen Expense', type: 'Expense' },
+    ];
+    const toInsert = required
+      .filter((a) => !existingCodes.has(a.code))
+      .map((a) => {
+        const id = genId('coa');
+        return {
+          id,
+          school_id: schoolId,
+          data: { id, schoolId, ...a, balance: 0 },
+        };
+      });
+    if (toInsert.length > 0) {
+      await adminClient.from('chart_of_accounts').insert(toInsert);
+    }
+  } catch {
+    // non-fatal if COA already exists
+  }
+}
+
+function doesServerFeeApplyToStudent(params: {
+  fee: Record<string, unknown>;
+  student: Record<string, unknown>;
+  classMap: Map<string, Record<string, unknown>>;
+  schoolType?: string;
+}): boolean {
+  const { fee, student, classMap, schoolType } = params;
+  const stuBoarding = String(student.boardingStatus || '');
+  const feeBoarding = String(fee.boardingStatus || 'All');
+  if (feeBoarding !== 'All' && stuBoarding && feeBoarding !== stuBoarding) {
+    return false;
+  }
+
+  const stuClassId = String(student.classId || '');
+  const targetClassIds = Array.from(
+    new Set([
+      ...(Array.isArray(fee.classIds) ? (fee.classIds as unknown[]).map(String) : []),
+      ...(fee.classId ? [String(fee.classId)] : []),
+    ].filter(Boolean))
+  );
+  const scopeType = String(fee.scopeType || '');
+  if (scopeType === 'class' || targetClassIds.length > 0) {
+    return Boolean(stuClassId && targetClassIds.includes(stuClassId));
+  }
+
+  if (scopeType === 'department' || fee.departmentName) {
+    const targetDept = normServerDeptHelper(String(fee.departmentName || ''));
+    if (!targetDept) return true;
+    const clsData = stuClassId ? classMap.get(stuClassId) : undefined;
+    if (!clsData) return false;
+    const stuDept =
+      normServerDeptHelper(String(clsData.department || '')) ||
+      inferServerClassDeptHelper(String(clsData.name || ''), schoolType);
+    return stuDept.toLowerCase() === targetDept.toLowerCase();
+  }
+
+  return true;
+}
+
 export async function verifySchoolAdminAccess(
   client: SupabaseClient,
   schoolId: string,
@@ -765,6 +1009,9 @@ export async function verifySchoolAdminAccess(
   if (!sch || sch.approved !== true || sch.subscription_status === 'suspended') {
     return false;
   }
+  if (sch.owner_uid && String(sch.owner_uid) === uid) {
+    return true;
+  }
   const { data: mem } = await client
     .from('school_members')
     .select('role, status')
@@ -772,12 +1019,7 @@ export async function verifySchoolAdminAccess(
     .eq('uid', uid)
     .maybeSingle();
   if (!mem || mem.status !== 'active') return false;
-  return [
-    'School Proprietor',
-    'Headteacher/Principal',
-    'School Administrator',
-    'Assistant Administrator',
-  ].includes(String(mem.role));
+  return SERVER_FEE_ADMIN_ROLES.has(String(mem.role));
 }
 
 export async function verifySchoolMemberAccess(
@@ -801,7 +1043,12 @@ export async function verifySchoolMemberAccess(
     .eq('school_id', schoolId)
     .eq('uid', uid)
     .maybeSingle();
-  if (!mem || mem.status !== 'active') return { allowed: false };
+  if (!mem || mem.status !== 'active') {
+    if (sch.owner_uid && String(sch.owner_uid) === uid) {
+      return { allowed: true, role: 'School Proprietor', linkedStudentIds: [] };
+    }
+    return { allowed: false };
+  }
   return {
     allowed: true,
     role: String(mem.role),
@@ -812,8 +1059,29 @@ export async function verifySchoolMemberAccess(
   };
 }
 
+export async function verifyFeeAuthority(
+  client: SupabaseClient,
+  schoolId: string,
+  uid: string,
+  isPlatformAdmin: boolean
+): Promise<{ allowed: boolean; role?: string }> {
+  if (isPlatformAdmin) return { allowed: true, role: 'Platform Super Admin' };
+  const [isAdmin, member] = await Promise.all([
+    verifySchoolAdminAccess(client, schoolId, uid, isPlatformAdmin),
+    verifySchoolMemberAccess(client, schoolId, uid, isPlatformAdmin),
+  ]);
+  if (isAdmin) {
+    return { allowed: true, role: member.role || 'School Administrator' };
+  }
+  if (member.allowed && member.role && SERVER_FINANCE_OFFICER_ROLES.has(member.role)) {
+    return { allowed: true, role: member.role };
+  }
+  return { allowed: false, role: member.role };
+}
+
 function mapSchoolRowToModel(row: Record<string, unknown>): Record<string, unknown> {
-  const extra = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+  const rawExtra = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+  const { biometricSecretHash: _strippedHash, ...extra } = rawExtra;
   return {
     ...extra,
     id: row.id,
@@ -907,7 +1175,8 @@ async function seedDefaultSchoolTables(
   client: SupabaseClient,
   schoolId: string,
   schoolCode: string,
-  reopeningDate?: string
+  reopeningDate?: string,
+  schoolType?: string
 ) {
   const now = new Date();
   const year = now.getFullYear();
@@ -942,12 +1211,32 @@ async function seedDefaultSchoolTables(
     },
   });
 
-  const classesToSeed = ['Basic 1', 'Basic 2', 'Basic 3', 'JHS 1'].map((name, idx) => {
+  const isBasicSchool = schoolType === 'Basic School';
+  const basicStarterClasses = [
+    { name: 'Nursery 1', department: 'Pre School' },
+    { name: 'KG 1', department: 'Pre School' },
+    { name: 'Basic 1', department: 'Lower Primary' },
+    { name: 'Basic 4', department: 'Upper Primary' },
+    { name: 'JHS 1', department: 'Junior High' },
+  ];
+  const defaultClasses = isBasicSchool
+    ? basicStarterClasses
+    : ['Basic 1', 'Basic 2', 'Basic 3', 'JHS 1'].map((name) => ({ name, department: '' }));
+
+  const classesToSeed = defaultClasses.map((entry, idx) => {
     const id = genId('cls');
     return {
       id,
       school_id: schoolId,
-      data: { id, schoolId, name, levelOrder: idx + 1, arms: ['A'], capacity: 40 },
+      data: {
+        id,
+        schoolId,
+        name: entry.name,
+        ...(entry.department ? { department: entry.department } : {}),
+        levelOrder: idx + 1,
+        arms: ['A'],
+        capacity: 40,
+      },
     };
   });
   await client.from('classes').insert(classesToSeed);
@@ -986,6 +1275,39 @@ async function seedDefaultSchoolTables(
     },
   });
 
+  const defaultBasicDepartments = isBasicSchool
+    ? [
+        {
+          id: 'dept_preschool',
+          name: 'Pre School',
+          shortCode: 'PRE',
+          description: 'Creche, Nursery 1–2 & Kindergarten (KG 1–2)',
+          order: 1,
+        },
+        {
+          id: 'dept_lower_primary',
+          name: 'Lower Primary',
+          shortCode: 'LP',
+          description: 'Basic 1 – Basic 3 (Primary 1–3)',
+          order: 2,
+        },
+        {
+          id: 'dept_upper_primary',
+          name: 'Upper Primary',
+          shortCode: 'UP',
+          description: 'Basic 4 – Basic 6 (Primary 4–6)',
+          order: 3,
+        },
+        {
+          id: 'dept_junior_high',
+          name: 'Junior High',
+          shortCode: 'JHS',
+          description: 'JHS 1 – JHS 3 (Basic 7–9)',
+          order: 4,
+        },
+      ]
+    : undefined;
+
   const { data: curSch } = await client.from('schools').select('data').eq('id', schoolId).maybeSingle();
   const prevData = (curSch?.data && typeof curSch.data === 'object' ? curSch.data : {}) as Record<string, unknown>;
   await client
@@ -996,6 +1318,9 @@ async function seedDefaultSchoolTables(
         activeAcademicYearId: ayId,
         activeTermId: termId,
         schoolCode,
+        ...(defaultBasicDepartments && !Array.isArray(prevData.academicDepartments)
+          ? { academicDepartments: defaultBasicDepartments }
+          : {}),
       },
     })
     .eq('id', schoolId);
@@ -1309,7 +1634,8 @@ export function registerSupabaseRoutes(
         adminClient,
         schoolId,
         schoolCode,
-        reopening
+        reopening,
+        String(payload.schoolType || 'Primary School')
       );
 
       // Seed custom classes from OnboardingWizard if supplied
@@ -2685,7 +3011,13 @@ export function registerSupabaseRoutes(
         .single();
       if (schErr) throw schErr;
 
-      await seedDefaultSchoolTables(adminClient, schoolId, schoolCode);
+      await seedDefaultSchoolTables(
+        adminClient,
+        schoolId,
+        schoolCode,
+        undefined,
+        String(appData.schoolType || 'Primary School')
+      );
 
       const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
       const invitePayload = {
@@ -3669,6 +4001,7 @@ export function registerSupabaseRoutes(
         issuesRes,
         vehiclesRes,
         boardingRes,
+        feeStructuresRes,
       ] = await Promise.all([
         ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId),
         ctx.adminClient.from('subjects').select('id, data').eq('school_id', schoolId),
@@ -3679,6 +4012,7 @@ export function registerSupabaseRoutes(
         ctx.adminClient.from('book_issues').select('id, school_id, data, created_at').eq('school_id', schoolId),
         ctx.adminClient.from('vehicles').select('id, data').eq('school_id', schoolId),
         ctx.adminClient.from('boarding_houses').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient.from('fee_structures').select('id, school_id, data, created_at').eq('school_id', schoolId),
       ]);
 
       const homeroomTeacherMap = new Map<string, string[]>();
@@ -3814,6 +4148,10 @@ export function registerSupabaseRoutes(
         })
         .filter((v): v is NonNullable<typeof v> => Boolean(v));
 
+      const feeStructures = (feeStructuresRes.data || []).map((r) =>
+        mapSimpleRow(r as Record<string, unknown>)
+      );
+
       return res.json({
         wardTeachers,
         wardWelfare,
@@ -3821,6 +4159,7 @@ export function registerSupabaseRoutes(
         wardBookIssues,
         wardTransport,
         wardBoarding,
+        feeStructures,
       });
     } catch (err) {
       return res.status(500).json({
@@ -4055,4 +4394,4912 @@ export function registerSupabaseRoutes(
       });
     }
   });
+
+  // Helper: compute assigned class IDs & active employee for a teacher user
+  const resolveTeacherContext = async (
+    adminClient: SupabaseClient,
+    schoolId: string,
+    user: User,
+    memberEmployeeId?: string,
+    requestedEmployeeId?: string
+  ) => {
+    const [empRes, clsRes, subRes, ttRes] = await Promise.all([
+      adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+      adminClient.from('classes').select('id, data').eq('school_id', schoolId),
+      adminClient.from('subjects').select('id, data').eq('school_id', schoolId),
+      adminClient.from('timetables').select('id, data').eq('school_id', schoolId),
+    ]);
+
+    const employees = (empRes.data || []).map((r) => ({
+      id: String(r.id),
+      email: String(r.email || (r.data as Record<string, unknown>)?.email || ''),
+      data: (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>,
+    }));
+
+    let activeEmployee = employees.find((e) => memberEmployeeId && e.id === memberEmployeeId);
+    if (!activeEmployee && user.email) {
+      const lowerEmail = user.email.toLowerCase();
+      activeEmployee = employees.find((e) => e.email.toLowerCase() === lowerEmail);
+    }
+    if (requestedEmployeeId) {
+      const requested = employees.find((e) => e.id === requestedEmployeeId);
+      if (requested) activeEmployee = requested;
+    }
+
+    const teacherId = activeEmployee?.id || '';
+    const assignedClassIds = new Set<string>(
+      Array.isArray(activeEmployee?.data.assignedClassIds)
+        ? (activeEmployee.data.assignedClassIds as unknown[]).map(String)
+        : []
+    );
+
+    if (teacherId) {
+      (clsRes.data || []).forEach((c) => {
+        const cData = (c.data && typeof c.data === 'object' ? c.data : {}) as Record<string, unknown>;
+        if (
+          cData.classTeacherId === teacherId ||
+          (Array.isArray(cData.classTeacherIds) &&
+            (cData.classTeacherIds as unknown[]).map(String).includes(teacherId))
+        ) {
+          assignedClassIds.add(String(c.id));
+        }
+      });
+      (ttRes.data || []).forEach((t) => {
+        const tData = (t.data && typeof t.data === 'object' ? t.data : {}) as Record<string, unknown>;
+        if (tData.teacherId === teacherId && tData.classId) {
+          assignedClassIds.add(String(tData.classId));
+        }
+      });
+      const empSubs = Array.isArray(activeEmployee?.data.subjectIds)
+        ? (activeEmployee.data.subjectIds as unknown[]).map(String)
+        : [];
+      (subRes.data || []).forEach((s) => {
+        const sData = (s.data && typeof s.data === 'object' ? s.data : {}) as Record<string, unknown>;
+        const teachesSub =
+          sData.teacherId === teacherId ||
+          (Array.isArray(sData.teacherIds) &&
+            (sData.teacherIds as unknown[]).map(String).includes(teacherId)) ||
+          empSubs.includes(String(s.id));
+        if (teachesSub && Array.isArray(sData.classIds)) {
+          (sData.classIds as unknown[]).forEach((cid) => assignedClassIds.add(String(cid)));
+        }
+      });
+    }
+
+    return { activeEmployee, assignedClassIds };
+  };
+
+  // Student Portal: Self-service update of permitted personal & emergency contact fields
+  app.post('/api/student/profile', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const {
+      schoolId,
+      studentId,
+      photoUrl,
+      address,
+      phone,
+      email,
+      emergencyContactName,
+      emergencyContactPhone,
+      guardianPhone,
+      guardianEmail,
+      medicalNotes,
+    } = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      photoUrl?: string;
+      address?: string;
+      phone?: string;
+      email?: string;
+      emergencyContactName?: string;
+      emergencyContactPhone?: string;
+      guardianPhone?: string;
+      guardianEmail?: string;
+      medicalNotes?: string;
+    };
+
+    if (!schoolId || !studentId) {
+      return res.status(400).json({ error: 'schoolId and studentId are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdminUser) {
+      if (memberAccess.role !== 'Student') {
+        return res.status(403).json({ error: 'Only students or school administrators may update a student profile.' });
+      }
+      const linkedIds = memberAccess.linkedStudentIds || [];
+      if (!linkedIds.includes(studentId)) {
+        return res.status(403).json({ error: 'You can only update your own student profile.' });
+      }
+    }
+
+    const cleanEmailCheck = (val: string) =>
+      val === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+
+    if (typeof email === 'string' && !cleanEmailCheck(email.trim())) {
+      return res.status(400).json({ error: 'Please provide a valid student email address.' });
+    }
+    if (typeof guardianEmail === 'string' && !cleanEmailCheck(guardianEmail.trim())) {
+      return res.status(400).json({ error: 'Please provide a valid guardian email address.' });
+    }
+    if (typeof photoUrl === 'string' && photoUrl !== '') {
+      const trimmedPhoto = photoUrl.trim();
+      const validDataImage = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmedPhoto);
+      const validHttpsUrl = /^https:\/\/[^\s]+$/i.test(trimmedPhoto);
+      if (!validDataImage && !validHttpsUrl) {
+        return res.status(400).json({ error: 'Profile photo must be a valid JPEG, PNG, or WebP image.' });
+      }
+      if (trimmedPhoto.length > 550_000) {
+        return res.status(400).json({ error: 'Profile photo exceeds maximum size limit.' });
+      }
+    }
+
+    try {
+      const { data: row, error: fetchErr } = await ctx.adminClient
+        .from('students')
+        .select('id, school_id, data, created_at')
+        .eq('id', studentId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      if (!row) return res.status(404).json({ error: 'Student record not found.' });
+
+      const prevData = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+      const safeUpdates: Record<string, unknown> = {};
+      if (typeof photoUrl === 'string') safeUpdates.photoUrl = photoUrl.trim();
+      if (typeof address === 'string' && address.trim()) safeUpdates.address = address.trim().slice(0, 250);
+      if (typeof phone === 'string') safeUpdates.phone = phone.trim().slice(0, 40);
+      if (typeof email === 'string') safeUpdates.email = email.trim().toLowerCase().slice(0, 120);
+      if (typeof emergencyContactName === 'string' && emergencyContactName.trim()) {
+        safeUpdates.emergencyContactName = emergencyContactName.trim().slice(0, 120);
+      }
+      if (typeof emergencyContactPhone === 'string' && emergencyContactPhone.trim()) {
+        safeUpdates.emergencyContactPhone = emergencyContactPhone.trim().slice(0, 40);
+      }
+      if (typeof guardianPhone === 'string' && guardianPhone.trim()) {
+        safeUpdates.guardianPhone = guardianPhone.trim().slice(0, 40);
+      }
+      if (typeof guardianEmail === 'string') {
+        safeUpdates.guardianEmail = guardianEmail.trim().toLowerCase().slice(0, 120);
+      }
+      if (typeof medicalNotes === 'string') {
+        safeUpdates.medicalNotes = medicalNotes.trim().slice(0, 600);
+      }
+
+      const nowIso = new Date().toISOString();
+      const merged = { ...prevData, ...safeUpdates, id: String(row.id), schoolId };
+      const { error: updErr } = await ctx.adminClient
+        .from('students')
+        .update({ data: merged, updated_at: nowIso })
+        .eq('id', studentId)
+        .eq('school_id', schoolId);
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STUDENT_PROFILE_UPDATED',
+          entity: 'students',
+          recordId: studentId,
+          summary: `Updated profile contact/photo details for ${String(prevData.firstName || '')} ${String(prevData.lastName || '')}`.trim(),
+        },
+      });
+
+      return res.json({
+        ok: true,
+        student: { ...merged, createdAt: row.created_at ? String(row.created_at) : nowIso },
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update student profile.',
+      });
+    }
+  });
+
+  // School Administrator ONLY: Configure reopening date & continuing-student registration deadline
+  app.post('/api/schools/:schoolId/reopening-settings', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdminUser) {
+      return res.status(403).json({
+        error: 'Only an active School Administrator may configure school reopening registration deadlines.',
+      });
+    }
+
+    const {
+      reopeningDate,
+      reopeningRegistrationDeadline,
+      reopeningTermLabel,
+      reopeningRegistrationEnabled,
+    } = (req.body || {}) as {
+      reopeningDate?: string;
+      reopeningRegistrationDeadline?: string;
+      reopeningTermLabel?: string;
+      reopeningRegistrationEnabled?: boolean;
+    };
+
+    const isIsoDate = (v?: string) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+    if (!isIsoDate(reopeningDate) || !isIsoDate(reopeningRegistrationDeadline)) {
+      return res.status(400).json({ error: 'Dates must use YYYY-MM-DD format.' });
+    }
+
+    try {
+      const { data: sch, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!sch) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      const updatedData: Record<string, unknown> = {
+        ...prevData,
+        ...(typeof reopeningDate === 'string' ? { reopeningDate: reopeningDate.trim() } : {}),
+        ...(typeof reopeningRegistrationDeadline === 'string'
+          ? { reopeningRegistrationDeadline: reopeningRegistrationDeadline.trim() }
+          : {}),
+        ...(typeof reopeningTermLabel === 'string'
+          ? { reopeningTermLabel: reopeningTermLabel.trim().slice(0, 80) }
+          : {}),
+        ...(typeof reopeningRegistrationEnabled === 'boolean'
+          ? { reopeningRegistrationEnabled }
+          : {}),
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({ data: updatedData, updated_at: nowIso })
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'REOPENING_REGISTRATION_CONFIGURED',
+          entity: 'schools',
+          recordId: schoolId,
+          summary: `Configured school reopening (${String(updatedData.reopeningDate || 'TBA')}) & registration deadline (${String(updatedData.reopeningRegistrationDeadline || 'None')})`,
+        },
+      });
+
+      const { data: freshRow } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+
+      return res.json({
+        ok: true,
+        school: freshRow ? mapSchoolRowToModel(freshRow as Record<string, unknown>) : undefined,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save reopening registration settings.',
+      });
+    }
+  });
+
+  // School Administrator ONLY: Reset/clear or manually confirm reopening registrations for a new term
+  app.post('/api/schools/:schoolId/reopening-reset', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdminUser) {
+      return res.status(403).json({
+        error: 'Only an active School Administrator may reset or override student reopening registrations.',
+      });
+    }
+
+    const { scope, studentId } = (req.body || {}) as {
+      scope?: 'all' | 'student';
+      studentId?: string;
+    };
+    if (scope !== 'all' && !(scope === 'student' && studentId)) {
+      return res.status(400).json({ error: 'Provide scope="all" or scope="student" with studentId.' });
+    }
+
+    try {
+      let query = ctx.adminClient.from('students').select('id, data').eq('school_id', schoolId);
+      if (scope === 'student' && studentId) {
+        query = query.eq('id', studentId);
+      }
+      const { data: rows, error: selErr } = await query;
+      if (selErr) throw selErr;
+
+      const nowIso = new Date().toISOString();
+      let updatedCount = 0;
+      for (const r of rows || []) {
+        const prev = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        if (!prev.reopeningRegistration) continue;
+        const nextData = { ...prev };
+        delete nextData.reopeningRegistration;
+        const { error: uErr } = await ctx.adminClient
+          .from('students')
+          .update({ data: nextData, updated_at: nowIso })
+          .eq('id', r.id)
+          .eq('school_id', schoolId);
+        if (!uErr) updatedCount += 1;
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'REOPENING_REGISTRATION_RESET',
+          entity: 'students',
+          recordId: scope === 'student' && studentId ? studentId : schoolId,
+          summary:
+            scope === 'student'
+              ? `Reset reopening registration for student ${studentId}`
+              : `Cleared reopening registration status across ${updatedCount} student(s) for new term`,
+        },
+      });
+
+      return res.json({ ok: true, clearedCount: updatedCount });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to reset reopening registrations.',
+      });
+    }
+  });
+
+  // Student Portal: Continuing student registration for school reopening (enforces admin deadline server-side)
+  app.post('/api/student/reopening-register', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const {
+      schoolId,
+      studentId,
+      boardingStatus,
+      arrivalDate,
+      guardianConfirmed,
+      note,
+    } = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      boardingStatus?: 'Day' | 'Boarding';
+      arrivalDate?: string;
+      guardianConfirmed?: boolean;
+      note?: string;
+    };
+
+    if (!schoolId || !studentId) {
+      return res.status(400).json({ error: 'schoolId and studentId are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdminUser) {
+      if (memberAccess.role !== 'Student' && memberAccess.role !== 'Parent') {
+        return res.status(403).json({ error: 'Only students, parents, or school administrators may register reopening attendance.' });
+      }
+      const linkedIds = memberAccess.linkedStudentIds || [];
+      if (!linkedIds.includes(studentId)) {
+        return res.status(403).json({ error: 'You may only register reopening status for your own linked student record.' });
+      }
+    }
+
+    try {
+      const [{ data: schRow, error: schErr }, { data: stuRow, error: stuErr }] = await Promise.all([
+        ctx.adminClient.from('schools').select('id, name, data').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient
+          .from('students')
+          .select('id, school_id, data, created_at')
+          .eq('id', studentId)
+          .eq('school_id', schoolId)
+          .maybeSingle(),
+      ]);
+      if (schErr) throw schErr;
+      if (stuErr) throw stuErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+      if (!stuRow) return res.status(404).json({ error: 'Student record not found.' });
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+
+      if (String(stuData.status || 'active') !== 'active') {
+        return res.status(403).json({
+          error: 'Only active enrolled students can register for school reopening.',
+        });
+      }
+
+      if (!isAdminUser) {
+        if (schData.reopeningRegistrationEnabled === false) {
+          return res.status(403).json({
+            error: 'School reopening registration is currently closed by School Administration.',
+          });
+        }
+        const deadlineStr =
+          typeof schData.reopeningRegistrationDeadline === 'string'
+            ? schData.reopeningRegistrationDeadline.trim()
+            : '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(deadlineStr)) {
+          const todayUtc = new Date().toISOString().slice(0, 10);
+          if (todayUtc > deadlineStr) {
+            return res.status(403).json({
+              error: `The school reopening registration deadline (${deadlineStr}) has passed. Please contact your School Administrator.`,
+            });
+          }
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const validArrival =
+        typeof arrivalDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(arrivalDate.trim())
+          ? arrivalDate.trim()
+          : typeof schData.reopeningDate === 'string'
+            ? schData.reopeningDate.trim()
+            : '';
+
+      const registration = {
+        status: 'registered' as const,
+        termLabel: typeof schData.reopeningTermLabel === 'string' ? schData.reopeningTermLabel : '',
+        reopeningDate: typeof schData.reopeningDate === 'string' ? schData.reopeningDate : '',
+        boardingStatus:
+          boardingStatus === 'Boarding' || boardingStatus === 'Day'
+            ? boardingStatus
+            : (stuData.boardingStatus as 'Day' | 'Boarding' | undefined) || 'Day',
+        arrivalDate: validArrival,
+        guardianConfirmed: Boolean(guardianConfirmed),
+        note: typeof note === 'string' ? note.trim().slice(0, 300) : '',
+        registeredAt: nowIso,
+        registeredByUid: ctx.user.id,
+        registeredByEmail: ctx.user.email || '',
+      };
+
+      const merged = {
+        ...stuData,
+        id: String(stuRow.id),
+        schoolId,
+        reopeningRegistration: registration,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('students')
+        .update({ data: merged, updated_at: nowIso })
+        .eq('id', studentId)
+        .eq('school_id', schoolId);
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STUDENT_REOPENING_REGISTERED',
+          entity: 'students',
+          recordId: studentId,
+          summary: `${String(stuData.firstName || '')} ${String(stuData.lastName || '')} (${String(stuData.studentIdCode || '')}) confirmed continuing attendance for school reopening (${registration.reopeningDate || 'Next Term'}).`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        student: { ...merged, createdAt: stuRow.created_at ? String(stuRow.created_at) : nowIso },
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to register for school reopening.',
+      });
+    }
+  });
+
+  const ALLOWED_MATERIAL_MIMES = new Set([
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.oasis.opendocument.text',
+    'application/rtf',
+    'text/rtf',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/vnd.oasis.opendocument.presentation',
+    'application/vnd.ms-excel',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'text/plain',
+    'text/markdown',
+    'text/csv',
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+    'audio/mpeg',
+    'audio/mp4',
+    'audio/wav',
+    'video/mp4',
+    'video/webm',
+  ]);
+  const ALLOWED_MATERIAL_EXTS = new Set([
+    'pdf',
+    'doc',
+    'docx',
+    'odt',
+    'rtf',
+    'ppt',
+    'pptx',
+    'odp',
+    'xls',
+    'xlsx',
+    'txt',
+    'md',
+    'csv',
+    'png',
+    'jpg',
+    'jpeg',
+    'webp',
+    'gif',
+    'mp3',
+    'm4a',
+    'wav',
+    'mp4',
+    'webm',
+  ]);
+  const MATERIALS_BUCKET = 'edugap-learning-materials';
+
+  // Teacher / Admin / Exam Officer: Upload a real file attachment for Online Classrooms, Assignments, or Notes
+  app.post('/api/teacher/materials/upload', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const { schoolId, classId, fileName, mimeType, base64Data } = (req.body || {}) as {
+      schoolId?: string;
+      classId?: string;
+      fileName?: string;
+      mimeType?: string;
+      base64Data?: string;
+    };
+
+    if (!schoolId || !fileName || !base64Data) {
+      return res.status(400).json({ error: 'schoolId, fileName, and file content are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminOrExam =
+      (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
+      memberAccess.role === 'Examination Officer';
+    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+
+    if (!isAdminOrExam && !isTeacherUser) {
+      return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required to upload class files.' });
+    }
+
+    if (!isAdminOrExam && classId) {
+      const { assignedClassIds } = await resolveTeacherContext(
+        ctx.adminClient,
+        schoolId,
+        ctx.user,
+        memberAccess.employeeId
+      );
+      if (!assignedClassIds.has(classId)) {
+        return res.status(403).json({ error: 'You may only upload files for classes assigned to you.' });
+      }
+    }
+
+    const rawName = String(fileName || 'material').trim();
+    const ext = (rawName.split('.').pop() || '').toLowerCase();
+    const cleanMime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+
+    if (!ALLOWED_MATERIAL_EXTS.has(ext) || (cleanMime && !ALLOWED_MATERIAL_MIMES.has(cleanMime) && cleanMime !== 'application/octet-stream')) {
+      return res.status(400).json({
+        error: 'Unsupported file type. Upload PDF, Word, PowerPoint, Excel, TXT, CSV, PNG/JPG/WebP, MP3/WAV, or MP4/WebM.',
+      });
+    }
+
+    const strippedB64 = String(base64Data).includes(',')
+      ? String(base64Data).split(',')[1]
+      : String(base64Data);
+    const buffer = Buffer.from(strippedB64, 'base64');
+    if (!buffer.length || buffer.length > 6 * 1024 * 1024) {
+      return res.status(400).json({
+        error: 'File must be between 1 byte and 6 MB in size.',
+      });
+    }
+
+    const effectiveMime =
+      cleanMime && ALLOWED_MATERIAL_MIMES.has(cleanMime)
+        ? cleanMime
+        : ext === 'pdf'
+          ? 'application/pdf'
+          : 'application/octet-stream';
+
+    const safeFileName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96);
+    const objectPath = `${schoolId}/${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeFileName}`;
+
+    try {
+      const { data: buckets } = await ctx.adminClient.storage.listBuckets();
+      if (!buckets?.some((b) => b.name === MATERIALS_BUCKET)) {
+        const { error: bucketErr } = await ctx.adminClient.storage.createBucket(MATERIALS_BUCKET, {
+          public: true,
+          fileSizeLimit: 8 * 1024 * 1024,
+        });
+        if (bucketErr && !bucketErr.message.toLowerCase().includes('already exists')) {
+          throw bucketErr;
+        }
+      }
+
+      const { error: uploadErr } = await ctx.adminClient.storage
+        .from(MATERIALS_BUCKET)
+        .upload(objectPath, buffer, {
+          contentType: effectiveMime,
+          upsert: false,
+        });
+      if (uploadErr) throw uploadErr;
+
+      const { data: urlData } = ctx.adminClient.storage
+        .from(MATERIALS_BUCKET)
+        .getPublicUrl(objectPath);
+
+      return res.json({
+        ok: true,
+        attachmentUrl: urlData.publicUrl,
+        attachmentName: rawName.slice(0, 140),
+        attachmentMime: effectiveMime,
+        attachmentSizeBytes: buffer.length,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to upload class file to storage.',
+      });
+    }
+  });
+
+  // Teacher / Admin / Exam Officer: Publish an Online Classroom, Assignment, PDF Note, or Quiz
+  app.post('/api/teacher/materials', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      title?: string;
+      subjectId?: string;
+      classId?: string;
+      type?: string;
+      description?: string;
+      resourceUrl?: string;
+      attachmentUrl?: string;
+      attachmentName?: string;
+      attachmentMime?: string;
+      attachmentSizeBytes?: number;
+      dueDate?: string;
+      platform?: string;
+      meetingUrl?: string;
+      roomCode?: string;
+      scheduledDate?: string;
+      scheduledTime?: string;
+      durationMinutes?: number;
+      isVacationClass?: boolean;
+      quizQuestions?: unknown[];
+      createdBy?: string;
+    };
+
+    const schoolId = String(body.schoolId || '').trim();
+    const title = String(body.title || '').trim();
+    const classId = String(body.classId || '').trim();
+
+    if (!schoolId || !title) {
+      return res.status(400).json({ error: 'schoolId and material title are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminOrExam =
+      (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
+      memberAccess.role === 'Examination Officer';
+    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+
+    if (!isAdminOrExam && !isTeacherUser) {
+      return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required.' });
+    }
+
+    let creatorLabel = String(body.createdBy || '').trim() || ctx.user.email || 'Teacher';
+    if (!isAdminOrExam) {
+      if (!classId) {
+        return res.status(400).json({ error: 'Please select an assigned target class.' });
+      }
+      const { activeEmployee, assignedClassIds } = await resolveTeacherContext(
+        ctx.adminClient,
+        schoolId,
+        ctx.user,
+        memberAccess.employeeId
+      );
+      if (!assignedClassIds.has(classId)) {
+        return res.status(403).json({ error: 'You may only publish materials to classes assigned to you.' });
+      }
+      if (activeEmployee?.data.fullName) {
+        creatorLabel = String(activeEmployee.data.fullName);
+      }
+    }
+
+    const sanitizeHttpUrl = (raw?: string): string | undefined => {
+      if (!raw || typeof raw !== 'string') return undefined;
+      try {
+        const parsed = new URL(raw.trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.toString();
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    };
+
+    const allowedTypes = new Set([
+      'PDF Note',
+      'Slide Deck',
+      'Video Lesson',
+      'Assignment',
+      'Online Quiz',
+      'Online Classroom',
+    ]);
+    const matType = allowedTypes.has(String(body.type || ''))
+      ? String(body.type)
+      : 'PDF Note';
+
+    const rawSlides = Array.isArray((body as { slides?: unknown[] }).slides)
+      ? ((body as { slides?: unknown[] }).slides || []).slice(0, 60).map((raw, idx) => {
+          const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+          return {
+            id: String(s.id || `slide_${idx + 1}`).slice(0, 64),
+            ...(typeof s.title === 'string' && s.title.trim() ? { title: s.title.trim().slice(0, 140) } : {}),
+            ...(typeof s.bodyText === 'string' && s.bodyText.trim()
+              ? { bodyText: s.bodyText.trim().slice(0, 2000) }
+              : {}),
+            ...(typeof s.imageUrl === 'string' && sanitizeHttpUrl(s.imageUrl)
+              ? { imageUrl: sanitizeHttpUrl(s.imageUrl) }
+              : {}),
+            ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes.trim().slice(0, 1500) } : {}),
+            strokes: Array.isArray(s.strokes) ? s.strokes.slice(0, 800) : [],
+          };
+        })
+      : undefined;
+
+    const rawMaxScore = (body as { maxScore?: unknown }).maxScore;
+    const maxScore =
+      matType === 'Assignment'
+        ? Math.min(1000, Math.max(1, Number(rawMaxScore || 100)))
+        : undefined;
+
+    const id = genId('lea');
+    const nowIso = new Date().toISOString();
+    const safeMeetingUrl = sanitizeHttpUrl(body.meetingUrl);
+    const safeResourceUrl = sanitizeHttpUrl(body.resourceUrl) || safeMeetingUrl;
+    const safeAttachmentUrl = sanitizeHttpUrl(body.attachmentUrl);
+
+    const recordData: Record<string, unknown> = {
+      id,
+      schoolId,
+      title: title.slice(0, 180),
+      subjectId: String(body.subjectId || ''),
+      classId,
+      type: matType,
+      description: String(body.description || '').trim().slice(0, 2000),
+      ...(safeResourceUrl ? { resourceUrl: safeResourceUrl } : {}),
+      ...(safeAttachmentUrl ? { attachmentUrl: safeAttachmentUrl } : {}),
+      ...(body.attachmentName ? { attachmentName: String(body.attachmentName).slice(0, 140) } : {}),
+      ...(body.attachmentMime ? { attachmentMime: String(body.attachmentMime).slice(0, 120) } : {}),
+      ...(typeof body.attachmentSizeBytes === 'number' && Number.isFinite(body.attachmentSizeBytes)
+        ? { attachmentSizeBytes: Math.max(0, Math.round(body.attachmentSizeBytes)) }
+        : {}),
+      ...(body.dueDate ? { dueDate: String(body.dueDate).slice(0, 20) } : {}),
+      ...(maxScore !== undefined ? { maxScore } : {}),
+      ...(rawSlides && rawSlides.length > 0 ? { slides: rawSlides } : {}),
+      ...(matType === 'Online Classroom'
+        ? {
+            platform: String(body.platform || 'EDUGAP Live Board'),
+            ...(safeMeetingUrl ? { meetingUrl: safeMeetingUrl } : {}),
+            ...(body.roomCode ? { roomCode: String(body.roomCode).slice(0, 60) } : {}),
+            ...(body.scheduledDate ? { scheduledDate: String(body.scheduledDate).slice(0, 20) } : {}),
+            ...(body.scheduledTime ? { scheduledTime: String(body.scheduledTime).slice(0, 20) } : {}),
+            durationMinutes: Math.min(360, Math.max(10, Number(body.durationMinutes || 45))),
+            isVacationClass: Boolean(body.isVacationClass),
+          }
+        : {}),
+      ...(matType === 'Online Quiz' && Array.isArray(body.quizQuestions)
+        ? { quizQuestions: body.quizQuestions.slice(0, 20) }
+        : {}),
+      createdBy: creatorLabel,
+      createdByUid: ctx.user.id,
+      createdAt: nowIso,
+    };
+
+    try {
+      const { error: insErr } = await ctx.adminClient.from('learning_materials').insert({
+        id,
+        school_id: schoolId,
+        data: recordData,
+      });
+      if (insErr) throw insErr;
+
+      return res.json({ ok: true, material: recordData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to publish online class / learning material.',
+      });
+    }
+  });
+
+  // Teacher / Admin / Exam Officer: Save recorded teaching board slides & strokes for student offline review
+  app.post('/api/teacher/materials/:materialId/save-board', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const materialId = String(req.params.materialId || '').trim();
+    const { schoolId, slides, summaryNotes } = (req.body || {}) as {
+      schoolId?: string;
+      slides?: unknown[];
+      summaryNotes?: string;
+    };
+    const cleanSchoolId = String(schoolId || '').trim();
+    if (!cleanSchoolId || !materialId || !Array.isArray(slides)) {
+      return res.status(400).json({ error: 'schoolId, materialId, and slides are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      cleanSchoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminOrExam =
+      (await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
+      memberAccess.role === 'Examination Officer';
+    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    if (!isAdminOrExam && !isTeacherUser) {
+      return res.status(403).json({ error: 'Teacher or Administrator access required.' });
+    }
+
+    try {
+      const { data: existing, error: fetchErr } = await ctx.adminClient
+        .from('learning_materials')
+        .select('id, data')
+        .eq('id', materialId)
+        .eq('school_id', cleanSchoolId)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      if (!existing) return res.status(404).json({ error: 'Classroom material not found.' });
+
+      const mData = (existing.data && typeof existing.data === 'object' ? existing.data : {}) as Record<
+        string,
+        unknown
+      >;
+      let teacherLabel = String(mData.createdBy || ctx.user.email || 'Teacher');
+
+      if (!isAdminOrExam) {
+        const targetClassId = String(mData.classId || '');
+        const { activeEmployee, assignedClassIds } = await resolveTeacherContext(
+          ctx.adminClient,
+          cleanSchoolId,
+          ctx.user,
+          memberAccess.employeeId
+        );
+        if (targetClassId && !assignedClassIds.has(targetClassId)) {
+          return res.status(403).json({ error: 'You may only save lessons for classes assigned to you.' });
+        }
+        if (activeEmployee?.data.fullName) {
+          teacherLabel = String(activeEmployee.data.fullName);
+        }
+      }
+
+      const cleanedSlides = slides.slice(0, 60).map((raw, idx) => {
+        const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        return {
+          id: String(s.id || `slide_${idx + 1}`).slice(0, 64),
+          ...(typeof s.title === 'string' && s.title.trim() ? { title: s.title.trim().slice(0, 140) } : {}),
+          ...(typeof s.bodyText === 'string' && s.bodyText.trim()
+            ? { bodyText: s.bodyText.trim().slice(0, 2000) }
+            : {}),
+          ...(typeof s.imageUrl === 'string' && s.imageUrl.trim()
+            ? { imageUrl: s.imageUrl.trim().slice(0, 1000) }
+            : {}),
+          ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes.trim().slice(0, 1500) } : {}),
+          strokes: Array.isArray(s.strokes) ? s.strokes.slice(0, 800) : [],
+        };
+      });
+
+      const nowIso = new Date().toISOString();
+      const updatedData = {
+        ...mData,
+        slides: cleanedSlides,
+        recordedTeaching: {
+          slides: cleanedSlides,
+          summaryNotes: typeof summaryNotes === 'string' ? summaryNotes.trim().slice(0, 2000) : '',
+          savedAt: nowIso,
+          teacherName: teacherLabel,
+        },
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('learning_materials')
+        .update({ data: updatedData, updated_at: nowIso })
+        .eq('id', materialId)
+        .eq('school_id', cleanSchoolId);
+      if (updErr) throw updErr;
+
+      return res.json({ ok: true, material: updatedData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save teaching board lesson.',
+      });
+    }
+  });
+
+  // Student / Parent: Upload an assignment submission file
+  app.post('/api/student/assignments/upload', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const { schoolId, studentId, fileName, mimeType, base64Data } = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      fileName?: string;
+      mimeType?: string;
+      base64Data?: string;
+    };
+
+    if (!schoolId || !studentId || !fileName || !base64Data) {
+      return res.status(400).json({ error: 'schoolId, studentId, fileName, and file content are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdmin = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdmin && ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      const linked = memberAccess.linkedStudentIds || [];
+      if (!linked.includes(studentId)) {
+        return res.status(403).json({ error: 'You may only upload assignment files for your own linked student record.' });
+      }
+    } else if (!isAdmin) {
+      return res.status(403).json({ error: 'Student or Parent portal membership required to upload assignment work.' });
+    }
+
+    const rawName = String(fileName || 'assignment').trim();
+    const ext = (rawName.split('.').pop() || '').toLowerCase();
+    const cleanMime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+
+    if (
+      !ALLOWED_MATERIAL_EXTS.has(ext) ||
+      (cleanMime && !ALLOWED_MATERIAL_MIMES.has(cleanMime) && cleanMime !== 'application/octet-stream')
+    ) {
+      return res.status(400).json({
+        error: 'Unsupported file type. Upload PDF, Word, PowerPoint, Excel, TXT, PNG/JPG/WebP, or MP3/WAV.',
+      });
+    }
+
+    const strippedB64 = String(base64Data).includes(',')
+      ? String(base64Data).split(',')[1]
+      : String(base64Data);
+    const buffer = Buffer.from(strippedB64, 'base64');
+    if (!buffer.length || buffer.length > 6 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File must be between 1 byte and 6 MB.' });
+    }
+
+    const effectiveMime =
+      cleanMime && ALLOWED_MATERIAL_MIMES.has(cleanMime)
+        ? cleanMime
+        : ext === 'pdf'
+          ? 'application/pdf'
+          : 'application/octet-stream';
+
+    const safeFileName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96);
+    const objectPath = `submissions/${schoolId}/${studentId}/${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeFileName}`;
+
+    try {
+      const { data: buckets } = await ctx.adminClient.storage.listBuckets();
+      if (!buckets?.some((b) => b.name === MATERIALS_BUCKET)) {
+        const { error: bucketErr } = await ctx.adminClient.storage.createBucket(MATERIALS_BUCKET, {
+          public: true,
+          fileSizeLimit: 8 * 1024 * 1024,
+        });
+        if (bucketErr && !bucketErr.message.toLowerCase().includes('already exists')) {
+          throw bucketErr;
+        }
+      }
+
+      const { error: uploadErr } = await ctx.adminClient.storage
+        .from(MATERIALS_BUCKET)
+        .upload(objectPath, buffer, {
+          contentType: effectiveMime,
+          upsert: false,
+        });
+      if (uploadErr) throw uploadErr;
+
+      const { data: urlData } = ctx.adminClient.storage
+        .from(MATERIALS_BUCKET)
+        .getPublicUrl(objectPath);
+
+      return res.json({
+        ok: true,
+        attachmentUrl: urlData.publicUrl,
+        attachmentName: rawName.slice(0, 140),
+        attachmentMime: effectiveMime,
+        attachmentSizeBytes: buffer.length,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to upload assignment file.',
+      });
+    }
+  });
+
+  // Student / Parent: Submit an assignment answer + optional file attachment
+  app.post('/api/student/assignments/:materialId/submit', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const materialId = String(req.params.materialId || '').trim();
+    const {
+      schoolId,
+      studentId,
+      answerText,
+      attachmentUrl,
+      attachmentName,
+      attachmentMime,
+      attachmentSizeBytes,
+    } = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      answerText?: string;
+      attachmentUrl?: string;
+      attachmentName?: string;
+      attachmentMime?: string;
+      attachmentSizeBytes?: number;
+    };
+
+    const cleanSchoolId = String(schoolId || '').trim();
+    const cleanStudentId = String(studentId || '').trim();
+    const cleanAnswer = String(answerText || '').trim();
+
+    if (!cleanSchoolId || !materialId || !cleanStudentId) {
+      return res.status(400).json({ error: 'schoolId, materialId, and studentId are required.' });
+    }
+    if (!cleanAnswer && !attachmentUrl) {
+      return res.status(400).json({ error: 'Please enter a written answer or attach your completed work file.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      cleanSchoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdmin = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      cleanSchoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdmin && ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      const linked = memberAccess.linkedStudentIds || [];
+      if (!linked.includes(cleanStudentId)) {
+        return res.status(403).json({ error: 'You may only submit assignments for your own linked student record.' });
+      }
+    } else if (!isAdmin) {
+      return res.status(403).json({ error: 'Student or Parent access required to submit assignments.' });
+    }
+
+    try {
+      const [{ data: matRow, error: matErr }, { data: stuRow, error: stuErr }] = await Promise.all([
+        ctx.adminClient
+          .from('learning_materials')
+          .select('id, data')
+          .eq('id', materialId)
+          .eq('school_id', cleanSchoolId)
+          .maybeSingle(),
+        ctx.adminClient
+          .from('students')
+          .select('id, data')
+          .eq('id', cleanStudentId)
+          .eq('school_id', cleanSchoolId)
+          .maybeSingle(),
+      ]);
+      if (matErr) throw matErr;
+      if (stuErr) throw stuErr;
+      if (!matRow) return res.status(404).json({ error: 'Assignment not found.' });
+      if (!stuRow) return res.status(404).json({ error: 'Student record not found.' });
+
+      const mData = (matRow.data && typeof matRow.data === 'object' ? matRow.data : {}) as Record<
+        string,
+        unknown
+      >;
+      const sData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<
+        string,
+        unknown
+      >;
+
+      if (mData.classId && String(sData.classId || '') !== String(mData.classId)) {
+        return res.status(403).json({ error: 'This assignment does not belong to your current class.' });
+      }
+
+      let safeAttachmentUrl: string | undefined;
+      if (attachmentUrl && typeof attachmentUrl === 'string') {
+        try {
+          const parsed = new URL(attachmentUrl.trim());
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            safeAttachmentUrl = parsed.toString();
+          }
+        } catch {
+          safeAttachmentUrl = undefined;
+        }
+      }
+
+      const existingSubs = Array.isArray(mData.submissions)
+        ? (mData.submissions as Record<string, unknown>[])
+        : [];
+      const prior = existingSubs.find((sub) => String(sub.studentId || '') === cleanStudentId);
+      if (prior && prior.status === 'graded') {
+        return res.status(409).json({
+          error: 'This assignment has already been marked by your teacher and can no longer be edited.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const studentName = `${String(sData.firstName || '')} ${String(sData.lastName || '')}`.trim() || 'Student';
+      const submission = {
+        id: prior ? String(prior.id) : genId('sub'),
+        studentId: cleanStudentId,
+        studentName,
+        studentCode: String(sData.studentIdCode || ''),
+        submittedByUid: ctx.user.id,
+        answerText: cleanAnswer.slice(0, 4000),
+        ...(safeAttachmentUrl ? { attachmentUrl: safeAttachmentUrl } : {}),
+        ...(attachmentName ? { attachmentName: String(attachmentName).slice(0, 140) } : {}),
+        ...(attachmentMime ? { attachmentMime: String(attachmentMime).slice(0, 120) } : {}),
+        ...(typeof attachmentSizeBytes === 'number' && Number.isFinite(attachmentSizeBytes)
+          ? { attachmentSizeBytes: Math.max(0, Math.round(attachmentSizeBytes)) }
+          : {}),
+        submittedAt: nowIso,
+        status: 'submitted' as const,
+      };
+
+      const nextSubs = [
+        ...existingSubs.filter((sub) => String(sub.studentId || '') !== cleanStudentId),
+        submission,
+      ];
+      const updatedMaterial = {
+        ...mData,
+        submissions: nextSubs,
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('learning_materials')
+        .update({ data: updatedMaterial, updated_at: nowIso })
+        .eq('id', materialId)
+        .eq('school_id', cleanSchoolId);
+      if (updErr) throw updErr;
+
+      return res.json({ ok: true, submission, material: updatedMaterial });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to submit assignment.',
+      });
+    }
+  });
+
+  // Teacher / Admin / Exam Officer: Mark & grade a student's assignment submission
+  app.post('/api/teacher/assignments/:materialId/grade', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const materialId = String(req.params.materialId || '').trim();
+    const { schoolId, studentId, score, feedback } = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      score?: number;
+      feedback?: string;
+    };
+
+    const cleanSchoolId = String(schoolId || '').trim();
+    const cleanStudentId = String(studentId || '').trim();
+    const numericScore = Number(score);
+
+    if (!cleanSchoolId || !materialId || !cleanStudentId || !Number.isFinite(numericScore)) {
+      return res.status(400).json({ error: 'schoolId, materialId, studentId, and numeric score are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      cleanSchoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminOrExam =
+      (await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
+      memberAccess.role === 'Examination Officer';
+    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    if (!isAdminOrExam && !isTeacherUser) {
+      return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required.' });
+    }
+
+    try {
+      const [{ data: matRow, error: matErr }, { data: stuRow }] = await Promise.all([
+        ctx.adminClient
+          .from('learning_materials')
+          .select('id, data')
+          .eq('id', materialId)
+          .eq('school_id', cleanSchoolId)
+          .maybeSingle(),
+        ctx.adminClient
+          .from('students')
+          .select('id, data')
+          .eq('id', cleanStudentId)
+          .eq('school_id', cleanSchoolId)
+          .maybeSingle(),
+      ]);
+      if (matErr) throw matErr;
+      if (!matRow) return res.status(404).json({ error: 'Assignment not found.' });
+
+      const mData = (matRow.data && typeof matRow.data === 'object' ? matRow.data : {}) as Record<
+        string,
+        unknown
+      >;
+      let graderLabel = ctx.user.email || 'Teacher';
+
+      if (!isAdminOrExam) {
+        const targetClassId = String(mData.classId || '');
+        const { activeEmployee, assignedClassIds } = await resolveTeacherContext(
+          ctx.adminClient,
+          cleanSchoolId,
+          ctx.user,
+          memberAccess.employeeId
+        );
+        if (targetClassId && !assignedClassIds.has(targetClassId)) {
+          return res.status(403).json({ error: 'You may only grade assignments for classes assigned to you.' });
+        }
+        if (activeEmployee?.data.fullName) {
+          graderLabel = String(activeEmployee.data.fullName);
+        }
+      }
+
+      const maxScore = Math.max(1, Number(mData.maxScore || 100));
+      const clampedScore = Math.min(maxScore, Math.max(0, Number(numericScore.toFixed(1))));
+      const nowIso = new Date().toISOString();
+
+      const existingSubs = Array.isArray(mData.submissions)
+        ? (mData.submissions as Record<string, unknown>[])
+        : [];
+      const prior = existingSubs.find((sub) => String(sub.studentId || '') === cleanStudentId);
+      const sData = (stuRow?.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<
+        string,
+        unknown
+      >;
+      const fallbackName =
+        `${String(sData.firstName || '')} ${String(sData.lastName || '')}`.trim() || 'Student';
+
+      const gradedSub = {
+        id: prior ? String(prior.id) : genId('sub'),
+        studentId: cleanStudentId,
+        studentName: prior ? String(prior.studentName || fallbackName) : fallbackName,
+        studentCode: prior ? String(prior.studentCode || sData.studentIdCode || '') : String(sData.studentIdCode || ''),
+        submittedByUid: prior ? String(prior.submittedByUid || ctx.user.id) : ctx.user.id,
+        answerText: prior ? String(prior.answerText || '') : '',
+        ...(prior?.attachmentUrl ? { attachmentUrl: String(prior.attachmentUrl) } : {}),
+        ...(prior?.attachmentName ? { attachmentName: String(prior.attachmentName) } : {}),
+        ...(prior?.attachmentMime ? { attachmentMime: String(prior.attachmentMime) } : {}),
+        ...(typeof prior?.attachmentSizeBytes === 'number'
+          ? { attachmentSizeBytes: prior.attachmentSizeBytes }
+          : {}),
+        submittedAt: prior ? String(prior.submittedAt || nowIso) : nowIso,
+        status: 'graded' as const,
+        score: clampedScore,
+        maxScore,
+        feedback: typeof feedback === 'string' ? feedback.trim().slice(0, 1000) : '',
+        gradedAt: nowIso,
+        gradedBy: graderLabel,
+      };
+
+      const nextSubs = [
+        ...existingSubs.filter((sub) => String(sub.studentId || '') !== cleanStudentId),
+        gradedSub,
+      ];
+      const updatedMaterial = {
+        ...mData,
+        submissions: nextSubs,
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('learning_materials')
+        .update({ data: updatedMaterial, updated_at: nowIso })
+        .eq('id', materialId)
+        .eq('school_id', cleanSchoolId);
+      if (updErr) throw updErr;
+
+      return res.json({ ok: true, submission: gradedSub, material: updatedMaterial });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save assignment score.',
+      });
+    }
+  });
+
+  // Teacher / Admin / Exam Officer: Delete a published learning material / online class
+  app.delete('/api/teacher/materials/:materialId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const materialId = String(req.params.materialId || '').trim();
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+    if (!schoolId || !materialId) {
+      return res.status(400).json({ error: 'schoolId and materialId are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminOrExam =
+      (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
+      memberAccess.role === 'Examination Officer';
+    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+
+    if (!isAdminOrExam && !isTeacherUser) {
+      return res.status(403).json({ error: 'Insufficient permissions to delete learning material.' });
+    }
+
+    try {
+      const { data: existing, error: fetchErr } = await ctx.adminClient
+        .from('learning_materials')
+        .select('id, data')
+        .eq('id', materialId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      if (!existing) return res.status(404).json({ error: 'Learning material not found.' });
+
+      if (!isAdminOrExam) {
+        const mData = (existing.data && typeof existing.data === 'object' ? existing.data : {}) as Record<string, unknown>;
+        const targetClassId = String(mData.classId || '');
+        const { assignedClassIds } = await resolveTeacherContext(
+          ctx.adminClient,
+          schoolId,
+          ctx.user,
+          memberAccess.employeeId
+        );
+        if (targetClassId && !assignedClassIds.has(targetClassId)) {
+          return res.status(403).json({ error: 'You may only remove materials belonging to your assigned classes.' });
+        }
+      }
+
+      const { error: delErr } = await ctx.adminClient
+        .from('learning_materials')
+        .delete()
+        .eq('id', materialId)
+        .eq('school_id', schoolId);
+      if (delErr) throw delErr;
+
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete learning material.',
+      });
+    }
+  });
+
+  // Same-origin authenticated proxy for class lesson files & slides (prevents browser iframe/CORS blocks)
+  app.get('/api/materials/proxy', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+    const materialId = typeof req.query.materialId === 'string' ? req.query.materialId.trim() : '';
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+
+    if (!schoolId || !rawUrl) {
+      return res.status(400).json({ error: 'schoolId and url query parameters are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership required.' });
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid resource URL.' });
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return res.status(400).json({ error: 'Only HTTP/HTTPS URLs are permitted.' });
+    }
+
+    const hostLower = parsedUrl.hostname.toLowerCase();
+    if (
+      hostLower === 'localhost' ||
+      hostLower.endsWith('.local') ||
+      /^127\.|^10\.|^192\.168\.|^169\.254\.|^0\.|^172\.(1[6-9]|2\d|3[01])\./.test(hostLower) ||
+      hostLower === '::1'
+    ) {
+      return res.status(400).json({ error: 'Private network URLs are not permitted.' });
+    }
+
+    try {
+      const storagePrefix = `/storage/v1/object/public/${MATERIALS_BUCKET}/`;
+      const signPrefix = `/storage/v1/object/${MATERIALS_BUCKET}/`;
+      let storagePath = '';
+      if (parsedUrl.pathname.includes(storagePrefix)) {
+        storagePath = decodeURIComponent(parsedUrl.pathname.split(storagePrefix)[1] || '');
+      } else if (parsedUrl.pathname.includes(signPrefix)) {
+        storagePath = decodeURIComponent(parsedUrl.pathname.split(signPrefix)[1] || '');
+      }
+
+      if (storagePath) {
+        const expectedSchoolPrefix = `${schoolId}/`;
+        const expectedSubPrefix = `submissions/${schoolId}/`;
+        if (
+          !storagePath.startsWith(expectedSchoolPrefix) &&
+          !storagePath.startsWith(expectedSubPrefix)
+        ) {
+          return res.status(403).json({ error: 'File does not belong to this school tenant.' });
+        }
+
+        const { data: blobData, error: dlErr } = await ctx.adminClient.storage
+          .from(MATERIALS_BUCKET)
+          .download(storagePath);
+        if (dlErr || !blobData) {
+          return res.status(404).json({ error: dlErr?.message || 'Stored class file not found.' });
+        }
+        const buf = Buffer.from(await blobData.arrayBuffer());
+        const ext = (storagePath.split('.').pop() || '').toLowerCase();
+        const fallbackMime =
+          ext === 'pdf'
+            ? 'application/pdf'
+            : ext === 'png'
+              ? 'image/png'
+              : ext === 'jpg' || ext === 'jpeg'
+                ? 'image/jpeg'
+                : ext === 'webp'
+                  ? 'image/webp'
+                  : ext === 'mp4'
+                    ? 'video/mp4'
+                    : ext === 'mp3'
+                      ? 'audio/mpeg'
+                      : blobData.type || 'application/octet-stream';
+
+        res.setHeader('Content-Type', fallbackMime);
+        res.setHeader('Content-Disposition', 'inline');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.send(buf);
+      }
+
+      // If non-bucket URL, verify it is registered on the school's material
+      if (!materialId) {
+        return res.status(403).json({ error: 'materialId is required for external lesson URLs.' });
+      }
+      const { data: matRow } = await ctx.adminClient
+        .from('learning_materials')
+        .select('id, data')
+        .eq('id', materialId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (!matRow) {
+        return res.status(404).json({ error: 'Learning material not found.' });
+      }
+      const mData = (matRow.data && typeof matRow.data === 'object' ? matRow.data : {}) as Record<
+        string,
+        unknown
+      >;
+      const knownUrls = new Set<string>();
+      if (typeof mData.attachmentUrl === 'string') knownUrls.add(mData.attachmentUrl);
+      if (typeof mData.resourceUrl === 'string') knownUrls.add(mData.resourceUrl);
+      if (Array.isArray(mData.slides)) {
+        mData.slides.forEach((s) => {
+          const sl = s as Record<string, unknown>;
+          if (typeof sl?.imageUrl === 'string') knownUrls.add(sl.imageUrl);
+        });
+      }
+      const rec = mData.recordedTeaching as Record<string, unknown> | undefined;
+      if (Array.isArray(rec?.slides)) {
+        rec.slides.forEach((s) => {
+          const sl = s as Record<string, unknown>;
+          if (typeof sl?.imageUrl === 'string') knownUrls.add(sl.imageUrl);
+        });
+      }
+      if (!knownUrls.has(rawUrl)) {
+        return res.status(403).json({ error: 'Requested URL is not linked to this class material.' });
+      }
+
+      const upstream = await fetch(parsedUrl.toString(), { redirect: 'manual' });
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: 'Unable to fetch class resource.' });
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > 12 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Class file exceeds 12 MB preview limit.' });
+      }
+      res.setHeader(
+        'Content-Type',
+        upstream.headers.get('content-type') || 'application/octet-stream'
+      );
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.send(buf);
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to stream class resource.',
+      });
+    }
+  });
+
+  // Live Classroom HTTP State Sync & Action Fallback (guarantees live board works even if WebSockets are blocked by a proxy)
+  app.get('/api/classroom/:schoolId/:materialId/sync', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const materialId = String(req.params.materialId || '').trim();
+    if (!schoolId || !materialId) {
+      return res.status(400).json({ error: 'schoolId and materialId are required.' });
+    }
+
+    try {
+      const authRes = await authorizeAndGetClassroomRoom({
+        adminClient: ctx.adminClient,
+        user: ctx.user,
+        schoolId,
+        materialId,
+      });
+      if (!authRes.ok) {
+        return res.status(authRes.status).json({ error: authRes.message });
+      }
+      const { room, actor } = authRes;
+      const existingHttp = room.httpParticipants.get(actor.uid);
+      const hasWs = Array.from(room.participants.values()).some((p) => p.uid === actor.uid);
+      if (!hasWs) {
+        room.httpParticipants.set(actor.uid, {
+          uid: actor.uid,
+          displayName: actor.displayName,
+          role: actor.role,
+          handRaised: existingHttp?.handRaised || false,
+          joinedAt: existingHttp?.joinedAt || new Date().toISOString(),
+          lastSeenAt: Date.now(),
+        });
+      }
+      return res.json(buildRoomSyncPayload(room, actor));
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to synchronize classroom state.',
+      });
+    }
+  });
+
+  app.post('/api/classroom/:schoolId/:materialId/action', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const materialId = String(req.params.materialId || '').trim();
+    const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    if (!schoolId || !materialId) {
+      return res.status(400).json({ error: 'schoolId and materialId are required.' });
+    }
+
+    try {
+      const authRes = await authorizeAndGetClassroomRoom({
+        adminClient: ctx.adminClient,
+        user: ctx.user,
+        schoolId,
+        materialId,
+      });
+      if (!authRes.ok) {
+        return res.status(authRes.status).json({ error: authRes.message });
+      }
+      const { room, actor } = authRes;
+      const existingHttp = room.httpParticipants.get(actor.uid);
+      const hasWs = Array.from(room.participants.values()).some((p) => p.uid === actor.uid);
+      if (!hasWs) {
+        room.httpParticipants.set(actor.uid, {
+          uid: actor.uid,
+          displayName: actor.displayName,
+          role: actor.role,
+          handRaised: existingHttp?.handRaised || false,
+          joinedAt: existingHttp?.joinedAt || new Date().toISOString(),
+          lastSeenAt: Date.now(),
+        });
+      }
+      applyClassroomAction({ room, actor, msg: payload });
+      return res.json({ ok: true, state: buildRoomSyncPayload(room, actor) });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to apply classroom action.',
+      });
+    }
+  });
+
+  // Staff Member (or Admin previewing a staff member): Fetch ONLY the authenticated staff member's own payslips
+  app.get('/api/staff/payslips', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+    const requestedEmployeeId = typeof req.query.employeeId === 'string' ? req.query.employeeId.trim() : '';
+    if (!schoolId) {
+      return res.status(400).json({ error: 'schoolId is required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+
+    if (!isAdminUser && ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Staff portal membership is required to access employee payslips.' });
+    }
+
+    try {
+      const { data: empRows, error: empErr } = await ctx.adminClient
+        .from('employees')
+        .select('id, email, data, created_at')
+        .eq('school_id', schoolId);
+      if (empErr) throw empErr;
+
+      const mappedEmployees = (empRows || []).map((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return {
+          ...d,
+          id: String(r.id),
+          schoolId,
+          email: String(r.email || d.email || ''),
+        } as Record<string, unknown>;
+      });
+
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      let targetEmployee: Record<string, unknown> | undefined;
+
+      if (isAdminUser && requestedEmployeeId) {
+        targetEmployee = mappedEmployees.find((e) => String(e.id) === requestedEmployeeId);
+      } else {
+        targetEmployee =
+          (memberAccess.employeeId
+            ? mappedEmployees.find((e) => String(e.id) === memberAccess.employeeId)
+            : undefined) ||
+          (callerEmail
+            ? mappedEmployees.find((e) => String(e.email || '').trim().toLowerCase() === callerEmail)
+            : undefined);
+      }
+
+      if (!targetEmployee) {
+        return res.json({
+          ok: true,
+          employee: null,
+          payslips: [],
+        });
+      }
+
+      const targetEmpId = String(targetEmployee.id || '');
+      const targetEmpName = String(targetEmployee.fullName || '').trim().toLowerCase();
+
+      const { data: runRows, error: runErr } = await ctx.adminClient
+        .from('payroll_runs')
+        .select('id, data, created_at')
+        .eq('school_id', schoolId);
+      if (runErr) throw runErr;
+
+      const payslips: Array<{
+        runId: string;
+        month: string;
+        status: string;
+        createdAt: string;
+        item: Record<string, unknown>;
+      }> = [];
+
+      (runRows || []).forEach((row) => {
+        const d = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+        const status = String(d.status || 'approved');
+        if (!isAdminUser && status === 'draft') return;
+        const items = Array.isArray(d.items) ? (d.items as Record<string, unknown>[]) : [];
+        const matchedItem = items.find((it) => {
+          const itemEmpId = String(it.employeeId || '');
+          if (itemEmpId && itemEmpId === targetEmpId) return true;
+          if (!itemEmpId && targetEmpName && String(it.employeeName || '').trim().toLowerCase() === targetEmpName) {
+            return true;
+          }
+          return false;
+        });
+        if (!matchedItem) return;
+
+        payslips.push({
+          runId: String(row.id),
+          month: String(d.month || ''),
+          status,
+          createdAt: String(d.createdAt || row.created_at || ''),
+          item: {
+            ...matchedItem,
+            employeeCode: matchedItem.employeeCode || targetEmployee?.employeeCode || '',
+            department: matchedItem.department || targetEmployee?.department || '',
+            roleTitle: matchedItem.roleTitle || targetEmployee?.roleTitle || '',
+            taxNumber:
+              matchedItem.taxNumber ||
+              targetEmployee?.taxNumber ||
+              targetEmployee?.ssnitNumber ||
+              '',
+          },
+        });
+      });
+
+      payslips.sort((a, b) => (b.month || '').localeCompare(a.month || ''));
+
+      return res.json({
+        ok: true,
+        employee: targetEmployee,
+        payslips,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load staff payslips.',
+      });
+    }
+  });
+
+  // Admin, School Owner, or Financial Officer: Configure Admission Fee & Daily/Weekly Fee Schedule Presets
+  app.post('/api/schools/:schoolId/fee-config', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only a School Administrator, School Owner, or Financial Officer may configure school fees.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      admissionFeeAmount?: number;
+      admissionFeeEnabled?: boolean;
+      defaultBillingCadence?: 'term' | 'daily' | 'weekly' | 'mixed';
+      feeCollectionMode?: 'termly' | 'daily' | 'weekly';
+      termSchoolDays?: number;
+      dailyRates?: {
+        tuition?: number;
+        bus?: number;
+        classes?: number;
+        feeding?: number;
+        schoolDaysPerWeek?: number;
+      };
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    try {
+      const { data: sch, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!sch) return res.status(404).json({ error: 'School not found.' });
+
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+
+      const prevData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      const admissionAmount =
+        body.admissionFeeAmount !== undefined
+          ? Math.max(0, roundMoney2(Number(body.admissionFeeAmount) || 0))
+          : Number(prevData.admissionFeeAmount || 0);
+      const admissionEnabled =
+        typeof body.admissionFeeEnabled === 'boolean'
+          ? body.admissionFeeEnabled
+          : Boolean(prevData.admissionFeeEnabled ?? admissionAmount > 0);
+      const allowedCollectionModes = new Set(['termly', 'daily', 'weekly']);
+      const feeCollectionMode =
+        body.feeCollectionMode && allowedCollectionModes.has(body.feeCollectionMode)
+          ? body.feeCollectionMode
+          : (prevData.feeCollectionMode as 'termly' | 'daily' | 'weekly' | undefined) || 'termly';
+      const termSchoolDays =
+        body.termSchoolDays !== undefined
+          ? Math.min(250, Math.max(1, Math.round(Number(body.termSchoolDays) || 60)))
+          : Number(prevData.termSchoolDays || 60);
+
+      const allowedCadences = new Set(['term', 'daily', 'weekly', 'mixed']);
+      const cadence =
+        body.defaultBillingCadence && allowedCadences.has(body.defaultBillingCadence)
+          ? body.defaultBillingCadence
+          : body.feeCollectionMode
+            ? body.feeCollectionMode === 'termly'
+              ? 'term'
+              : body.feeCollectionMode
+            : (prevData.defaultBillingCadence as string | undefined) || 'term';
+
+      const updatedData: Record<string, unknown> = {
+        ...prevData,
+        admissionFeeAmount: admissionAmount,
+        admissionFeeEnabled: admissionEnabled,
+        defaultBillingCadence: cadence,
+        feeCollectionMode,
+        termSchoolDays,
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({ data: updatedData, updated_at: nowIso })
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+
+      const { data: existingFees } = await ctx.adminClient
+        .from('fee_structures')
+        .select('id, data')
+        .eq('school_id', schoolId);
+
+      const upsertStructureItem = async (spec: {
+        name: string;
+        category: string;
+        amount: number;
+        billingFrequency: 'daily' | 'one_time';
+        schoolDaysPerWeek?: number;
+        matchFn: (d: Record<string, unknown>) => boolean;
+      }) => {
+        const feePool = resolveServerFeePool(spec.category);
+        const match = (existingFees || []).find((r) => {
+          const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+          return spec.matchFn(d);
+        });
+        if (match) {
+          const prevItem = (match.data && typeof match.data === 'object' ? match.data : {}) as Record<string, unknown>;
+          await ctx.adminClient
+            .from('fee_structures')
+            .update({
+              data: {
+                ...prevItem,
+                name: spec.name,
+                category: spec.category,
+                feePool,
+                amount: spec.amount,
+                billingFrequency: spec.billingFrequency,
+                ...(spec.schoolDaysPerWeek ? { schoolDaysPerWeek: spec.schoolDaysPerWeek, allowWeeklyPayment: true } : {}),
+                updatedAt: nowIso,
+              },
+              updated_at: nowIso,
+            })
+            .eq('id', String(match.id))
+            .eq('school_id', schoolId);
+        } else {
+          const feeId = genId('fee');
+          await ctx.adminClient.from('fee_structures').insert({
+            id: feeId,
+            school_id: schoolId,
+            data: {
+              id: feeId,
+              schoolId,
+              name: spec.name,
+              category: spec.category,
+              feePool,
+              scopeType: 'all',
+              amount: spec.amount,
+              billingFrequency: spec.billingFrequency,
+              ...(spec.schoolDaysPerWeek ? { schoolDaysPerWeek: spec.schoolDaysPerWeek, allowWeeklyPayment: true } : {}),
+              boardingStatus: 'All',
+              academicYearId: body.academicYearId || '',
+              termId: body.termId || '',
+              createdByRole: feeAuth.role || 'Administrator',
+              updatedAt: nowIso,
+            },
+          });
+        }
+      };
+
+      if (body.admissionFeeAmount !== undefined && admissionAmount > 0 && admissionEnabled) {
+        await upsertStructureItem({
+          name: 'Student Admission Fee',
+          category: 'Admission',
+          amount: admissionAmount,
+          billingFrequency: 'one_time',
+          matchFn: (d) => String(d.category || '') === 'Admission' && !d.classId && (!Array.isArray(d.classIds) || d.classIds.length === 0) && !d.departmentName,
+        });
+      }
+
+      if (body.dailyRates && typeof body.dailyRates === 'object') {
+        const daysPerWeek = Math.min(7, Math.max(1, Number(body.dailyRates.schoolDaysPerWeek || 5)));
+        const presetDefs: Array<{
+          val?: number;
+          name: string;
+          category: string;
+        }> = [
+          { val: body.dailyRates.tuition, name: 'Daily School Fees', category: 'Tuition' },
+          { val: body.dailyRates.bus, name: 'Daily Bus Fee', category: 'Transport' },
+          { val: body.dailyRates.classes, name: 'Daily Classes Fee', category: 'Classes' },
+          { val: body.dailyRates.feeding, name: 'Daily Feeding Fee', category: 'Feeding' },
+        ];
+        for (const p of presetDefs) {
+          if (p.val !== undefined && Number(p.val) > 0) {
+            await upsertStructureItem({
+              name: p.name,
+              category: p.category,
+              amount: roundMoney2(Number(p.val)),
+              billingFrequency: 'daily',
+              schoolDaysPerWeek: daysPerWeek,
+              matchFn: (d) =>
+                String(d.category || '') === p.category &&
+                String(d.billingFrequency || '') === 'daily' &&
+                !d.classId &&
+                (!Array.isArray(d.classIds) || d.classIds.length === 0) &&
+                !d.departmentName,
+            });
+          }
+        }
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'FEE_SCHEDULE_CONFIG_UPDATED',
+          entity: 'schools',
+          recordId: schoolId,
+          summary: `${feeAuth.role || 'Finance'} updated Admission Fee (${admissionEnabled ? admissionAmount : 'disabled'}) & collection cadence (${cadence})`,
+        },
+      });
+
+      const [{ data: freshRow }, { data: freshFees }] = await Promise.all([
+        ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('fee_structures').select('id, school_id, data, created_at').eq('school_id', schoolId),
+      ]);
+
+      return res.json({
+        ok: true,
+        school: freshRow ? mapSchoolRowToModel(freshRow as Record<string, unknown>) : undefined,
+        feeStructures: (freshFees || []).map((r) => ({
+          ...((r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>),
+          id: String(r.id),
+          schoolId,
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save fee configuration.',
+      });
+    }
+  });
+
+  // Hardened Fee Structure CRUD (Strictly School Owner, Administrator, or Financial Officer)
+  app.post('/api/schools/:schoolId/fee-structures', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Security Policy: Only the Administrator, School Owner, or Financial Officer can set or modify school fees.',
+      });
+    }
+
+    type FeeInputItem = {
+      id?: string;
+      name?: string;
+      category?: string;
+      amount?: number;
+      billingFrequency?: 'term' | 'daily' | 'weekly' | 'one_time';
+      schoolDaysPerWeek?: number;
+      allowWeeklyPayment?: boolean;
+      scopeType?: 'all' | 'department' | 'class';
+      departmentName?: string;
+      classId?: string;
+      classIds?: string[];
+      boardingStatus?: 'All' | 'Day' | 'Boarding';
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    const body = (req.body || {}) as FeeInputItem & { items?: FeeInputItem[] };
+    const rawItems: FeeInputItem[] = Array.isArray(body.items) && body.items.length > 0 ? body.items : [body];
+
+    if (rawItems.length > 100) {
+      return res.status(400).json({ error: 'Batch fee update limit is 100 items per request.' });
+    }
+
+    try {
+      const [{ data: schRow }, { data: clsRows }, { data: existingFeeRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('id').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('classes').select('id').eq('school_id', schoolId),
+        ctx.adminClient.from('fee_structures').select('id, data').eq('school_id', schoolId),
+      ]);
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+
+      const validClassIds = new Set((clsRows || []).map((c) => String(c.id)));
+      const existingIds = new Set((existingFeeRows || []).map((r) => String(r.id)));
+      const nowIso = new Date().toISOString();
+      const savedItems: Record<string, unknown>[] = [];
+
+      for (const item of rawItems) {
+        const cleanName = String(item.name || '').trim().slice(0, 120);
+        const category = ALLOWED_FEE_CATEGORIES.has(String(item.category || ''))
+          ? String(item.category)
+          : 'Tuition';
+        const amt = roundMoney2(Number(item.amount || 0));
+        if (!cleanName || !Number.isFinite(amt) || amt <= 0 || amt > 1000000) {
+          return res.status(400).json({
+            error: `Invalid fee entry "${cleanName || 'Unnamed'}": positive amount (max 1,000,000) and name are required.`,
+          });
+        }
+
+        const freq =
+          item.billingFrequency === 'daily' ||
+          item.billingFrequency === 'weekly' ||
+          item.billingFrequency === 'one_time'
+            ? item.billingFrequency
+            : 'term';
+        const dpw = Math.min(7, Math.max(1, Math.round(Number(item.schoolDaysPerWeek || 5))));
+
+        const rawClassIds = Array.from(
+          new Set([
+            ...(Array.isArray(item.classIds) ? item.classIds.map(String) : []),
+            ...(item.classId ? [String(item.classId)] : []),
+          ].filter(Boolean))
+        ).filter((cid) => validClassIds.has(cid));
+
+        let scopeType: 'all' | 'department' | 'class' =
+          item.scopeType === 'class' || item.scopeType === 'department' || item.scopeType === 'all'
+            ? item.scopeType
+            : rawClassIds.length > 0
+              ? 'class'
+              : item.departmentName
+                ? 'department'
+                : 'all';
+
+        const departmentName =
+          scopeType === 'department' ? normServerDeptHelper(item.departmentName || '') : undefined;
+
+        if (scopeType === 'class' && rawClassIds.length === 0) {
+          return res.status(400).json({ error: `Select at least one valid class for class-scoped fee "${cleanName}".` });
+        }
+        if (scopeType === 'department' && !departmentName) {
+          return res.status(400).json({ error: `Select a department for departmental fee "${cleanName}".` });
+        }
+        if (scopeType !== 'class') {
+          scopeType = scopeType === 'department' ? 'department' : 'all';
+        }
+
+        const feePool = resolveServerFeePool(category);
+        const boardingStatus =
+          item.boardingStatus === 'Day' || item.boardingStatus === 'Boarding' ? item.boardingStatus : 'All';
+
+        const targetId = item.id && existingIds.has(String(item.id)) ? String(item.id) : '';
+        const finalId = targetId || genId('fee');
+
+        const payload: Record<string, unknown> = {
+          id: finalId,
+          schoolId,
+          name: cleanName,
+          category,
+          feePool,
+          scopeType,
+          ...(departmentName ? { departmentName } : {}),
+          ...(scopeType === 'class'
+            ? {
+                classIds: rawClassIds,
+                ...(rawClassIds.length === 1 ? { classId: rawClassIds[0] } : {}),
+              }
+            : {}),
+          amount: amt,
+          billingFrequency: freq,
+          ...(freq === 'daily' || freq === 'weekly'
+            ? { schoolDaysPerWeek: dpw, allowWeeklyPayment: item.allowWeeklyPayment !== false }
+            : {}),
+          boardingStatus,
+          academicYearId: String(item.academicYearId || ''),
+          termId: String(item.termId || ''),
+          createdByRole: feeAuth.role || 'Administrator',
+          updatedAt: nowIso,
+        };
+
+        if (targetId) {
+          const { error: updErr } = await ctx.adminClient
+            .from('fee_structures')
+            .update({ data: payload, updated_at: nowIso })
+            .eq('id', finalId)
+            .eq('school_id', schoolId);
+          if (updErr) throw updErr;
+        } else {
+          const { error: insErr } = await ctx.adminClient.from('fee_structures').insert({
+            id: finalId,
+            school_id: schoolId,
+            data: payload,
+          });
+          if (insErr) throw insErr;
+        }
+        savedItems.push(payload);
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: savedItems.length > 1 ? 'FEE_STRUCTURES_BATCH_SAVED' : 'FEE_STRUCTURE_CREATED',
+          entity: 'fee_structures',
+          recordId: savedItems[0]?.id || schoolId,
+          summary: `${feeAuth.role || 'Finance'} saved ${savedItems.length} fee schedule item(s) (${savedItems.map((s) => `${s.name}:${s.scopeType}:${s.feePool}`).slice(0, 3).join(', ')})`,
+        },
+      });
+
+      return res.json({ ok: true, items: savedItems, item: savedItems[0] });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save fee structure item(s).',
+      });
+    }
+  });
+
+  app.put('/api/schools/:schoolId/fee-structures/:feeId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const feeId = String(req.params.feeId || '').trim();
+    if (!schoolId || !feeId) return res.status(400).json({ error: 'schoolId and feeId are required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Security Policy: Only the Administrator, School Owner, or Financial Officer can modify school fees.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      name?: string;
+      category?: string;
+      amount?: number;
+      billingFrequency?: 'term' | 'daily' | 'weekly' | 'one_time';
+      schoolDaysPerWeek?: number;
+      allowWeeklyPayment?: boolean;
+      scopeType?: 'all' | 'department' | 'class';
+      departmentName?: string;
+      classId?: string;
+      classIds?: string[];
+      boardingStatus?: 'All' | 'Day' | 'Boarding';
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    try {
+      const [{ data: existingRow }, { data: clsRows }] = await Promise.all([
+        ctx.adminClient.from('fee_structures').select('id, data').eq('id', feeId).eq('school_id', schoolId).maybeSingle(),
+        ctx.adminClient.from('classes').select('id').eq('school_id', schoolId),
+      ]);
+      if (!existingRow) return res.status(404).json({ error: 'Fee structure item not found for this school.' });
+
+      const prev = (existingRow.data && typeof existingRow.data === 'object' ? existingRow.data : {}) as Record<string, unknown>;
+      const validClassIds = new Set((clsRows || []).map((c) => String(c.id)));
+      const cleanName = String(body.name ?? prev.name ?? '').trim().slice(0, 120);
+      const category = ALLOWED_FEE_CATEGORIES.has(String(body.category ?? prev.category ?? ''))
+        ? String(body.category ?? prev.category)
+        : 'Tuition';
+      const amt = roundMoney2(Number(body.amount ?? prev.amount ?? 0));
+      if (!cleanName || !Number.isFinite(amt) || amt <= 0 || amt > 1000000) {
+        return res.status(400).json({ error: 'Valid name and positive amount (<= 1,000,000) are required.' });
+      }
+
+      const freq =
+        body.billingFrequency === 'daily' ||
+        body.billingFrequency === 'weekly' ||
+        body.billingFrequency === 'one_time' ||
+        body.billingFrequency === 'term'
+          ? body.billingFrequency
+          : (String(prev.billingFrequency || 'term') as 'term' | 'daily' | 'weekly' | 'one_time');
+      const dpw = Math.min(7, Math.max(1, Math.round(Number(body.schoolDaysPerWeek ?? prev.schoolDaysPerWeek ?? 5))));
+      const rawClassIds = Array.from(
+        new Set([
+          ...(Array.isArray(body.classIds) ? body.classIds.map(String) : []),
+          ...(body.classId ? [String(body.classId)] : []),
+        ].filter(Boolean))
+      ).filter((cid) => validClassIds.has(cid));
+
+      const scopeType: 'all' | 'department' | 'class' =
+        body.scopeType === 'class' || body.scopeType === 'department' || body.scopeType === 'all'
+          ? body.scopeType
+          : rawClassIds.length > 0
+            ? 'class'
+            : body.departmentName
+              ? 'department'
+              : 'all';
+
+      const departmentName =
+        scopeType === 'department' ? normServerDeptHelper(body.departmentName || String(prev.departmentName || '')) : undefined;
+      if (scopeType === 'class' && rawClassIds.length === 0) {
+        return res.status(400).json({ error: 'Select at least one valid class.' });
+      }
+      if (scopeType === 'department' && !departmentName) {
+        return res.status(400).json({ error: 'Select a valid department.' });
+      }
+
+      const feePool = resolveServerFeePool(category);
+      const boardingStatus =
+        body.boardingStatus === 'Day' || body.boardingStatus === 'Boarding' || body.boardingStatus === 'All'
+          ? body.boardingStatus
+          : String(prev.boardingStatus || 'All');
+
+      const nowIso = new Date().toISOString();
+      const updatedPayload: Record<string, unknown> = {
+        id: feeId,
+        schoolId,
+        name: cleanName,
+        category,
+        feePool,
+        scopeType,
+        ...(departmentName ? { departmentName } : {}),
+        ...(scopeType === 'class'
+          ? {
+              classIds: rawClassIds,
+              ...(rawClassIds.length === 1 ? { classId: rawClassIds[0] } : {}),
+            }
+          : {}),
+        amount: amt,
+        billingFrequency: freq,
+        ...(freq === 'daily' || freq === 'weekly'
+          ? { schoolDaysPerWeek: dpw, allowWeeklyPayment: body.allowWeeklyPayment !== false }
+          : {}),
+        boardingStatus,
+        academicYearId: String(body.academicYearId ?? prev.academicYearId ?? ''),
+        termId: String(body.termId ?? prev.termId ?? ''),
+        createdByRole: feeAuth.role || String(prev.createdByRole || 'Administrator'),
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('fee_structures')
+        .update({ data: updatedPayload, updated_at: nowIso })
+        .eq('id', feeId)
+        .eq('school_id', schoolId);
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'FEE_STRUCTURE_UPDATED',
+          entity: 'fee_structures',
+          recordId: feeId,
+          summary: `${feeAuth.role || 'Finance'} updated "${cleanName}" (${amt}, scope: ${scopeType}, pool: ${feePool})`,
+        },
+      });
+
+      return res.json({ ok: true, item: updatedPayload });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update fee structure item.',
+      });
+    }
+  });
+
+  app.delete('/api/schools/:schoolId/fee-structures/:feeId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const feeId = String(req.params.feeId || '').trim();
+    if (!schoolId || !feeId) return res.status(400).json({ error: 'schoolId and feeId are required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Security Policy: Only the Administrator, School Owner, or Financial Officer can remove school fees.',
+      });
+    }
+
+    try {
+      const { data: existingRow } = await ctx.adminClient
+        .from('fee_structures')
+        .select('id, data')
+        .eq('id', feeId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (!existingRow) return res.status(404).json({ error: 'Fee structure item not found.' });
+
+      const { error: delErr } = await ctx.adminClient
+        .from('fee_structures')
+        .delete()
+        .eq('id', feeId)
+        .eq('school_id', schoolId);
+      if (delErr) throw delErr;
+
+      const prevName = String(((existingRow.data || {}) as Record<string, unknown>).name || feeId);
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'FEE_STRUCTURE_DELETED',
+          entity: 'fee_structures',
+          recordId: feeId,
+          summary: `${feeAuth.role || 'Finance'} deleted fee item "${prevName}"`,
+        },
+      });
+
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete fee structure item.',
+      });
+    }
+  });
+
+  // Hardened Server-Authoritative Student Invoice Issuance (auto-segregates Academic, Bus & Feeding pools)
+  app.post('/api/schools/:schoolId/invoices', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only the Administrator, School Owner, or Financial Officer may issue student invoices.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      studentId?: string;
+      selectedFeeIds?: string[];
+      billingMode?: 'standard' | 'daily' | 'weekly' | 'custom_days';
+      weeksCount?: number;
+      daysCount?: number;
+      discount?: number;
+      scholarship?: number;
+      dueDate?: string;
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    const studentId = String(body.studentId || '').trim();
+    const feeIds = Array.isArray(body.selectedFeeIds) ? body.selectedFeeIds.map(String).filter(Boolean) : [];
+    if (!studentId || feeIds.length === 0) {
+      return res.status(400).json({ error: 'studentId and at least one selectedFeeId are required.' });
+    }
+
+    try {
+      const [{ data: stuRow }, { data: feeRows }] = await Promise.all([
+        ctx.adminClient.from('students').select('id, data').eq('id', studentId).eq('school_id', schoolId).maybeSingle(),
+        ctx.adminClient.from('fee_structures').select('id, data').eq('school_id', schoolId),
+      ]);
+      if (!stuRow) return res.status(404).json({ error: 'Student not found for this school.' });
+
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+
+      const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+      const feeMap = new Map<string, Record<string, unknown>>();
+      (feeRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        feeMap.set(String(r.id), { ...d, id: String(r.id) });
+      });
+
+      const billingMode = body.billingMode || 'standard';
+      const weeksCount = Math.min(20, Math.max(1, Math.round(Number(body.weeksCount) || 1)));
+      const customDays = Math.min(120, Math.max(1, Math.round(Number(body.daysCount) || 1)));
+
+      const poolGroups: Record<ServerFeePool, { label: string; amount: number; category: string; feePool: ServerFeePool }[]> = {
+        academic: [],
+        bus: [],
+        feeding: [],
+      };
+
+      for (const fid of feeIds) {
+        const f = feeMap.get(fid);
+        if (!f) continue;
+        const unit = roundMoney2(Number(f.amount || 0));
+        if (unit <= 0) continue;
+        const cat = String(f.category || 'Tuition');
+        const pool = resolveServerFeePool(cat, String(f.feePool || ''));
+        const freq = String(f.billingFrequency || 'term');
+        const dpw = Math.min(7, Math.max(1, Number(f.schoolDaysPerWeek || 5)));
+
+        let lineAmt = unit;
+        let lineLabel = String(f.name || cat);
+        if (freq === 'daily') {
+          if (billingMode === 'weekly') {
+            const days = weeksCount * dpw;
+            lineAmt = roundMoney2(unit * days);
+            lineLabel = `${lineLabel} — ${weeksCount} wk${weeksCount > 1 ? 's' : ''} (${days} school days)`;
+          } else if (billingMode === 'custom_days') {
+            lineAmt = roundMoney2(unit * customDays);
+            lineLabel = `${lineLabel} — ${customDays} day${customDays > 1 ? 's' : ''}`;
+          } else if (billingMode === 'daily') {
+            lineLabel = `${lineLabel} — 1 day`;
+          }
+        } else if (freq === 'weekly' && billingMode === 'weekly') {
+          lineAmt = roundMoney2(unit * weeksCount);
+          lineLabel = `${lineLabel} — ${weeksCount} week${weeksCount > 1 ? 's' : ''}`;
+        }
+
+        poolGroups[pool].push({
+          label: lineLabel,
+          amount: lineAmt,
+          category: cat,
+          feePool: pool,
+        });
+      }
+
+      const activePools = (['academic', 'bus', 'feeding'] as ServerFeePool[]).filter(
+        (p) => poolGroups[p].length > 0
+      );
+      if (activePools.length === 0) {
+        return res.status(400).json({ error: 'Selected fee items have no positive amount.' });
+      }
+
+      const rawDiscount = Math.max(0, roundMoney2(Number(body.discount) || 0));
+      const rawScholarship = Math.max(0, roundMoney2(Number(body.scholarship) || 0));
+      const nowIso = new Date().toISOString();
+      const dueDate =
+        String(body.dueDate || '').trim() ||
+        new Date(Date.now() + (billingMode === 'daily' || billingMode === 'weekly' ? 7 : 21) * 86400000)
+          .toISOString()
+          .slice(0, 10);
+
+      const createdInvoices: Record<string, unknown>[] = [];
+      for (const pool of activePools) {
+        const items = poolGroups[pool];
+        const subtotal = roundMoney2(items.reduce((s, it) => s + it.amount, 0));
+        const applyConcessions = pool === 'academic' || (activePools.length === 1 && pool === activePools[0]);
+        const discount = applyConcessions ? Math.min(subtotal, rawDiscount) : 0;
+        const scholarship = applyConcessions ? Math.min(Math.max(0, subtotal - discount), rawScholarship) : 0;
+        const totalAmount = Math.max(0, roundMoney2(subtotal - discount - scholarship));
+
+        const glMeta = getSegregatedLedgerAccounts(pool);
+        const invId = genId('inv');
+        const invoiceNumber = `${glMeta.invoicePrefix}-${Date.now().toString().slice(-6)}${activePools.length > 1 ? `-${pool[0].toUpperCase()}` : ''}`;
+
+        const invData = {
+          id: invId,
+          schoolId,
+          invoiceNumber,
+          studentId,
+          academicYearId: String(body.academicYearId || ''),
+          termId: String(body.termId || ''),
+          feePool: pool,
+          billingMode: billingMode === 'standard' ? 'term' : billingMode === 'custom_days' ? 'daily' : billingMode,
+          items,
+          subtotal,
+          discount,
+          scholarship,
+          totalAmount,
+          paidAmount: 0,
+          balance: totalAmount,
+          status: totalAmount === 0 ? 'paid' : 'unpaid',
+          dueDate,
+          createdAt: nowIso,
+        };
+
+        const { error: invErr } = await ctx.adminClient.from('invoices').insert({
+          id: invId,
+          school_id: schoolId,
+          student_id: studentId,
+          data: invData,
+        });
+        if (invErr) throw invErr;
+
+        if (totalAmount > 0) {
+          const jrnId = genId('jrn');
+          await ctx.adminClient.from('journal_entries').insert({
+            id: jrnId,
+            school_id: schoolId,
+            data: {
+              id: jrnId,
+              schoolId,
+              feePool: pool,
+              entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+              date: nowIso.slice(0, 10),
+              description: `${glMeta.poolLabel} billing ${invoiceNumber} for ${String(stuData.firstName || '')} ${String(stuData.lastName || '')}`.trim(),
+              reference: invoiceNumber,
+              lines: [
+                { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: totalAmount, credit: 0 },
+                { accountCode: glMeta.incomeCode, accountName: glMeta.incomeName, debit: 0, credit: totalAmount },
+              ],
+              createdBy: ctx.user.email || 'finance_officer',
+              createdAt: nowIso,
+            },
+          });
+        }
+
+        await ctx.adminClient.from('audit_logs').insert({
+          id: genId('aud'),
+          school_id: schoolId,
+          data: {
+            userUid: ctx.user.id,
+            userEmail: ctx.user.email || '',
+            action: 'INVOICE_CREATED',
+            entity: 'invoices',
+            recordId: invId,
+            summary: `${feeAuth.role || 'Finance'} issued ${invoiceNumber} [${pool}] (${totalAmount}) to ${String(stuData.studentIdCode || studentId)}`,
+          },
+        });
+
+        createdInvoices.push(invData);
+      }
+
+      return res.json({
+        ok: true,
+        invoice: createdInvoices[0],
+        invoices: createdInvoices,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to issue student invoice.',
+      });
+    }
+  });
+
+  // Hardened Server-Authoritative Payment Recording & Segregated Bus/Feeding Collection Desk
+  app.post('/api/schools/:schoolId/payments/record', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only the Administrator, School Owner, or Financial Officer may record or collect fee payments.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      invoiceId?: string;
+      studentId?: string;
+      feePool?: ServerFeePool;
+      amount?: number;
+      method?: string;
+      reference?: string;
+      providerReference?: string;
+      checkoutUrl?: string;
+      gatewayReason?: string;
+      idempotencyKey?: string;
+      verifiedStatus?: 'verified' | 'pending';
+      description?: string;
+      billingMode?: 'daily' | 'weekly' | 'term';
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    const amount = roundMoney2(Number(body.amount || 0));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+      return res.status(400).json({ error: 'Payment amount must be a positive number (max 1,000,000).' });
+    }
+
+    try {
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+
+      const { data: existingPays } = await ctx.adminClient
+        .from('payments')
+        .select('id, data')
+        .eq('school_id', schoolId);
+
+      let targetInvoiceId = String(body.invoiceId || '').trim();
+      let invData: Record<string, unknown> | null = null;
+      let studentId = String(body.studentId || '').trim();
+      let resolvedPool: ServerFeePool =
+        body.feePool === 'bus' || body.feePool === 'feeding' || body.feePool === 'academic'
+          ? body.feePool
+          : 'academic';
+
+      const nowIso = new Date().toISOString();
+
+      if (targetInvoiceId) {
+        const { data: invRow } = await ctx.adminClient
+          .from('invoices')
+          .select('id, student_id, data')
+          .eq('id', targetInvoiceId)
+          .eq('school_id', schoolId)
+          .maybeSingle();
+        if (!invRow) return res.status(404).json({ error: 'Target invoice not found.' });
+        invData = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
+        studentId = String(invRow.student_id || invData.studentId || studentId);
+        resolvedPool = resolveServerInvoiceFeePool(invData);
+      } else {
+        // Direct Segregated Collection Desk (e.g. Bus Fee or Feeding Fee daily/weekly receipt)
+        if (!studentId) {
+          return res.status(400).json({ error: 'studentId is required when collecting directly into a segregated fund.' });
+        }
+        const { data: stuRow } = await ctx.adminClient
+          .from('students')
+          .select('id, data')
+          .eq('id', studentId)
+          .eq('school_id', schoolId)
+          .maybeSingle();
+        if (!stuRow) return res.status(404).json({ error: 'Student not found.' });
+        const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+
+        const glMeta = getSegregatedLedgerAccounts(resolvedPool);
+        targetInvoiceId = genId('inv');
+        const invoiceNumber = `${glMeta.invoicePrefix}-${Date.now().toString().slice(-6)}`;
+        const itemLabel =
+          String(body.description || '').trim() ||
+          (resolvedPool === 'bus'
+            ? 'Bus Fee Collection (Segregated)'
+            : resolvedPool === 'feeding'
+              ? 'Feeding Fee Collection (Segregated)'
+              : 'School Fee Collection');
+
+        invData = {
+          id: targetInvoiceId,
+          schoolId,
+          invoiceNumber,
+          studentId,
+          academicYearId: String(body.academicYearId || ''),
+          termId: String(body.termId || ''),
+          feePool: resolvedPool,
+          billingMode: body.billingMode || 'daily',
+          items: [
+            {
+              label: itemLabel,
+              amount,
+              category: resolvedPool === 'bus' ? 'Transport' : resolvedPool === 'feeding' ? 'Feeding' : 'Tuition',
+              feePool: resolvedPool,
+            },
+          ],
+          subtotal: amount,
+          discount: 0,
+          scholarship: 0,
+          totalAmount: amount,
+          paidAmount: 0,
+          balance: amount,
+          status: 'unpaid',
+          dueDate: nowIso.slice(0, 10),
+          createdAt: nowIso,
+        };
+
+        const { error: invErr } = await ctx.adminClient.from('invoices').insert({
+          id: targetInvoiceId,
+          school_id: schoolId,
+          student_id: studentId,
+          data: invData,
+        });
+        if (invErr) throw invErr;
+
+        const jrnBillId = genId('jrn');
+        await ctx.adminClient.from('journal_entries').insert({
+          id: jrnBillId,
+          school_id: schoolId,
+          data: {
+            id: jrnBillId,
+            schoolId,
+            feePool: resolvedPool,
+            entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+            date: nowIso.slice(0, 10),
+            description: `${glMeta.poolLabel} voucher ${invoiceNumber} for ${String(stuData.firstName || '')} ${String(stuData.lastName || '')}`.trim(),
+            reference: invoiceNumber,
+            lines: [
+              { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: amount, credit: 0 },
+              { accountCode: glMeta.incomeCode, accountName: glMeta.incomeName, debit: 0, credit: amount },
+            ],
+            createdBy: ctx.user.email || 'finance_officer',
+            createdAt: nowIso,
+          },
+        });
+      }
+
+      const glMeta = getSegregatedLedgerAccounts(resolvedPool, String(body.method || 'Cash'));
+      const reference =
+        String(body.reference || '').trim().slice(0, 80) ||
+        `${glMeta.receiptPrefix}-${Date.now().toString().slice(-7)}`;
+      const idempotencyKey = String(body.idempotencyKey || `idem_${targetInvoiceId}_${reference}`).trim();
+
+      const dup = (existingPays || []).some(
+        (r) => String(((r.data || {}) as Record<string, unknown>).idempotencyKey || '') === idempotencyKey
+      );
+      if (dup) {
+        return res.status(409).json({ error: 'Duplicate payment reference detected. Blocked by idempotency guard.' });
+      }
+
+      const verifiedStatus: 'verified' | 'pending' =
+        body.verifiedStatus === 'pending' ? 'pending' : 'verified';
+      const methodStr = String(body.method || 'Cash');
+      const payId = genId('pay');
+
+      const paymentData = {
+        id: payId,
+        schoolId,
+        reference,
+        idempotencyKey,
+        invoiceId: targetInvoiceId,
+        studentId,
+        feePool: resolvedPool,
+        amount,
+        method: methodStr,
+        status: verifiedStatus,
+        receivedBy: ctx.user.email || feeAuth.role || 'Finance Officer',
+        paidAt: nowIso,
+        ...(verifiedStatus === 'verified' ? { verifiedAt: nowIso } : {}),
+        ...(body.providerReference ? { providerReference: String(body.providerReference) } : {}),
+        ...(body.checkoutUrl ? { checkoutUrl: String(body.checkoutUrl) } : {}),
+        ...(body.gatewayReason ? { gatewayReason: String(body.gatewayReason) } : {}),
+      };
+
+      const { error: payErr } = await ctx.adminClient.from('payments').insert({
+        id: payId,
+        school_id: schoolId,
+        student_id: studentId,
+        reference,
+        data: paymentData,
+      });
+      if (payErr) throw payErr;
+
+      let updatedInv = invData;
+      if (verifiedStatus === 'verified' && invData) {
+        const nextPaid = roundMoney2(Number(invData.paidAmount || 0) + amount);
+        const nextBalance = roundMoney2(Number(invData.totalAmount || 0) - nextPaid);
+        const nextStatus = nextBalance < 0 ? 'overpaid' : nextBalance === 0 ? 'paid' : 'partial';
+
+        updatedInv = {
+          ...invData,
+          id: targetInvoiceId,
+          feePool: resolvedPool,
+          paidAmount: nextPaid,
+          balance: nextBalance,
+          status: nextStatus,
+        };
+
+        await ctx.adminClient
+          .from('invoices')
+          .update({ data: updatedInv, updated_at: nowIso })
+          .eq('id', targetInvoiceId)
+          .eq('school_id', schoolId);
+
+        const jrnId = genId('jrn');
+        await ctx.adminClient.from('journal_entries').insert({
+          id: jrnId,
+          school_id: schoolId,
+          data: {
+            id: jrnId,
+            schoolId,
+            feePool: resolvedPool,
+            entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+            date: nowIso.slice(0, 10),
+            description: `${glMeta.poolLabel} payment ${reference} (${methodStr})`,
+            reference,
+            lines: [
+              { accountCode: glMeta.cashCode, accountName: glMeta.cashName, debit: amount, credit: 0 },
+              { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: 0, credit: amount },
+            ],
+            createdBy: ctx.user.email || 'finance_officer',
+            createdAt: nowIso,
+          },
+        });
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'PAYMENT_RECORDED',
+          entity: 'payments',
+          recordId: payId,
+          summary: `${feeAuth.role || 'Finance'} recorded ${methodStr} ${resolvedPool} payment ${reference} (${amount}) [${verifiedStatus}]`,
+        },
+      });
+
+      return res.json({ ok: true, payment: paymentData, invoice: updatedInv });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record payment.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/payments/:paymentId/verify-manual', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const paymentId = String(req.params.paymentId || '').trim();
+    if (!schoolId || !paymentId) return res.status(400).json({ error: 'schoolId and paymentId are required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only the Administrator, School Owner, or Financial Officer may confirm fee payments.',
+      });
+    }
+
+    try {
+      const { data: payRow } = await ctx.adminClient
+        .from('payments')
+        .select('id, reference, data')
+        .eq('id', paymentId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (!payRow) return res.status(404).json({ error: 'Payment record not found.' });
+
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+      const settlement = await settleSchoolFeePaymentOnServer({
+        adminClient: ctx.adminClient,
+        schoolId,
+        reference: String(payRow.reference),
+        nextStatus: 'verified',
+        gatewayMessage: `Confirmed by ${ctx.user.email || feeAuth.role || 'Finance Officer'}`,
+        actorUid: ctx.user.id,
+        actorEmail: ctx.user.email || '',
+      });
+      return res.json({
+        ok: true,
+        settledNow: settlement.settledNow,
+        payment: settlement.payment,
+        invoice: settlement.invoice,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to confirm payment.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/payments/:paymentId/reverse', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const paymentId = String(req.params.paymentId || '').trim();
+    const reason = String((req.body as { reason?: string } | undefined)?.reason || '').trim();
+    if (!schoolId || !paymentId) return res.status(400).json({ error: 'schoolId and paymentId are required.' });
+    if (reason.length < 3) {
+      return res.status(400).json({ error: 'A detailed audit reason (min 3 characters) is required to reverse a payment.' });
+    }
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only the Administrator, School Owner, or Financial Officer may reverse fee payments.',
+      });
+    }
+
+    try {
+      const { data: payRow } = await ctx.adminClient
+        .from('payments')
+        .select('id, reference, data')
+        .eq('id', paymentId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (!payRow) return res.status(404).json({ error: 'Payment record not found.' });
+
+      const curPay = (payRow.data && typeof payRow.data === 'object' ? payRow.data : {}) as Record<string, unknown>;
+      const prevStatus = String(curPay.status || '');
+      if (prevStatus === 'reversed') {
+        return res.status(409).json({ error: 'Payment has already been reversed.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const payAmount = roundMoney2(Number(curPay.amount || 0));
+      let invData: Record<string, unknown> | null = null;
+      if (curPay.invoiceId) {
+        const { data: invRow } = await ctx.adminClient
+          .from('invoices')
+          .select('id, data')
+          .eq('id', String(curPay.invoiceId))
+          .eq('school_id', schoolId)
+          .maybeSingle();
+        if (invRow) {
+          invData = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
+        }
+      }
+
+      const resolvedPool: ServerFeePool =
+        curPay.feePool === 'bus' || curPay.feePool === 'feeding' || curPay.feePool === 'academic'
+          ? curPay.feePool
+          : invData
+            ? resolveServerInvoiceFeePool(invData)
+            : resolveServerFeePool(String(payRow.reference || ''));
+
+      const updatedPay = {
+        ...curPay,
+        id: paymentId,
+        feePool: resolvedPool,
+        status: 'reversed',
+        reversedReason: reason,
+        reversedBy: ctx.user.email || feeAuth.role || 'Finance Officer',
+        reversedAt: nowIso,
+      };
+
+      await ctx.adminClient
+        .from('payments')
+        .update({ data: updatedPay, updated_at: nowIso })
+        .eq('id', paymentId)
+        .eq('school_id', schoolId);
+
+      let updatedInv = invData || undefined;
+      if (prevStatus === 'verified' && invData && curPay.invoiceId) {
+        const nextPaid = Math.max(0, roundMoney2(Number(invData.paidAmount || 0) - payAmount));
+        const nextBalance = roundMoney2(Number(invData.totalAmount || 0) - nextPaid);
+        const nextStatus = nextPaid === 0 ? 'unpaid' : nextBalance <= 0 ? 'paid' : 'partial';
+        updatedInv = {
+          ...invData,
+          id: String(curPay.invoiceId),
+          paidAmount: nextPaid,
+          balance: nextBalance,
+          status: nextStatus,
+        };
+        await ctx.adminClient
+          .from('invoices')
+          .update({ data: updatedInv, updated_at: nowIso })
+          .eq('id', String(curPay.invoiceId))
+          .eq('school_id', schoolId);
+
+        const glMeta = getSegregatedLedgerAccounts(resolvedPool, String(curPay.method || 'Bank Transfer'));
+        const jrnId = genId('jrn');
+        await ctx.adminClient.from('journal_entries').insert({
+          id: jrnId,
+          school_id: schoolId,
+          data: {
+            id: jrnId,
+            schoolId,
+            feePool: resolvedPool,
+            entryNumber: `REV-${Date.now().toString().slice(-6)}`,
+            date: nowIso.slice(0, 10),
+            description: `Reversal of ${glMeta.poolLabel} payment ${String(payRow.reference)}: ${reason}`,
+            reference: String(payRow.reference),
+            lines: [
+              { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: payAmount, credit: 0 },
+              { accountCode: glMeta.cashCode, accountName: glMeta.cashName, debit: 0, credit: payAmount },
+            ],
+            createdBy: ctx.user.email || 'finance_officer',
+            createdAt: nowIso,
+          },
+        });
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'PAYMENT_REVERSED',
+          entity: 'payments',
+          recordId: paymentId,
+          summary: `${feeAuth.role || 'Finance'} reversed ${resolvedPool} payment ${String(payRow.reference)} (${payAmount}): ${reason}`,
+        },
+      });
+
+      return res.json({ ok: true, payment: updatedPay, invoice: updatedInv });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to reverse payment.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/expenses', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const feeAuth = await verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!feeAuth.allowed) {
+      return res.status(403).json({
+        error: 'Only the Administrator, School Owner, or Financial Officer may record expenditure vouchers.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      category?: string;
+      feePool?: ServerFeePool;
+      supplierName?: string;
+      description?: string;
+      amount?: number;
+      date?: string;
+    };
+
+    const description = String(body.description || '').trim().slice(0, 300);
+    const amount = roundMoney2(Number(body.amount || 0));
+    if (!description || !Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
+      return res.status(400).json({ error: 'Description and positive expense amount are required.' });
+    }
+
+    const category = String(body.category || 'Utilities').trim().slice(0, 80);
+    const feePool: ServerFeePool =
+      body.feePool === 'bus' || body.feePool === 'feeding' || body.feePool === 'academic'
+        ? body.feePool
+        : category.toLowerCase().includes('bus') || category.toLowerCase().includes('fuel')
+          ? 'bus'
+          : category.toLowerCase() === 'feeding'
+            ? 'feeding'
+            : 'academic';
+
+    try {
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+      const glMeta = getSegregatedLedgerAccounts(feePool, 'Bank Transfer');
+      const nowIso = new Date().toISOString();
+      const expId = genId('exp');
+      const voucherNumber = `${feePool === 'bus' ? 'BUS-EXP' : feePool === 'feeding' ? 'FEED-EXP' : 'EXP'}-${Date.now().toString().slice(-6)}`;
+      const expDate = String(body.date || nowIso.slice(0, 10)).slice(0, 10);
+      const supplierName = String(body.supplierName || 'General Vendor').trim().slice(0, 120);
+
+      const expData = {
+        id: expId,
+        schoolId,
+        voucherNumber,
+        date: expDate,
+        category,
+        feePool,
+        supplierName,
+        description,
+        amount,
+        paymentAccount: `${glMeta.cashCode} ${glMeta.cashName}`,
+        status: 'paid' as const,
+        approvedBy: ctx.user.email || feeAuth.role || 'Finance Officer',
+      };
+
+      const { error: expErr } = await ctx.adminClient.from('expenses').insert({
+        id: expId,
+        school_id: schoolId,
+        data: expData,
+      });
+      if (expErr) throw expErr;
+
+      const jrnId = genId('jrn');
+      await ctx.adminClient.from('journal_entries').insert({
+        id: jrnId,
+        school_id: schoolId,
+        data: {
+          id: jrnId,
+          schoolId,
+          feePool,
+          entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+          date: expDate,
+          description: `${voucherNumber} (${glMeta.poolLabel}): ${description}`,
+          reference: voucherNumber,
+          lines: [
+            { accountCode: glMeta.expenseCode, accountName: glMeta.expenseName, debit: amount, credit: 0 },
+            { accountCode: glMeta.cashCode, accountName: glMeta.cashName, debit: 0, credit: amount },
+          ],
+          createdBy: ctx.user.email || 'finance_officer',
+          createdAt: nowIso,
+        },
+      });
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'EXPENSE_RECORDED',
+          entity: 'expenses',
+          recordId: expId,
+          summary: `${feeAuth.role || 'Finance'} posted ${voucherNumber} [${feePool}] (${amount}) to ${supplierName}`,
+        },
+      });
+
+      return res.json({ ok: true, expense: expData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record expense voucher.',
+      });
+    }
+  });
+
+  // Parent / Student / Finance: Create authoritative Daily or Weekly Fee Invoices (segregating Academic, Bus, and Feeding pools)
+  app.post('/api/parent/daily-weekly-invoice', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      billingCadence?: 'daily' | 'weekly' | 'custom_days';
+      daysCount?: number;
+      weeksCount?: number;
+      selectedFeeIds?: string[];
+      includeAdmissionFee?: boolean;
+      academicYearId?: string;
+      termId?: string;
+    };
+
+    const schoolId = String(body.schoolId || '').trim();
+    const studentId = String(body.studentId || '').trim();
+    if (!schoolId || !studentId) {
+      return res.status(400).json({ error: 'schoolId and studentId are required.' });
+    }
+
+    const [feeAuth, memberAccess] = await Promise.all([
+      verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    if (!memberAccess.allowed && !ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Active school membership required.' });
+    }
+
+    if (!feeAuth.allowed) {
+      const linked = memberAccess.linkedStudentIds || [];
+      if (!linked.includes(studentId)) {
+        return res.status(403).json({ error: 'You may only generate fee invoices for your linked ward.' });
+      }
+    }
+
+    const feeIds = Array.isArray(body.selectedFeeIds)
+      ? body.selectedFeeIds.map(String).filter(Boolean)
+      : [];
+    if (feeIds.length === 0 && !body.includeAdmissionFee) {
+      return res.status(400).json({ error: 'Select at least one fee item.' });
+    }
+
+    try {
+      const [{ data: schRow }, { data: stuRow }, { data: feeRows }, { data: clsRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('students').select('id, data').eq('id', studentId).eq('school_id', schoolId).maybeSingle(),
+        ctx.adminClient.from('fee_structures').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId),
+      ]);
+      if (!schRow || !stuRow) {
+        return res.status(404).json({ error: 'School or student record not found.' });
+      }
+
+      await ensureSegregatedCoaAccounts(ctx.adminClient, schoolId);
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+      const classMap = new Map<string, Record<string, unknown>>();
+      (clsRows || []).forEach((c) => {
+        const d = (c.data && typeof c.data === 'object' ? c.data : {}) as Record<string, unknown>;
+        classMap.set(String(c.id), { ...d, id: String(c.id) });
+      });
+
+      const feeMap = new Map<string, Record<string, unknown>>();
+      (feeRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        feeMap.set(String(r.id), { ...d, id: String(r.id) });
+      });
+
+      const cadence = body.billingCadence === 'weekly' || body.billingCadence === 'custom_days' ? body.billingCadence : 'daily';
+      const rawWeeks = Math.min(12, Math.max(1, Math.round(Number(body.weeksCount) || 1)));
+      const rawCustomDays = Math.min(60, Math.max(1, Math.round(Number(body.daysCount) || 1)));
+
+      const poolGroups: Record<ServerFeePool, { label: string; amount: number; category: string; feePool: ServerFeePool }[]> = {
+        academic: [],
+        bus: [],
+        feeding: [],
+      };
+      let totalEffectiveDays = cadence === 'daily' ? 1 : cadence === 'custom_days' ? rawCustomDays : rawWeeks * 5;
+
+      for (const fid of feeIds) {
+        const f = feeMap.get(fid);
+        if (!f) continue;
+        if (
+          !doesServerFeeApplyToStudent({
+            fee: f,
+            student: stuData,
+            classMap,
+            schoolType: String(schRow.school_type || ''),
+          })
+        ) {
+          continue;
+        }
+        const unitAmount = roundMoney2(Number(f.amount || 0));
+        if (unitAmount <= 0) continue;
+        const cat = String(f.category || 'Tuition');
+        const pool = resolveServerFeePool(cat, String(f.feePool || ''));
+        const freq = String(f.billingFrequency || 'term');
+        const daysPerWeek = Math.min(7, Math.max(1, Number(f.schoolDaysPerWeek || 5)));
+
+        if (freq === 'daily') {
+          const days =
+            cadence === 'weekly'
+              ? rawWeeks * daysPerWeek
+              : cadence === 'custom_days'
+                ? rawCustomDays
+                : 1;
+          totalEffectiveDays = days;
+          const total = roundMoney2(unitAmount * days);
+          const periodLabel =
+            cadence === 'weekly'
+              ? `${rawWeeks} wk${rawWeeks > 1 ? 's' : ''} (${days} school days)`
+              : `${days} day${days > 1 ? 's' : ''}`;
+          poolGroups[pool].push({
+            label: `${String(f.name || cat)} — ${periodLabel}`,
+            amount: total,
+            category: cat,
+            feePool: pool,
+          });
+        } else if (freq === 'weekly') {
+          const wks = cadence === 'weekly' ? rawWeeks : 1;
+          const total = roundMoney2(unitAmount * wks);
+          poolGroups[pool].push({
+            label: `${String(f.name || cat)} — ${wks} week${wks > 1 ? 's' : ''}`,
+            amount: total,
+            category: cat,
+            feePool: pool,
+          });
+        } else {
+          poolGroups[pool].push({
+            label: String(f.name || cat),
+            amount: unitAmount,
+            category: cat,
+            feePool: pool,
+          });
+        }
+      }
+
+      if (body.includeAdmissionFee && schData.admissionFeeEnabled !== false && Number(schData.admissionFeeAmount || 0) > 0) {
+        const alreadyHasAdmission = feeIds.some((fid) => String(feeMap.get(fid)?.category || '') === 'Admission');
+        if (!alreadyHasAdmission) {
+          poolGroups.academic.push({
+            label: 'Student Admission Fee',
+            amount: roundMoney2(Number(schData.admissionFeeAmount)),
+            category: 'Admission',
+            feePool: 'academic',
+          });
+        }
+      }
+
+      const activePools = (['academic', 'bus', 'feeding'] as ServerFeePool[]).filter(
+        (p) => poolGroups[p].length > 0
+      );
+      if (activePools.length === 0) {
+        return res.status(400).json({ error: 'Selected fee items are not applicable to this student or have zero amount.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const dueDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+      const createdInvoices: Record<string, unknown>[] = [];
+
+      for (const pool of activePools) {
+        const lineItems = poolGroups[pool];
+        const subtotal = roundMoney2(lineItems.reduce((s, l) => s + l.amount, 0));
+        const glMeta = getSegregatedLedgerAccounts(pool);
+        const invId = genId('inv');
+        const invoiceNumber = `${glMeta.invoicePrefix}-${Date.now().toString().slice(-6)}`;
+
+        const invoiceData = {
+          id: invId,
+          schoolId,
+          invoiceNumber,
+          studentId,
+          academicYearId: body.academicYearId || '',
+          termId: body.termId || '',
+          feePool: pool,
+          billingMode: cadence === 'weekly' ? 'weekly' : 'daily',
+          billingDaysCount: totalEffectiveDays,
+          ...(cadence === 'weekly' ? { billingWeeksCount: rawWeeks } : {}),
+          items: lineItems,
+          subtotal,
+          discount: 0,
+          scholarship: 0,
+          totalAmount: subtotal,
+          paidAmount: 0,
+          balance: subtotal,
+          status: 'unpaid' as const,
+          dueDate,
+          createdAt: nowIso,
+        };
+
+        const { error: invErr } = await ctx.adminClient.from('invoices').insert({
+          id: invId,
+          school_id: schoolId,
+          student_id: studentId,
+          data: invoiceData,
+        });
+        if (invErr) throw invErr;
+
+        const jrnId = genId('jrn');
+        await ctx.adminClient.from('journal_entries').insert({
+          id: jrnId,
+          school_id: schoolId,
+          data: {
+            id: jrnId,
+            schoolId,
+            feePool: pool,
+            entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+            date: nowIso.slice(0, 10),
+            description: `${glMeta.poolLabel} (${cadence}) ${invoiceNumber} for ${String(stuData.firstName || '')} ${String(stuData.lastName || '')}`.trim(),
+            reference: invoiceNumber,
+            lines: [
+              { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: subtotal, credit: 0 },
+              { accountCode: glMeta.incomeCode, accountName: glMeta.incomeName, debit: 0, credit: subtotal },
+            ],
+            createdBy: ctx.user.email || 'parent_portal',
+            createdAt: nowIso,
+          },
+        });
+
+        await ctx.adminClient.from('audit_logs').insert({
+          id: genId('aud'),
+          school_id: schoolId,
+          data: {
+            userUid: ctx.user.id,
+            userEmail: ctx.user.email || '',
+            action: 'DAILY_WEEKLY_INVOICE_CREATED',
+            entity: 'invoices',
+            recordId: invId,
+            summary: `Generated ${cadence} [${pool}] invoice ${invoiceNumber} (${subtotal}) for ${String(stuData.studentIdCode || studentId)}`,
+          },
+        });
+
+        createdInvoices.push(invoiceData);
+      }
+
+      return res.json({ ok: true, invoice: createdInvoices[0], invoices: createdInvoices });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to generate fee invoice.',
+      });
+    }
+  });
+
+  // Parent / Student / Finance: Ensure or retrieve the student's current Termly Bill invoice (Class/Dept aware, Academic Pool only)
+  app.post('/api/parent/ensure-termly-invoice', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      studentId?: string;
+      academicYearId?: string;
+      termId?: string;
+    };
+    const schoolId = String(body.schoolId || '').trim();
+    const studentId = String(body.studentId || '').trim();
+    if (!schoolId || !studentId) {
+      return res.status(400).json({ error: 'schoolId and studentId are required.' });
+    }
+
+    const [feeAuth, memberAccess] = await Promise.all([
+      verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    if (!memberAccess.allowed && !ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+    if (!feeAuth.allowed && !(memberAccess.linkedStudentIds || []).includes(studentId)) {
+      return res.status(403).json({ error: 'You may only access Termly Bills belonging to your linked ward.' });
+    }
+
+    try {
+      const [{ data: schRow }, { data: stuRow }, { data: feeRows }, { data: existingInvRows }, { data: clsRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('students').select('id, data').eq('id', studentId).eq('school_id', schoolId).maybeSingle(),
+        ctx.adminClient.from('fee_structures').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient.from('invoices').select('id, data').eq('school_id', schoolId).eq('student_id', studentId),
+        ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId),
+      ]);
+      if (!schRow || !stuRow) {
+        return res.status(404).json({ error: 'School or student record not found.' });
+      }
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+      const classMap = new Map<string, Record<string, unknown>>();
+      (clsRows || []).forEach((c) => {
+        const d = (c.data && typeof c.data === 'object' ? c.data : {}) as Record<string, unknown>;
+        classMap.set(String(c.id), { ...d, id: String(c.id) });
+      });
+
+      const resolvedTermId = String(body.termId || schData.activeTermId || '').trim();
+      const resolvedYearId = String(body.academicYearId || schData.activeAcademicYearId || '').trim();
+
+      // Reuse open non-daily/non-weekly ACADEMIC invoice for the current term if present
+      const existingTermly = (existingInvRows || []).find((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        if (resolveServerInvoiceFeePool(d) !== 'academic') return false;
+        const mode = String(d.billingMode || 'term');
+        if (mode === 'daily' || mode === 'weekly') return false;
+        if (resolvedTermId && String(d.termId || '') && String(d.termId || '') !== resolvedTermId) return false;
+        return Number(d.balance || 0) > 0;
+      });
+      if (existingTermly) {
+        const d = (existingTermly.data && typeof existingTermly.data === 'object' ? existingTermly.data : {}) as Record<string, unknown>;
+        return res.json({ ok: true, reused: true, invoice: { ...d, id: String(existingTermly.id) } });
+      }
+
+      const termSchoolDays = Math.min(250, Math.max(1, Math.round(Number(schData.termSchoolDays || 60))));
+      const allFees = (feeRows || []).map((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return { ...d, id: String(r.id) } as Record<string, unknown>;
+      });
+
+      const matching = allFees.filter((f) => {
+        if (Number(f.amount || 0) <= 0) return false;
+        if (resolveServerFeePool(String(f.category || ''), String(f.feePool || '')) !== 'academic') return false;
+        if (
+          !doesServerFeeApplyToStudent({
+            fee: f,
+            student: stuData,
+            classMap,
+            schoolType: String(schRow.school_type || ''),
+          })
+        ) {
+          return false;
+        }
+        if (resolvedTermId && f.termId && String(f.termId) !== resolvedTermId) return false;
+        return true;
+      });
+
+      if (matching.length === 0) {
+        return res.status(400).json({ error: 'Academic School Fee Structure has not been configured for this class/department yet.' });
+      }
+
+      const lineItems = matching.map((f) => {
+        const amt = roundMoney2(Number(f.amount || 0));
+        const freq = String(f.billingFrequency || 'term');
+        let termlyAmount = amt;
+        if (freq === 'daily') termlyAmount = roundMoney2(amt * termSchoolDays);
+        else if (freq === 'weekly') {
+          const dpw = Math.min(7, Math.max(1, Number(f.schoolDaysPerWeek || 5)));
+          termlyAmount = roundMoney2((amt / dpw) * termSchoolDays);
+        }
+        return {
+          label: String(f.name || f.category || 'School Fee'),
+          amount: termlyAmount,
+          category: String(f.category || 'Tuition'),
+          feePool: 'academic' as const,
+        };
+      });
+
+      const subtotal = roundMoney2(lineItems.reduce((s, l) => s + l.amount, 0));
+      const invId = genId('inv');
+      const invoiceNumber = `INV-${Date.now().toString().slice(-6)}`;
+      const nowIso = new Date().toISOString();
+      const dueDate = new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10);
+
+      const invoiceData = {
+        id: invId,
+        schoolId,
+        invoiceNumber,
+        studentId,
+        academicYearId: resolvedYearId,
+        termId: resolvedTermId,
+        feePool: 'academic' as const,
+        billingMode: 'term' as const,
+        items: lineItems,
+        subtotal,
+        discount: 0,
+        scholarship: 0,
+        totalAmount: subtotal,
+        paidAmount: 0,
+        balance: subtotal,
+        status: 'unpaid' as const,
+        dueDate,
+        createdAt: nowIso,
+      };
+
+      const { error: invErr } = await ctx.adminClient.from('invoices').insert({
+        id: invId,
+        school_id: schoolId,
+        student_id: studentId,
+        data: invoiceData,
+      });
+      if (invErr) throw invErr;
+
+      const jrnId = genId('jrn');
+      await ctx.adminClient.from('journal_entries').insert({
+        id: jrnId,
+        school_id: schoolId,
+        data: {
+          id: jrnId,
+          schoolId,
+          feePool: 'academic',
+          entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+          date: nowIso.slice(0, 10),
+          description: `Termly bill ${invoiceNumber} for ${String(stuData.firstName || '')} ${String(stuData.lastName || '')}`.trim(),
+          reference: invoiceNumber,
+          lines: [
+            { accountCode: '1200', accountName: 'Accounts Receivable (Student Fees)', debit: subtotal, credit: 0 },
+            { accountCode: '4010', accountName: 'Tuition & Academic Fee Income', debit: 0, credit: subtotal },
+          ],
+          createdBy: ctx.user.email || 'parent_portal',
+          createdAt: nowIso,
+        },
+      });
+
+      return res.json({ ok: true, reused: false, invoice: invoiceData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to prepare termly bill invoice.',
+      });
+    }
+  });
+
+  // Parent / Student: Record pending gateway fee payment row safely via server validation
+  app.post('/api/parent/record-fee-payment', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      invoiceId?: string;
+      studentId?: string;
+      amount?: number;
+      method?: string;
+      reference?: string;
+      providerReference?: string;
+      checkoutUrl?: string;
+      gatewayReason?: string;
+      idempotencyKey?: string;
+    };
+
+    const schoolId = String(body.schoolId || '').trim();
+    const invoiceId = String(body.invoiceId || '').trim();
+    const studentId = String(body.studentId || '').trim();
+    const amount = roundMoney2(Number(body.amount || 0));
+    const reference = String(body.reference || '').trim().slice(0, 80);
+    const idempotencyKey = String(body.idempotencyKey || `idem_${invoiceId}_${reference}`).trim();
+
+    if (!schoolId || !invoiceId || !studentId || !Number.isFinite(amount) || amount <= 0 || amount > 1000000 || !reference) {
+      return res.status(400).json({ error: 'schoolId, invoiceId, studentId, positive amount, and reference are required.' });
+    }
+
+    const [feeAuth, memberAccess] = await Promise.all([
+      verifyFeeAuthority(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    if (!memberAccess.allowed && !ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+    if (!feeAuth.allowed && !(memberAccess.linkedStudentIds || []).includes(studentId)) {
+      return res.status(403).json({ error: 'You may only pay fee invoices belonging to your linked ward.' });
+    }
+
+    try {
+      const [{ data: invRow }, { data: existingPays }] = await Promise.all([
+        ctx.adminClient
+          .from('invoices')
+          .select('id, student_id, data')
+          .eq('id', invoiceId)
+          .eq('school_id', schoolId)
+          .maybeSingle(),
+        ctx.adminClient.from('payments').select('id, data').eq('school_id', schoolId),
+      ]);
+      if (!invRow) return res.status(404).json({ error: 'Target invoice not found.' });
+      const invData = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
+      if (String(invRow.student_id || invData.studentId || '') !== studentId) {
+        return res.status(403).json({ error: 'Invoice does not belong to the selected student.' });
+      }
+      const dup = (existingPays || []).some(
+        (r) => String(((r.data || {}) as Record<string, unknown>).idempotencyKey || '') === idempotencyKey
+      );
+      if (dup) {
+        return res.status(409).json({ error: 'Duplicate payment reference detected.' });
+      }
+
+      const feePool = resolveServerInvoiceFeePool(invData);
+      const payId = genId('pay');
+      const nowIso = new Date().toISOString();
+      const paymentData = {
+        id: payId,
+        schoolId,
+        reference,
+        idempotencyKey,
+        invoiceId,
+        studentId,
+        feePool,
+        amount,
+        method: String(body.method || 'MTN Mobile Money'),
+        status: 'pending' as const,
+        receivedBy: ctx.user.email || 'Parent Portal',
+        paidAt: nowIso,
+        ...(body.providerReference ? { providerReference: String(body.providerReference) } : {}),
+        ...(body.checkoutUrl ? { checkoutUrl: String(body.checkoutUrl) } : {}),
+        ...(body.gatewayReason ? { gatewayReason: String(body.gatewayReason) } : {}),
+      };
+
+      const { error: payErr } = await ctx.adminClient.from('payments').insert({
+        id: payId,
+        school_id: schoolId,
+        student_id: studentId,
+        reference,
+        data: paymentData,
+      });
+      if (payErr) throw payErr;
+
+      return res.json({ ok: true, payment: paymentData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record pending payment.',
+      });
+    }
+  });
+
+  // Helper to resolve HH:mm -> minutes since midnight & late evaluation
+  const evaluateClockStatus = (
+    clockTimeHHmm: string,
+    workStartTime: string,
+    graceMinutes: number
+  ): 'present' | 'late' => {
+    const parseMins = (t: string, fallback: number) => {
+      const m = String(t || '').match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return fallback;
+      return Number(m[1]) * 60 + Number(m[2]);
+    };
+    const actualMins = parseMins(clockTimeHHmm, 7 * 60 + 30);
+    const startMins = parseMins(workStartTime, 7 * 60 + 30);
+    return actualMins > startMins + Math.max(0, graceMinutes) ? 'late' : 'present';
+  };
+
+  // HR & Staff: Get Clock Timer / Biometric Terminal Configuration & Today's Self Clock Status
+  app.get('/api/hr/biometric-config/:schoolId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const [isAdminUser, memberAccess] = await Promise.all([
+      verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    if (!memberAccess.allowed && !ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Active school membership required.' });
+    }
+    if (!isAdminUser && ['Parent', 'Student'].includes(String(memberAccess.role || ''))) {
+      return res.status(403).json({ error: 'Staff membership required.' });
+    }
+
+    const isHrOrAdmin =
+      isAdminUser || String(memberAccess.role || '') === 'Human Resource Manager';
+
+    try {
+      const [{ data: schRow }, { data: empRows }, { data: attRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+        ctx.adminClient
+          .from('attendance')
+          .select('id, target_id, attendance_type, data, created_at')
+          .eq('school_id', schoolId)
+          .eq('attendance_type', 'staff'),
+      ]);
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      const mappedEmps = (empRows || []).map((e) => {
+        const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>;
+        return { ...d, id: String(e.id), email: String(e.email || d.email || '') } as Record<string, unknown>;
+      });
+      const myEmp =
+        (memberAccess.employeeId ? mappedEmps.find((e) => String(e.id) === memberAccess.employeeId) : undefined) ||
+        (callerEmail ? mappedEmps.find((e) => String(e.email || '').trim().toLowerCase() === callerEmail) : undefined) ||
+        null;
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const myTodayRecord = myEmp
+        ? (attRows || [])
+            .map(
+              (r) =>
+                ({
+                  ...((r.data || {}) as Record<string, unknown>),
+                  id: String(r.id),
+                }) as Record<string, unknown>
+            )
+            .find((a) => String(a.targetId || '') === String(myEmp.id) && String(a.date || '') === todayStr) || null
+        : null;
+
+      const bioCfg = (schData.biometricTerminalConfig && typeof schData.biometricTerminalConfig === 'object'
+        ? schData.biometricTerminalConfig
+        : {}) as Record<string, unknown>;
+      const webhookEndpoint = `${getSafeOrigin(req)}/api/biometric/webhook/${encodeURIComponent(schoolId)}`;
+
+      return res.json({
+        ok: true,
+        workStartTime: String(schData.workStartTime || '07:30'),
+        lateGraceMinutes: Number(schData.lateGraceMinutes ?? 15),
+        expectedWorkDaysPerMonth: Number(schData.expectedWorkDaysPerMonth ?? 22),
+        myEmployee: myEmp,
+        myTodayRecord,
+        ...(isHrOrAdmin
+          ? {
+              biometricTerminalConfig: {
+                enabled: Boolean(bioCfg.enabled ?? true),
+                terminalName: String(bioCfg.terminalName || 'Main Staff Gate Terminal'),
+                deviceType: String(bioCfg.deviceType || 'ZKTeco / Hikvision / Generic REST Clock'),
+                webhookEndpoint,
+                keyPreview: bioCfg.keyPreview ? String(bioCfg.keyPreview) : '',
+                hasKey: Boolean(schData.biometricSecretHash),
+                lastSyncAt: bioCfg.lastSyncAt ? String(bioCfg.lastSyncAt) : undefined,
+                lastSyncSummary: bioCfg.lastSyncSummary ? String(bioCfg.lastSyncSummary) : undefined,
+                updatedAt: bioCfg.updatedAt ? String(bioCfg.updatedAt) : undefined,
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load clock timer settings.',
+      });
+    }
+  });
+
+  // Admin / HR Manager: Save Work Start / Grace Rules & Generate/Rotate Biometric Terminal Secret Key
+  app.post('/api/hr/biometric-config/:schoolId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const [isAdminUser, memberAccess] = await Promise.all([
+      verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    const isHrOrAdmin =
+      isAdminUser || (memberAccess.allowed && String(memberAccess.role || '') === 'Human Resource Manager');
+    if (!isHrOrAdmin) {
+      return res.status(403).json({
+        error: 'Only School Administrators or Human Resource Managers may configure biometric attendance links.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      workStartTime?: string;
+      lateGraceMinutes?: number;
+      expectedWorkDaysPerMonth?: number;
+      enabled?: boolean;
+      terminalName?: string;
+      deviceType?: string;
+      rotateKey?: boolean;
+    };
+
+    try {
+      const { data: schRow, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const prevBio = (prevData.biometricTerminalConfig && typeof prevData.biometricTerminalConfig === 'object'
+        ? prevData.biometricTerminalConfig
+        : {}) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+
+      const validTime =
+        typeof body.workStartTime === 'string' && /^\d{2}:\d{2}$/.test(body.workStartTime.trim())
+          ? body.workStartTime.trim()
+          : String(prevData.workStartTime || '07:30');
+      const graceMins =
+        body.lateGraceMinutes !== undefined
+          ? Math.min(180, Math.max(0, Math.round(Number(body.lateGraceMinutes) || 0)))
+          : Number(prevData.lateGraceMinutes ?? 15);
+      const expectedDays =
+        body.expectedWorkDaysPerMonth !== undefined
+          ? Math.min(31, Math.max(1, Math.round(Number(body.expectedWorkDaysPerMonth) || 22)))
+          : Number(prevData.expectedWorkDaysPerMonth ?? 22);
+
+      let generatedDeviceKey: string | undefined;
+      let nextSecretHash = prevData.biometricSecretHash ? String(prevData.biometricSecretHash) : '';
+      let nextKeyPreview = prevBio.keyPreview ? String(prevBio.keyPreview) : '';
+
+      if (body.rotateKey || !nextSecretHash) {
+        generatedDeviceKey = `bio_${crypto.randomBytes(20).toString('hex')}`;
+        nextSecretHash = crypto.createHash('sha256').update(generatedDeviceKey).digest('hex');
+        nextKeyPreview = `${generatedDeviceKey.slice(0, 8)}••••••••${generatedDeviceKey.slice(-4)}`;
+      }
+
+      const webhookEndpoint = `${getSafeOrigin(req)}/api/biometric/webhook/${encodeURIComponent(schoolId)}`;
+      const nextBioConfig = {
+        ...prevBio,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : Boolean(prevBio.enabled ?? true),
+        terminalName:
+          typeof body.terminalName === 'string' && body.terminalName.trim()
+            ? body.terminalName.trim().slice(0, 80)
+            : String(prevBio.terminalName || 'Main Staff Gate Terminal'),
+        deviceType:
+          typeof body.deviceType === 'string' && body.deviceType.trim()
+            ? body.deviceType.trim().slice(0, 80)
+            : String(prevBio.deviceType || 'ZKTeco / Hikvision / Generic REST Clock'),
+        webhookEndpoint,
+        keyPreview: nextKeyPreview,
+        updatedAt: nowIso,
+      };
+
+      const updatedData: Record<string, unknown> = {
+        ...prevData,
+        workStartTime: validTime,
+        lateGraceMinutes: graceMins,
+        expectedWorkDaysPerMonth: expectedDays,
+        biometricSecretHash: nextSecretHash,
+        biometricTerminalConfig: nextBioConfig,
+        updatedAt: nowIso,
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({ data: updatedData, updated_at: nowIso })
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'BIOMETRIC_TERMINAL_CONFIGURED',
+          entity: 'schools',
+          recordId: schoolId,
+          summary: `Updated Clock Timer rules (Start ${validTime}, Grace ${graceMins}m)${generatedDeviceKey ? ' and rotated terminal key' : ''}`,
+        },
+      });
+
+      const { data: freshRow } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+
+      return res.json({
+        ok: true,
+        school: freshRow ? mapSchoolRowToModel(freshRow as Record<string, unknown>) : undefined,
+        biometricTerminalConfig: {
+          ...nextBioConfig,
+          hasKey: true,
+        },
+        ...(generatedDeviceKey ? { generatedDeviceKey } : {}),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save biometric terminal configuration.',
+      });
+    }
+  });
+
+  // Live Staff Clock Timer Punch (Browser Clock-In / Clock-Out directly into HR Attendance)
+  app.post('/api/hr/clock-punch', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      employeeId?: string;
+      action?: 'clock_in' | 'clock_out';
+      clockSource?: 'clock_timer' | 'biometric_terminal';
+      reason?: string;
+    };
+
+    const schoolId = String(body.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const [isAdminUser, memberAccess] = await Promise.all([
+      verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+      verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin),
+    ]);
+    if (!memberAccess.allowed && !ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Active school membership required.' });
+    }
+    if (!isAdminUser && ['Parent', 'Student'].includes(String(memberAccess.role || ''))) {
+      return res.status(403).json({ error: 'Only school staff members may clock in.' });
+    }
+
+    const isHrOrAdmin =
+      isAdminUser || String(memberAccess.role || '') === 'Human Resource Manager';
+
+    try {
+      const [{ data: schRow }, { data: empRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+      ]);
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const workStartTime = String(schData.workStartTime || '07:30');
+      const lateGraceMinutes = Number(schData.lateGraceMinutes ?? 15);
+
+      const mappedEmps = (empRows || []).map((e) => {
+        const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>;
+        return { ...d, id: String(e.id), email: String(e.email || d.email || '') } as Record<string, unknown>;
+      });
+
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      let targetEmp: Record<string, unknown> | undefined;
+      if (isHrOrAdmin && body.employeeId) {
+        targetEmp = mappedEmps.find((e) => String(e.id) === String(body.employeeId));
+      } else {
+        targetEmp =
+          (memberAccess.employeeId ? mappedEmps.find((e) => String(e.id) === memberAccess.employeeId) : undefined) ||
+          (callerEmail ? mappedEmps.find((e) => String(e.email || '').trim().toLowerCase() === callerEmail) : undefined);
+      }
+
+      if (!targetEmp) {
+        return res.status(404).json({
+          error: 'No matching active staff payroll profile found for this user.',
+        });
+      }
+
+      const targetId = String(targetEmp.id);
+      const targetName = String(targetEmp.fullName || 'Staff Member');
+      const now = new Date();
+      const todayStr = now.toISOString().slice(0, 10);
+      const nowHHmm = now.toTimeString().slice(0, 5);
+      const punchAction = body.action === 'clock_out' ? 'clock_out' : 'clock_in';
+      const source = body.clockSource === 'biometric_terminal' ? 'biometric_terminal' : 'clock_timer';
+
+      const { data: existingRows } = await ctx.adminClient
+        .from('attendance')
+        .select('id, data')
+        .eq('school_id', schoolId)
+        .eq('attendance_type', 'staff')
+        .eq('target_id', targetId);
+
+      const todayRow = (existingRows || []).find(
+        (r) => String(((r.data || {}) as Record<string, unknown>).date || '') === todayStr
+      );
+
+      if (todayRow) {
+        const prev = (todayRow.data && typeof todayRow.data === 'object' ? todayRow.data : {}) as Record<string, unknown>;
+        const nextRecord = {
+          ...prev,
+          id: String(todayRow.id),
+          schoolId,
+          type: 'staff',
+          targetId,
+          targetName,
+          date: todayStr,
+          session: 'Full Day',
+          clockInTime: punchAction === 'clock_in' ? (prev.clockInTime ? String(prev.clockInTime) : nowHHmm) : String(prev.clockInTime || nowHHmm),
+          ...(punchAction === 'clock_out' ? { clockOutTime: nowHHmm } : {}),
+          status:
+            punchAction === 'clock_in' && !prev.clockInTime
+              ? evaluateClockStatus(nowHHmm, workStartTime, lateGraceMinutes)
+              : String(prev.status || evaluateClockStatus(String(prev.clockInTime || nowHHmm), workStartTime, lateGraceMinutes)),
+          clockSource: source,
+          ...(body.reason ? { reason: String(body.reason).slice(0, 200) } : {}),
+        };
+        await ctx.adminClient
+          .from('attendance')
+          .update({ data: nextRecord, updated_at: now.toISOString() })
+          .eq('id', String(todayRow.id))
+          .eq('school_id', schoolId);
+        return res.json({ ok: true, record: nextRecord });
+      }
+
+      const attId = genId('att');
+      const status = evaluateClockStatus(nowHHmm, workStartTime, lateGraceMinutes);
+      const newRecord = {
+        id: attId,
+        schoolId,
+        type: 'staff' as const,
+        targetId,
+        targetName,
+        date: todayStr,
+        session: 'Full Day' as const,
+        status,
+        clockInTime: nowHHmm,
+        ...(punchAction === 'clock_out' ? { clockOutTime: nowHHmm } : {}),
+        clockSource: source,
+        ...(body.reason ? { reason: String(body.reason).slice(0, 200) } : {}),
+      };
+      await ctx.adminClient.from('attendance').insert({
+        id: attId,
+        school_id: schoolId,
+        target_id: targetId,
+        attendance_type: 'staff',
+        data: newRecord,
+      });
+
+      return res.json({ ok: true, record: newRecord });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record clock punch.',
+      });
+    }
+  });
+
+  // External Office Time Clock / Biometric Terminal Webhook (ZKTeco, Hikvision, Anviz, REST Push)
+  const bioWebhookBuckets = new Map<string, { count: number; resetAt: number }>();
+  app.post('/api/biometric/webhook/:schoolId', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const ip = req.ip || 'unknown';
+    const rateKey = `bio:${schoolId}:${ip}`;
+    const nowMs = Date.now();
+    const bkt = bioWebhookBuckets.get(rateKey);
+    if (!bkt || bkt.resetAt <= nowMs) {
+      bioWebhookBuckets.set(rateKey, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (bkt.count >= 120) {
+      return res.status(429).json({ error: 'Too many terminal punch requests.' });
+    } else {
+      bkt.count += 1;
+    }
+
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+
+    const headerKey =
+      (typeof req.headers['x-device-key'] === 'string' ? req.headers['x-device-key'].trim() : '') ||
+      (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '');
+
+    if (!headerKey) {
+      return res.status(401).json({ error: 'X-Device-Key or Bearer terminal secret key is required.' });
+    }
+
+    try {
+      const { data: schRow, error: schErr } = await adminRes.client
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const schData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const storedHash = schData.biometricSecretHash ? String(schData.biometricSecretHash) : '';
+      const bioCfg = (schData.biometricTerminalConfig && typeof schData.biometricTerminalConfig === 'object'
+        ? schData.biometricTerminalConfig
+        : {}) as Record<string, unknown>;
+
+      if (!storedHash) {
+        return res.status(403).json({ error: 'Biometric terminal key has not been generated for this school yet.' });
+      }
+      if (bioCfg.enabled === false) {
+        return res.status(403).json({ error: 'Biometric terminal link is currently disabled by school HR.' });
+      }
+
+      const incomingHash = crypto.createHash('sha256').update(headerKey).digest('hex');
+      const a = Buffer.from(storedHash, 'utf8');
+      const b = Buffer.from(incomingHash, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(401).json({ error: 'Invalid biometric terminal device key.' });
+      }
+
+      const body = (req.body || {}) as {
+        employeeCode?: string;
+        biometricUserId?: string;
+        email?: string;
+        phone?: string;
+        timestamp?: string;
+        eventType?: 'clock_in' | 'clock_out' | 'auto';
+        deviceId?: string;
+      };
+
+      const { data: empRows, error: empErr } = await adminRes.client
+        .from('employees')
+        .select('id, email, data')
+        .eq('school_id', schoolId);
+      if (empErr) throw empErr;
+
+      const lookupCode = String(body.employeeCode || body.biometricUserId || '').trim().toLowerCase();
+      const lookupEmail = String(body.email || '').trim().toLowerCase();
+      const lookupPhone = String(body.phone || '').replace(/[^0-9]/g, '');
+
+      const matchedEmpRow = (empRows || []).find((e) => {
+        const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>;
+        const code = String(d.employeeCode || '').trim().toLowerCase();
+        const empEmail = String(e.email || d.email || '').trim().toLowerCase();
+        const empPhone = String(d.phone || '').replace(/[^0-9]/g, '');
+        if (lookupCode && (code === lookupCode || String(e.id).toLowerCase() === lookupCode)) return true;
+        if (lookupEmail && empEmail === lookupEmail) return true;
+        if (lookupPhone && empPhone && empPhone.endsWith(lookupPhone.slice(-9))) return true;
+        return false;
+      });
+
+      if (!matchedEmpRow) {
+        return res.status(404).json({
+          error: 'Employee not matched. Pass employeeCode, biometricUserId, email, or phone.',
+        });
+      }
+
+      const empData = (matchedEmpRow.data && typeof matchedEmpRow.data === 'object'
+        ? matchedEmpRow.data
+        : {}) as Record<string, unknown>;
+      const targetId = String(matchedEmpRow.id);
+      const targetName = String(empData.fullName || 'Staff Member');
+      const parsedDate = body.timestamp ? new Date(body.timestamp) : new Date();
+      const validDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+      const dateStr = validDate.toISOString().slice(0, 10);
+      const timeHHmm = validDate.toTimeString().slice(0, 5);
+      const workStartTime = String(schData.workStartTime || '07:30');
+      const lateGraceMinutes = Number(schData.lateGraceMinutes ?? 15);
+      const deviceLabel = String(body.deviceId || bioCfg.terminalName || 'Biometric Terminal').slice(0, 64);
+
+      const { data: existingRows } = await adminRes.client
+        .from('attendance')
+        .select('id, data')
+        .eq('school_id', schoolId)
+        .eq('attendance_type', 'staff')
+        .eq('target_id', targetId);
+
+      const dayRow = (existingRows || []).find(
+        (r) => String(((r.data || {}) as Record<string, unknown>).date || '') === dateStr
+      );
+
+      let savedRecord: Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+
+      if (dayRow) {
+        const prev = (dayRow.data && typeof dayRow.data === 'object' ? dayRow.data : {}) as Record<string, unknown>;
+        const ev = body.eventType === 'clock_in' ? 'clock_in' : 'clock_out';
+        savedRecord = {
+          ...prev,
+          id: String(dayRow.id),
+          schoolId,
+          type: 'staff',
+          targetId,
+          targetName,
+          date: dateStr,
+          session: 'Full Day',
+          clockInTime: prev.clockInTime ? String(prev.clockInTime) : timeHHmm,
+          ...(ev === 'clock_out' || prev.clockInTime ? { clockOutTime: timeHHmm } : {}),
+          status: String(prev.status || evaluateClockStatus(timeHHmm, workStartTime, lateGraceMinutes)),
+          clockSource: 'biometric_terminal',
+          deviceId: deviceLabel,
+        };
+        await adminRes.client
+          .from('attendance')
+          .update({ data: savedRecord, updated_at: nowIso })
+          .eq('id', String(dayRow.id))
+          .eq('school_id', schoolId);
+      } else {
+        const attId = genId('att');
+        const status = evaluateClockStatus(timeHHmm, workStartTime, lateGraceMinutes);
+        savedRecord = {
+          id: attId,
+          schoolId,
+          type: 'staff',
+          targetId,
+          targetName,
+          date: dateStr,
+          session: 'Full Day',
+          status,
+          clockInTime: timeHHmm,
+          clockSource: 'biometric_terminal',
+          deviceId: deviceLabel,
+        };
+        await adminRes.client.from('attendance').insert({
+          id: attId,
+          school_id: schoolId,
+          target_id: targetId,
+          attendance_type: 'staff',
+          data: savedRecord,
+        });
+      }
+
+      // Record latest terminal heartbeat
+      await adminRes.client
+        .from('schools')
+        .update({
+          data: {
+            ...schData,
+            biometricTerminalConfig: {
+              ...bioCfg,
+              lastSyncAt: nowIso,
+              lastSyncSummary: `${targetName} (${String(savedRecord.status)}) at ${timeHHmm} via ${deviceLabel}`,
+            },
+          },
+          updated_at: nowIso,
+        })
+        .eq('id', schoolId);
+
+      return res.json({ ok: true, record: savedRecord });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to process biometric terminal punch.',
+      });
+    }
+  });
+
+  // ============================================================
+  // BASIC SCHOOL DEPARTMENTS & DEPARTMENTAL TIMETABLE ROUTES
+  // ============================================================
+
+  function inferServerClassDept(className: string, schoolType?: string): string {
+    const norm = String(className || '').trim().toLowerCase();
+    if (/creche|nursery|kg\s*\d*|kindergarten|pre[- ]?school|playgroup|daycare|reception/.test(norm)) {
+      return 'Pre School';
+    }
+    if (/\b(?:basic|primary|pry|grade|class|year|bs|b|p)\s*[123]\b/.test(norm) || /^(?:b|p)[123]$/.test(norm)) {
+      return 'Lower Primary';
+    }
+    if (/\b(?:basic|primary|pry|grade|class|year|bs|b|p)\s*[456]\b/.test(norm) || /^(?:b|p)[456]$/.test(norm)) {
+      return 'Upper Primary';
+    }
+    if (/jhs|junior\s*high|jss|\b(?:basic|bs|b)\s*[789]\b/.test(norm) || /^(?:jhs|b)[123789]$/.test(norm)) {
+      return 'Junior High';
+    }
+    if (schoolType === 'Basic School' || schoolType === 'Primary School') return 'Lower Primary';
+    if (schoolType === 'Nursery and Kindergarten') return 'Pre School';
+    return 'General Studies';
+  }
+
+  function normServerDept(raw?: string): string {
+    const c = String(raw || '').trim().toLowerCase();
+    if (!c) return '';
+    if (/pre[- ]?school|preschool|kindergarten|nursery|creche/.test(c)) return 'Pre School';
+    if (/lower\s*primary/.test(c)) return 'Lower Primary';
+    if (/upper\s*primary/.test(c)) return 'Upper Primary';
+    if (/junior\s*high|jhs/.test(c)) return 'Junior High';
+    return String(raw || '').trim();
+  }
+
+  async function canManageDepartmentTimetable(params: {
+    adminClient: SupabaseClient;
+    schoolId: string;
+    uid: string;
+    userEmail: string;
+    isPlatformAdmin: boolean;
+    targetDepartment: string;
+  }): Promise<{ allowed: boolean; isAdmin: boolean; role?: string }> {
+    const { adminClient, schoolId, uid, userEmail, isPlatformAdmin, targetDepartment } = params;
+    const isAdmin = await verifySchoolAdminAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (isAdmin) return { allowed: true, isAdmin: true, role: 'Administrator' };
+
+    const access = await verifySchoolMemberAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (!access.allowed) return { allowed: false, isAdmin: false };
+    if (access.role === 'Examination Officer') {
+      return { allowed: true, isAdmin: false, role: access.role };
+    }
+
+    const { data: schRow } = await adminClient
+      .from('schools')
+      .select('data')
+      .eq('id', schoolId)
+      .maybeSingle();
+    const schData = (schRow?.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+    const depts = Array.isArray(schData.academicDepartments)
+      ? (schData.academicDepartments as Record<string, unknown>[])
+      : [];
+
+    const emailLower = userEmail.trim().toLowerCase();
+    const targetNorm = normServerDept(targetDepartment).toLowerCase();
+
+    const matchedDept = depts.find((d) => {
+      const dName = normServerDept(String(d.name || '')).toLowerCase();
+      if (targetNorm && dName !== targetNorm) return false;
+      if (access.employeeId && String(d.headEmployeeId || '') === access.employeeId) return true;
+      if (emailLower && String(d.headEmail || '').trim().toLowerCase() === emailLower) return true;
+      return false;
+    });
+
+    if (matchedDept) {
+      return { allowed: true, isAdmin: false, role: 'Departmental Head' };
+    }
+
+    // Fallback: explicit Departmental Head role matching employee record's department
+    if (access.role === 'Departmental Head' && access.employeeId) {
+      const { data: empRow } = await adminClient
+        .from('employees')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('id', access.employeeId)
+        .maybeSingle();
+      const empData = (empRow?.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+      const empDept = normServerDept(String(empData.department || '')).toLowerCase();
+      if (targetNorm && empDept === targetNorm) {
+        return { allowed: true, isAdmin: false, role: 'Departmental Head' };
+      }
+    }
+
+    return { allowed: false, isAdmin: false, role: access.role };
+  }
+
+  app.put('/api/schools/:schoolId/departments', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const isAdmin = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!isAdmin) {
+      return res.status(403).json({ error: 'Only School Administrators can configure departments and Departmental Heads.' });
+    }
+
+    const body = (req.body || {}) as {
+      academicDepartments?: {
+        id?: string;
+        name: string;
+        shortCode?: string;
+        description?: string;
+        headEmployeeId?: string;
+        order?: number;
+      }[];
+      classDepartments?: Record<string, string>;
+    };
+
+    if (!Array.isArray(body.academicDepartments) || body.academicDepartments.length === 0) {
+      return res.status(400).json({ error: 'academicDepartments array is required.' });
+    }
+
+    try {
+      const { data: schRow, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const { data: empRows } = await ctx.adminClient
+        .from('employees')
+        .select('id, data')
+        .eq('school_id', schoolId);
+
+      const empMap = new Map<string, Record<string, unknown>>();
+      (empRows || []).forEach((e: { id: unknown; data: unknown }) => {
+        empMap.set(String(e.id), (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>);
+      });
+
+      const normalizedDepts = body.academicDepartments
+        .filter((d) => String(d.name || '').trim().length > 0)
+        .map((d, idx) => {
+          const cleanName = normServerDept(d.name);
+          const empId = d.headEmployeeId ? String(d.headEmployeeId).trim() : '';
+          const emp = empId ? empMap.get(empId) : undefined;
+          return {
+            id: String(d.id || `dept_${idx + 1}`).trim(),
+            name: cleanName,
+            shortCode: String(d.shortCode || cleanName.slice(0, 3)).trim().toUpperCase(),
+            description: d.description ? String(d.description).trim() : undefined,
+            ...(empId && emp
+              ? {
+                  headEmployeeId: empId,
+                  headName: String(emp.fullName || ''),
+                  headEmail: String(emp.email || ''),
+                  headPhone: String(emp.phone || ''),
+                }
+              : {}),
+            order: typeof d.order === 'number' ? d.order : idx + 1,
+          };
+        });
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      const updatedData = {
+        ...prevData,
+        academicDepartments: normalizedDepts,
+      };
+
+      const { data: updatedSch, error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({ data: updatedData, updated_at: nowIso })
+        .eq('id', schoolId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      if (body.classDepartments && typeof body.classDepartments === 'object') {
+        const { data: clsRows } = await ctx.adminClient
+          .from('classes')
+          .select('id, data')
+          .eq('school_id', schoolId);
+        for (const row of clsRows || []) {
+          const newDept = body.classDepartments[String(row.id)];
+          if (newDept !== undefined) {
+            const cData = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+            await ctx.adminClient
+              .from('classes')
+              .update({ data: { ...cData, department: normServerDept(newDept) } })
+              .eq('id', String(row.id))
+              .eq('school_id', schoolId);
+          }
+        }
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'DEPARTMENTS_UPDATED',
+          entity: 'schools',
+          recordId: schoolId,
+          summary: `Updated ${normalizedDepts.length} academic departments and Departmental Head assignments`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        academicDepartments: normalizedDepts,
+        school: mapSchoolRowToModel(updatedSch as Record<string, unknown>),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save academic departments.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/department-timetable', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      id?: string;
+      department?: string;
+      classId?: string;
+      arm?: string;
+      day?: string;
+      startTime?: string;
+      endTime?: string;
+      subjectId?: string;
+      teacherId?: string;
+      room?: string;
+    };
+
+    const classId = String(body.classId || '').trim();
+    const subjectId = String(body.subjectId || '').trim();
+    const day = String(body.day || '').trim();
+    const startTime = String(body.startTime || '').trim();
+    const endTime = String(body.endTime || '').trim();
+    const arm = String(body.arm || 'A').trim() || 'A';
+    const teacherId = String(body.teacherId || '').trim();
+    const room = body.room ? String(body.room).trim() : '';
+
+    if (!classId || !subjectId || !day || !startTime || !endTime) {
+      return res.status(400).json({ error: 'Class, subject, day, startTime, and endTime are required.' });
+    }
+    if (startTime >= endTime) {
+      return res.status(400).json({ error: 'End time must be later than start time.' });
+    }
+
+    try {
+      const [{ data: schRow }, { data: clsRow }, { data: existingSlotsRes }] = await Promise.all([
+        ctx.adminClient.from('schools').select('school_type').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('classes').select('id, data').eq('id', classId).eq('school_id', schoolId).maybeSingle(),
+        ctx.adminClient.from('timetables').select('id, data').eq('school_id', schoolId),
+      ]);
+
+      if (!clsRow) return res.status(404).json({ error: 'Class not found for this school.' });
+      const clsData = (clsRow.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      const resolvedDepartment =
+        normServerDept(body.department) ||
+        normServerDept(String(clsData.department || '')) ||
+        inferServerClassDept(String(clsData.name || ''), String(schRow?.school_type || ''));
+
+      const authCheck = await canManageDepartmentTimetable({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: ctx.user.email || '',
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: resolvedDepartment,
+      });
+
+      if (!authCheck.allowed) {
+        return res.status(403).json({
+          error: `Only Administrators or the Departmental Head for ${resolvedDepartment} can prepare timetables in this department.`,
+        });
+      }
+
+      const slotId = body.id ? String(body.id).trim() : '';
+      const overlap = (aStart: string, aEnd: string, bStart: string, bEnd: string) => aStart < bEnd && bStart < aEnd;
+      for (const row of existingSlotsRes || []) {
+        if (slotId && String(row.id) === slotId) continue;
+        const d = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+        if (String(d.day || '').trim().toLowerCase() !== day.toLowerCase()) continue;
+        if (!overlap(startTime, endTime, String(d.startTime || ''), String(d.endTime || ''))) continue;
+
+        if (
+          String(d.classId || '') === classId &&
+          String(d.arm || 'A').trim().toLowerCase() === arm.toLowerCase()
+        ) {
+          return res.status(409).json({
+            error: `Time conflict: ${String(clsData.name || 'Class')} (${arm}) already has a lesson from ${String(d.startTime)} to ${String(d.endTime)} on ${day}.`,
+          });
+        }
+        if (teacherId && String(d.teacherId || '') === teacherId) {
+          return res.status(409).json({
+            error: `Teacher conflict: Selected teacher is already scheduled from ${String(d.startTime)} to ${String(d.endTime)} on ${day}.`,
+          });
+        }
+      }
+
+      const finalId = slotId || genId('tt');
+      const slotPayload = {
+        id: finalId,
+        schoolId,
+        department: resolvedDepartment,
+        classId,
+        arm,
+        day,
+        startTime,
+        endTime,
+        subjectId,
+        teacherId,
+        ...(room ? { room } : {}),
+      };
+
+      if (slotId) {
+        const { error: updErr } = await ctx.adminClient
+          .from('timetables')
+          .update({ data: slotPayload })
+          .eq('id', slotId)
+          .eq('school_id', schoolId);
+        if (updErr) throw updErr;
+      } else {
+        const { error: insErr } = await ctx.adminClient.from('timetables').insert({
+          id: finalId,
+          school_id: schoolId,
+          data: slotPayload,
+        });
+        if (insErr) throw insErr;
+      }
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: slotId ? 'TIMETABLE_SLOT_UPDATED' : 'TIMETABLE_SLOT_CREATED',
+          entity: 'timetables',
+          recordId: finalId,
+          summary: `${authCheck.role || 'Staff'} scheduled ${day} ${startTime}-${endTime} for ${String(clsData.name || classId)} (${resolvedDepartment})`,
+        },
+      });
+
+      return res.json({ ok: true, slot: slotPayload });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save department timetable slot.',
+      });
+    }
+  });
+
+  app.delete('/api/schools/:schoolId/department-timetable/:slotId', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    const slotId = String(req.params.slotId || '').trim();
+    if (!schoolId || !slotId) return res.status(400).json({ error: 'schoolId and slotId are required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    try {
+      const { data: slotRow } = await ctx.adminClient
+        .from('timetables')
+        .select('id, data')
+        .eq('id', slotId)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+      if (!slotRow) return res.status(404).json({ error: 'Timetable slot not found.' });
+
+      const slotData = (slotRow.data && typeof slotRow.data === 'object' ? slotRow.data : {}) as Record<string, unknown>;
+      const [{ data: schRow }, { data: clsRow }] = await Promise.all([
+        ctx.adminClient.from('schools').select('school_type').eq('id', schoolId).maybeSingle(),
+        slotData.classId
+          ? ctx.adminClient.from('classes').select('id, data').eq('id', String(slotData.classId)).eq('school_id', schoolId).maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+      const clsData = (clsRow?.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      const resolvedDepartment =
+        normServerDept(String(slotData.department || '')) ||
+        normServerDept(String(clsData.department || '')) ||
+        inferServerClassDept(String(clsData.name || ''), String(schRow?.school_type || ''));
+
+      const authCheck = await canManageDepartmentTimetable({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: ctx.user.email || '',
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: resolvedDepartment,
+      });
+
+      if (!authCheck.allowed) {
+        return res.status(403).json({
+          error: `Only Administrators or the Departmental Head for ${resolvedDepartment} can remove periods in this department.`,
+        });
+      }
+
+      const { error: delErr } = await ctx.adminClient
+        .from('timetables')
+        .delete()
+        .eq('id', slotId)
+        .eq('school_id', schoolId);
+      if (delErr) throw delErr;
+
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete timetable slot.',
+      });
+    }
+  });
 }
+
+export async function settleSchoolFeePaymentOnServer(params: {
+  adminClient: NonNullable<ReturnType<typeof getSupabaseAdminClient>['client']>;
+  schoolId: string;
+  reference: string;
+  providerReference?: string;
+  nextStatus: 'verified' | 'failed';
+  gatewayMessage?: string;
+  actorUid?: string;
+  actorEmail?: string;
+}): Promise<{
+  settledNow: boolean;
+  payment?: Record<string, unknown>;
+  invoice?: Record<string, unknown>;
+}> {
+  const { adminClient, schoolId, reference, providerReference, nextStatus, gatewayMessage, actorUid, actorEmail } = params;
+  const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+
+  let { data: payRow } = await adminClient
+    .from('payments')
+    .select('id, student_id, reference, data')
+    .eq('school_id', schoolId)
+    .eq('reference', reference)
+    .maybeSingle();
+
+  if (!payRow && providerReference) {
+    const { data: allPays } = await adminClient
+      .from('payments')
+      .select('id, student_id, reference, data')
+      .eq('school_id', schoolId);
+    payRow =
+      (allPays || []).find((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return String(d.providerReference || '') === providerReference || String(r.reference || '') === reference;
+      }) || null;
+  }
+
+  if (!payRow) return { settledNow: false };
+
+  const curPay = (payRow.data && typeof payRow.data === 'object' ? payRow.data : {}) as Record<string, unknown>;
+  const curStatus = String(curPay.status || 'pending');
+  if (curStatus === 'verified' || curStatus === 'reversed') {
+    const { data: invRowExisting } = curPay.invoiceId
+      ? await adminClient
+          .from('invoices')
+          .select('id, data')
+          .eq('id', String(curPay.invoiceId))
+          .eq('school_id', schoolId)
+          .maybeSingle()
+      : { data: null };
+    return {
+      settledNow: false,
+      payment: { ...curPay, id: String(payRow.id) },
+      invoice: invRowExisting
+        ? { ...((invRowExisting.data || {}) as Record<string, unknown>), id: String(invRowExisting.id) }
+        : undefined,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedPay = {
+    ...curPay,
+    id: String(payRow.id),
+    status: nextStatus,
+    ...(gatewayMessage ? { gatewayReason: gatewayMessage } : {}),
+    ...(nextStatus === 'verified' ? { verifiedAt: nowIso } : {}),
+  };
+
+  await adminClient
+    .from('payments')
+    .update({ data: updatedPay, updated_at: nowIso })
+    .eq('id', String(payRow.id))
+    .eq('school_id', schoolId);
+
+  let updatedInv: Record<string, unknown> | undefined;
+  let settledNow = false;
+
+  if (nextStatus === 'verified' && curPay.invoiceId) {
+    const invId = String(curPay.invoiceId);
+    const { data: invRow } = await adminClient
+      .from('invoices')
+      .select('id, data')
+      .eq('id', invId)
+      .eq('school_id', schoolId)
+      .maybeSingle();
+
+    if (invRow) {
+      const invData = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
+      const payAmt = round2(Number(curPay.amount || 0));
+      const nextPaid = round2(Number(invData.paidAmount || 0) + payAmt);
+      const nextBalance = round2(Number(invData.totalAmount || 0) - nextPaid);
+      const nextInvStatus = nextBalance < 0 ? 'overpaid' : nextBalance === 0 ? 'paid' : 'partial';
+
+      updatedInv = {
+        ...invData,
+        id: String(invRow.id),
+        paidAmount: nextPaid,
+        balance: nextBalance,
+        status: nextInvStatus,
+      };
+
+      await adminClient
+        .from('invoices')
+        .update({ data: updatedInv, updated_at: nowIso })
+        .eq('id', invId)
+        .eq('school_id', schoolId);
+
+      const methodStr = String(curPay.method || 'Mobile Money');
+      const resolvedPool: ServerFeePool =
+        curPay.feePool === 'bus' || curPay.feePool === 'feeding' || curPay.feePool === 'academic'
+          ? curPay.feePool
+          : resolveServerInvoiceFeePool(invData);
+      const glMeta = getSegregatedLedgerAccounts(resolvedPool, methodStr);
+      await ensureSegregatedCoaAccounts(adminClient, schoolId);
+
+      const jrnId = `jrn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await adminClient.from('journal_entries').insert({
+        id: jrnId,
+        school_id: schoolId,
+        data: {
+          id: jrnId,
+          schoolId,
+          feePool: resolvedPool,
+          entryNumber: `JRN-${Date.now().toString().slice(-6)}`,
+          date: nowIso.slice(0, 10),
+          description: `Verified ${glMeta.poolLabel} payment ${reference} (${methodStr})`,
+          reference,
+          lines: [
+            { accountCode: glMeta.cashCode, accountName: glMeta.cashName, debit: payAmt, credit: 0 },
+            { accountCode: glMeta.receivableCode, accountName: glMeta.receivableName, debit: 0, credit: payAmt },
+          ],
+          createdBy: actorEmail || 'gateway_verification',
+          createdAt: nowIso,
+        },
+      });
+
+      await adminClient.from('audit_logs').insert({
+        id: `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        school_id: schoolId,
+        data: {
+          userUid: actorUid || 'gateway',
+          userEmail: actorEmail || 'gateway_verification',
+          action: 'PAYMENT_VERIFIED',
+          entity: 'payments',
+          recordId: String(payRow.id),
+          summary: `Verified ${methodStr} [${resolvedPool}] payment ${reference} (${payAmt}) and deducted from invoice ${String(invData.invoiceNumber || invId)}`,
+        },
+      });
+
+      settledNow = true;
+    }
+  }
+
+  return { settledNow, payment: updatedPay, invoice: updatedInv };
+}
+

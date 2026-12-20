@@ -20,11 +20,15 @@ import {
 } from '../services/edugapService';
 import type { PortalInvite, PublicInviteMeta, StaffApplication } from '../types/edugap';
 import { getInitials, readAndCompressImageFile } from '../lib/utils';
+import { PrivacyPolicyConsent } from './PrivacyPolicyConsent';
 import { Button, Card, Input, Select } from './ui/Primitives';
 
 interface StaffJoinPageProps {
   token: string;
   user: User | null;
+  privacyPolicyTitle?: string;
+  privacyPolicyText?: string;
+  privacyPolicyUpdatedAt?: string;
   onExitToHome: () => void;
   onSignedOut: () => Promise<void>;
 }
@@ -32,6 +36,9 @@ interface StaffJoinPageProps {
 export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
   token,
   user,
+  privacyPolicyTitle,
+  privacyPolicyText,
+  privacyPolicyUpdatedAt,
   onExitToHome,
   onSignedOut,
 }) => {
@@ -48,6 +55,8 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [awaitingVerification, setAwaitingVerification] = useState(false);
+  const [policyRead, setPolicyRead] = useState(false);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
 
   // Staff profile application form states
   const [submitting, setSubmitting] = useState(false);
@@ -169,6 +178,11 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
       }
 
       if (emailMode === 'signup') {
+        if (!policyRead || !policyAccepted) {
+          setAuthError('Please read and accept the EDUGAP Privacy Policy before creating an account.');
+          setAuthBusy(false);
+          return;
+        }
         const redirectTo =
           typeof window !== 'undefined'
             ? `${window.location.origin}/join-school/${encodeURIComponent(token)}`
@@ -322,12 +336,15 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
       return;
     }
 
+    const posLower = form.position.toLowerCase();
     const inferredRole: PortalInvite['role'] =
       form.employmentCategory === 'Non-Teaching'
         ? 'Non-Teaching Staff'
-        : form.position.toLowerCase().includes('class')
-          ? 'Class Teacher'
-          : 'Teacher';
+        : posLower.includes('head') || posLower.includes('hod') || posLower.includes('departmental')
+          ? 'Departmental Head'
+          : posLower.includes('class')
+            ? 'Class Teacher'
+            : 'Teacher';
 
     setSubmitting(true);
     try {
@@ -565,6 +582,21 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                       )}
                     </div>
 
+                    {emailMode === 'signup' && (
+                      <PrivacyPolicyConsent
+                        policyTitle={privacyPolicyTitle}
+                        policyText={privacyPolicyText}
+                        policyUpdatedAt={privacyPolicyUpdatedAt}
+                        hasRead={policyRead}
+                        accepted={policyAccepted}
+                        onMarkReadAndAccept={() => {
+                          setPolicyRead(true);
+                          setPolicyAccepted(true);
+                        }}
+                        onToggleAccept={(checked) => setPolicyAccepted(checked)}
+                      />
+                    )}
+
                     {authNotice && (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
                         {authNotice}
@@ -576,7 +608,10 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                       </div>
                     )}
 
-                    <Button type="submit" disabled={authBusy}>
+                    <Button
+                      type="submit"
+                      disabled={authBusy || (emailMode === 'signup' && (!policyRead || !policyAccepted))}
+                    >
                       {authBusy
                         ? 'Please wait...'
                         : emailMode === 'reset'
@@ -628,7 +663,7 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                           {form.fullName ? getInitials(form.fullName) : 'PHOTO'}
                         </div>
                       )}
-                      <div className="space-y-1.5 flex-1 min-w-[200px]">
+                      <div className="space-y-1.5 flex-1 min-w-0 w-full sm:min-w-[200px]">
                         <div className="font-semibold text-slate-900 dark:text-white">
                           Staff Passport / Profile Photograph {isFieldRequired('photoUrl') ? '*' : '(Optional)'}
                         </div>

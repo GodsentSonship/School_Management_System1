@@ -19,6 +19,7 @@ import {
 import { formatChildrenSummary, formatDate, getInitials, normalizePhoneKey } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
+import { ClockTimerBiometricPanel } from '../hr/ClockTimerBiometricPanel';
 
 interface CommunicationAttendanceModuleProps {
   mode: 'sms' | 'attendance';
@@ -30,6 +31,8 @@ interface CommunicationAttendanceModuleProps {
   attendance: AttendanceRecord[];
   smsLogs: SmsLog[];
   allowedTabs?: ('sms' | 'student_att' | 'staff_att' | 'qr')[];
+  canConfigureBiometrics?: boolean;
+  onSchoolUpdated?: (school: School) => void;
 }
 
 const SMS_TEMPLATES = [
@@ -50,6 +53,8 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
   attendance,
   smsLogs,
   allowedTabs,
+  canConfigureBiometrics = false,
+  onSchoolUpdated,
 }) => {
   const effectiveAllowedTabs = useMemo<('sms' | 'student_att' | 'staff_att' | 'qr')[]>(
     () =>
@@ -70,6 +75,13 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
   }, [effectiveAllowedTabs, tab]);
   const [notice, setNotice] = useState('');
   const [errorNotice, setErrorNotice] = useState('');
+  const [localStaffAtt, setLocalStaffAtt] = useState<AttendanceRecord[]>([]);
+  const mergedAttendance = useMemo(() => {
+    const byId = new Map<string, AttendanceRecord>();
+    attendance.forEach((a) => byId.set(a.id, a));
+    localStaffAtt.forEach((a) => byId.set(a.id, a));
+    return Array.from(byId.values());
+  }, [attendance, localStaffAtt]);
 
   // SMS State
   const [audience, setAudience] = useState<'all_parents' | 'teachers' | 'staff' | 'debtors' | 'class' | 'others'>('all_parents');
@@ -845,30 +857,67 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
       )}
 
       {tab === 'staff_att' && (
-        <Card className="p-6 space-y-4">
-          <h3 className="text-base font-semibold">Staff Daily Clock-In ({attDate})</h3>
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {employees.map((emp) => {
-              const rec = attendance.find((a) => a.type === 'staff' && a.targetId === emp.id && a.date === attDate);
-              return (
-                <div key={emp.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                  <div>
-                    <div className="font-medium">{emp.fullName}</div>
-                    <div className="text-xs text-slate-500">{emp.roleTitle} · {rec ? `${rec.status} at ${rec.clockInTime}` : 'Not clocked in'}</div>
+        <div className="space-y-6">
+          <ClockTimerBiometricPanel
+            school={school}
+            employees={employees}
+            attendance={mergedAttendance}
+            isHrOrAdmin={canConfigureBiometrics}
+            onSchoolUpdated={onSchoolUpdated}
+            onAttendanceRecorded={(rec) =>
+              setLocalStaffAtt((prev) => [rec, ...prev.filter((r) => r.id !== rec.id)])
+            }
+          />
+
+          <Card className="p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold">Manual Staff Attendance Register ({attDate})</h3>
+                <p className="text-xs text-slate-500">
+                  Biometric terminal and Clock Timer punches sync automatically into this register.
+                </p>
+              </div>
+              <Input type="date" className="w-40" value={attDate} onChange={(e) => setAttDate(e.target.value)} />
+            </div>
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {employees.map((emp) => {
+                const rec = mergedAttendance.find((a) => a.type === 'staff' && a.targetId === emp.id && a.date === attDate);
+                return (
+                  <div key={emp.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{emp.fullName}</span>
+                        {rec?.clockSource && (
+                          <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#1F4E79] dark:bg-sky-950/60 dark:text-sky-300">
+                            {rec.clockSource === 'biometric_terminal'
+                              ? rec.deviceId || 'Biometric'
+                              : rec.clockSource === 'clock_timer'
+                                ? 'Clock Timer'
+                                : 'Manual'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {emp.roleTitle} ·{' '}
+                        {rec
+                          ? `${rec.status} · In ${rec.clockInTime || '—'}${rec.clockOutTime ? ` · Out ${rec.clockOutTime}` : ''}`
+                          : 'Not clocked in'}
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant={rec?.status === 'present' ? 'primary' : 'outline'} onClick={() => markStaffAttendance(emp, 'present')}>
+                        Clock In Present
+                      </Button>
+                      <Button size="sm" variant={rec?.status === 'late' ? 'gold' : 'outline'} onClick={() => markStaffAttendance(emp, 'late')}>
+                        Mark Late
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button size="sm" variant={rec?.status === 'present' ? 'primary' : 'outline'} onClick={() => markStaffAttendance(emp, 'present')}>
-                      Clock In Present
-                    </Button>
-                    <Button size="sm" variant={rec?.status === 'late' ? 'gold' : 'outline'} onClick={() => markStaffAttendance(emp, 'late')}>
-                      Mark Late
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
+                );
+              })}
+            </div>
+          </Card>
+        </div>
       )}
 
       {tab === 'qr' && (

@@ -11,20 +11,31 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertCircle,
+  Award,
   Bell,
   BookMarked,
   BookOpen,
+  Calendar,
+  CheckCircle2,
   ClipboardList,
-  Coins,
-  CreditCard,
   Eye,
   FileDown,
+  FileText,
   GraduationCap,
+  Hash,
+  HeartPulse,
+  Home,
+  Laptop,
+  Megaphone,
   MessageSquare,
+  MessagesSquare,
   Printer,
+  Receipt,
   Search,
   TrendingDown,
   TrendingUp,
+  User,
   UserCheck,
 } from 'lucide-react';
 import type {
@@ -33,6 +44,7 @@ import type {
   AttendanceRecord,
   ClassRoom,
   Exam,
+  FeeStructure,
   Invoice,
   LearningMaterial,
   ParentComplaint,
@@ -46,9 +58,11 @@ import type {
   Term,
 } from '../../types/edugap';
 import { downloadInvoicePdf, downloadReceiptPdf, downloadReportCardPdf } from '../../lib/pdfService';
+import { computeStudentFeeBillSummary } from '../../lib/feeScheduleUtils';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, formatMoney, getInitials } from '../../lib/utils';
 import { Button, Card, Input, Select } from '../ui/Primitives';
+import { ReceiptPreviewModal } from '../modals/ReceiptPreviewModal';
 
 export type ParentPortalTab =
   | 'overview'
@@ -77,6 +91,7 @@ interface ParentDashboardOverviewProps {
   wardContext: ParentWardContextPayload | null;
   academicYears: AcademicYear[];
   terms: Term[];
+  feeStructures?: FeeStructure[];
   isStrictScoped: boolean;
   onSelectStudent: (studentId: string) => void;
   onOpenReportModal: (studentId: string, examId?: string, autoPrint?: boolean) => void;
@@ -115,6 +130,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
   wardContext,
   academicYears,
   terms,
+  feeStructures = [],
   isStrictScoped,
   onSelectStudent,
   onOpenReportModal,
@@ -123,10 +139,21 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
 }) => {
   const [chartView, setChartView] = useState<'trend' | 'subjects'>('trend');
   const [finSearchRef, setFinSearchRef] = useState('');
+  const [finSearchDate, setFinSearchDate] = useState('');
   const [finFilterStatus, setFinFilterStatus] = useState<'all' | 'Paid' | 'Due'>('all');
+  const [previewReceiptTarget, setPreviewReceiptTarget] = useState<{
+    payment: PaymentRecord;
+    invoice?: Invoice;
+    student?: Student;
+  } | null>(null);
 
   const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+
+  const effectiveFeeStructures = useMemo(
+    () => (feeStructures.length > 0 ? feeStructures : wardContext?.feeStructures || []),
+    [feeStructures, wardContext?.feeStructures]
+  );
 
   const publishedExams = useMemo(() => {
     const visible = isStrictScoped
@@ -148,23 +175,39 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
     );
   };
 
-  // KPI computations across parent's linked wards
+  // KPI computations across parent's linked wards (Fee Structure Termly Bill + Previous Arrears - Paid)
+  const wardBills = useMemo(
+    () =>
+      scopedStudents.map((stu) =>
+        computeStudentFeeBillSummary({
+          school,
+          student: stu,
+          feeStructures: effectiveFeeStructures,
+          invoices,
+          payments,
+          classes,
+          currentTermId: terms[0]?.id || school.activeTermId,
+          currentAcademicYearId: academicYears[0]?.id || school.activeAcademicYearId,
+        })
+      ),
+    [scopedStudents, school, effectiveFeeStructures, invoices, payments, classes, terms, academicYears]
+  );
+
   const totalDueFees = useMemo(
-    () => invoices.reduce((sum, inv) => sum + Math.max(0, Number(inv.balance || 0)), 0),
-    [invoices]
+    () => wardBills.reduce((sum, b) => sum + Math.max(0, b.netBalanceDue), 0),
+    [wardBills]
   );
   const unpaidInvoicesCount = useMemo(
     () => invoices.filter((inv) => Number(inv.balance || 0) > 0).length,
     [invoices]
   );
-  const totalPaidFees = useMemo(
-    () =>
-      payments
-        .filter((p) => p.status !== 'failed' && p.status !== 'reversed')
-        .reduce((sum, p) => sum + Number(p.amount || 0), 0) ||
-      invoices.reduce((sum, inv) => sum + Number(inv.paidAmount || 0), 0),
-    [payments, invoices]
-  );
+  const totalPaidFees = useMemo(() => {
+    const paySum = payments
+      .filter((p) => p.status === 'verified')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const invPaid = invoices.reduce((sum, inv) => sum + Number(inv.paidAmount || 0), 0);
+    return Math.max(paySum, invPaid);
+  }, [payments, invoices]);
 
   const wardClassIds = useMemo(
     () => new Set(scopedStudents.map((s) => s.classId).filter(Boolean)),
@@ -238,6 +281,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
   const noticeItems = useMemo(() => {
     const items: {
       id: string;
+      kind: 'notice' | 'welfare' | 'reply';
       date: string;
       author: string;
       authorColor: string;
@@ -248,6 +292,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
     notifications.forEach((n) => {
       items.push({
         id: `notif-${n.id}`,
+        kind: 'notice',
         date: n.createdAt,
         author: n.category || 'School Notice',
         authorColor: 'text-sky-700 dark:text-sky-400',
@@ -259,6 +304,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
     (wardContext?.wardWelfare || []).forEach((w) => {
       items.push({
         id: `welfare-${w.id}`,
+        kind: 'welfare',
         date: w.date,
         author: `${w.recordType} · ${w.studentName}`,
         authorColor: 'text-amber-700 dark:text-amber-400',
@@ -276,6 +322,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             : 'Admin Reply';
         items.push({
           id: `reply-${c.id}`,
+          kind: 'reply',
           date: c.resolvedAt || c.createdAt,
           author: `${sender} · ${c.studentName}`,
           authorColor: 'text-emerald-700 dark:text-emerald-400',
@@ -330,18 +377,29 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
     });
 
     const query = finSearchRef.trim().toLowerCase();
+    const dateQuery = finSearchDate.trim().toLowerCase();
     return list
       .filter((row) => {
         if (finFilterStatus !== 'all' && row.status !== finFilterStatus) return false;
-        if (!query) return true;
-        return (
-          row.refNo.toLowerCase().includes(query) ||
-          row.label.toLowerCase().includes(query) ||
-          row.studentName.toLowerCase().includes(query)
-        );
+        if (
+          query &&
+          !row.refNo.toLowerCase().includes(query) &&
+          !row.label.toLowerCase().includes(query) &&
+          !row.studentName.toLowerCase().includes(query)
+        ) {
+          return false;
+        }
+        if (
+          dateQuery &&
+          !String(row.dateIso || '').toLowerCase().includes(dateQuery) &&
+          !formatDate(row.dateIso).toLowerCase().includes(dateQuery)
+        ) {
+          return false;
+        }
+        return true;
       })
       .sort((a, b) => new Date(b.dateIso || 0).getTime() - new Date(a.dateIso || 0).getTime());
-  }, [scopedStudents, invoices, payments, finSearchRef, finFilterStatus]);
+  }, [scopedStudents, invoices, payments, finSearchRef, finSearchDate, finFilterStatus]);
 
   return (
     <div className="space-y-6">
@@ -362,21 +420,23 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                 key={ward.id}
                 className={`overflow-hidden transition-all ${
                   isSelected
-                    ? 'ring-2 ring-[#0b3a75] dark:ring-amber-400 border-[#0b3a75]/40'
-                    : 'hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'ring-2 ring-rose-500 dark:ring-rose-400 border-rose-500/40'
+                    : 'hover:border-slate-300 dark:hover:border-white/20'
                 }`}
               >
                 <div
                   onClick={() => onSelectStudent(ward.id)}
-                  className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/80 cursor-pointer"
+                  className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-5 py-3 dark:border-white/10 dark:bg-[#150b14] cursor-pointer"
                 >
                   <div className="flex items-center gap-2 min-w-0">
+                    <User className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
                     <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
                       My Ward {String(idx + 1).padStart(2, '0')}
                     </h3>
                     {isSelected && (
-                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                        · Active View
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        <span>Active</span>
                       </span>
                     )}
                   </div>
@@ -387,15 +447,15 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                       onSelectStudent(ward.id);
                       onNavigateTab('wards');
                     }}
-                    className="text-xs font-semibold text-[#0b3a75] hover:underline dark:text-sky-400 cursor-pointer whitespace-nowrap"
+                    className="text-xs font-semibold text-rose-600 hover:underline dark:text-rose-400 cursor-pointer whitespace-nowrap"
                   >
                     Full Profile →
                   </button>
                 </div>
 
                 <div className="p-5 flex flex-col sm:flex-row gap-5">
-                  {/* Avatar & 4 Crisp Action Buttons matching mockup */}
-                  <div className="flex flex-col items-center sm:items-start gap-3 shrink-0">
+                  {/* Avatar & 4 Crisp Action Buttons with Clear Captions */}
+                  <div className="flex flex-col items-center sm:items-start gap-2 shrink-0">
                     {ward.photoUrl ? (
                       <img
                         src={ward.photoUrl}
@@ -425,9 +485,9 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                           onSelectStudent(ward.id);
                           onOpenReportModal(ward.id, latestPublishedExam?.id, false);
                         }}
-                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#0b3a75] hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-600 hover:text-white dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100 transition-colors cursor-pointer"
                       >
-                        <Eye className="h-3.5 w-3.5" />
+                        <Award className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
@@ -436,7 +496,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                           onSelectStudent(ward.id);
                           onOpenReportModal(ward.id, latestPublishedExam?.id, true);
                         }}
-                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#0b3a75] hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-600 hover:text-white dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100 transition-colors cursor-pointer"
                       >
                         <Printer className="h-3.5 w-3.5" />
                       </button>
@@ -456,12 +516,21 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                               marks: wardMarks,
                               subjects,
                               attendanceSummary: computeStudentAttendanceSummary(attendance, ward.id),
+                              feeStructures: effectiveFeeStructures,
+                              invoices,
+                              payments,
+                              classes,
+                              currentTermId: latestPublishedExam.termId || terms[0]?.id || school.activeTermId,
+                              currentAcademicYearId:
+                                latestPublishedExam.academicYearId ||
+                                academicYears[0]?.id ||
+                                school.activeAcademicYearId,
                             });
                           } else {
                             onNavigateTab('academics');
                           }
                         }}
-                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#0b3a75] hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-600 hover:text-white dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100 transition-colors cursor-pointer"
                       >
                         <FileDown className="h-3.5 w-3.5" />
                       </button>
@@ -476,50 +545,77 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                             onNavigateTab('messages');
                           }
                         }}
-                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-600 hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                        className="flex h-8 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-rose-600 hover:text-white dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100 transition-colors cursor-pointer"
                       >
                         <MessageSquare className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                    <div className="grid grid-cols-4 gap-1.5 w-32 text-center text-[9px] font-medium text-slate-500">
+                      <span>Report</span>
+                      <span>Print</span>
+                      <span>PDF</span>
+                      <span>Chat</span>
+                    </div>
                   </div>
 
-                  {/* Structured Ward Details Table */}
+                  {/* Structured Ward Details Table with Explanatory Icons */}
                   <div className="flex-1 min-w-0 text-xs">
                     <dl className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Name</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Name</span>
+                        </dt>
                         <dd className="font-semibold text-slate-950 dark:text-white text-right truncate">
                           {ward.firstName} {ward.lastName}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Gender</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <UserCheck className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Gender</span>
+                        </dt>
                         <dd className="font-medium text-slate-800 dark:text-slate-200">{ward.gender}</dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Student ID</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <Hash className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Student ID</span>
+                        </dt>
                         <dd className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {ward.studentIdCode}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Admission Date</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Admission Date</span>
+                        </dt>
                         <dd className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                           {ward.admissionDate ? formatDate(ward.admissionDate) : '—'}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Class &amp; Section</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <GraduationCap className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Class &amp; Section</span>
+                        </dt>
                         <dd className="font-semibold text-slate-900 dark:text-white">
                           {clsName} ({ward.classArm || 'A'})
                         </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Residency</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <Home className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Residency</span>
+                        </dt>
                         <dd className="font-medium text-slate-800 dark:text-slate-200">{ward.boardingStatus}</dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 py-1.5">
-                        <dt className="text-slate-500">Class Teacher</dt>
+                        <dt className="flex items-center gap-1.5 text-slate-500">
+                          <BookOpen className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span>Class Teacher</span>
+                        </dt>
                         <dd className="text-right min-w-0">
                           {homeroomTeacher ? (
                             <button
@@ -528,7 +624,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                                 onSelectStudent(ward.id);
                                 onNavigateTab('teachers');
                               }}
-                              className="font-semibold text-[#0b3a75] hover:underline dark:text-sky-400 cursor-pointer truncate max-w-[160px]"
+                              className="font-semibold text-rose-600 hover:underline dark:text-rose-400 cursor-pointer truncate max-w-[160px]"
                             >
                               {homeroomTeacher.fullName}
                             </button>
@@ -553,85 +649,100 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             );
           })}
 
-          {/* Learning & Book Readiness Summary Card (replaces mockup dummy social boxes with real school actions) */}
-          <Card className="p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <BookMarked className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <span>Ward Learning &amp; Preparation</span>
-              </h3>
-              <span className="text-[11px] font-medium text-slate-500">
-                {activeStudent.firstName} {activeStudent.lastName}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigateTab('assignments')}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-800/40 transition-colors cursor-pointer space-y-1"
-              >
-                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
-                  <ClipboardList className="h-4 w-4" />
-                  <span className="font-mono text-lg font-bold tabular-nums">
-                    {learningMaterials.filter((m) => !m.classId || m.classId === activeStudent.classId).length}
-                  </span>
+          {/* 2x2 Colored Metric Tiles matching mockup bottom-left grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('assignments')}
+              className="flex items-center justify-between gap-3 rounded-lg bg-[#4e69a2] px-5 py-4 text-white shadow-xs hover:brightness-105 transition-all cursor-pointer text-left"
+            >
+              <div className="min-w-0">
+                <Laptop className="h-5 w-5 mb-1.5 opacity-95" />
+                <div className="text-xs font-semibold text-white leading-snug">
+                  Online Class &amp; Tasks
                 </div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Assignments &amp; Online Class
+                <div className="text-[11px] text-white/80 mt-0.5 truncate">
+                  Lessons &amp; homework
                 </div>
-                <div className="text-[11px] text-slate-500">Homework, online rooms &amp; PDFs</div>
-              </button>
+              </div>
+              <div className="flex items-center gap-3.5 shrink-0">
+                <span className="h-10 w-px bg-white/30" aria-hidden="true" />
+                <span className="font-display text-2xl font-bold tabular-nums">
+                  {learningMaterials
+                    .filter((m) => !m.classId || m.classId === activeStudent.classId)
+                    .length.toLocaleString()}
+                </span>
+              </div>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => onNavigateTab('books')}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-sky-500 hover:bg-sky-50/50 dark:border-slate-800 dark:bg-slate-800/40 transition-colors cursor-pointer space-y-1"
-              >
-                <div className="flex items-center justify-between text-sky-700 dark:text-sky-400">
-                  <BookOpen className="h-4 w-4" />
-                  <span className="font-mono text-lg font-bold tabular-nums">{activeWardBooksCount}</span>
-                </div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('books')}
+              className="flex items-center justify-between gap-3 rounded-lg bg-[#1da1f2] px-5 py-4 text-white shadow-xs hover:brightness-105 transition-all cursor-pointer text-left"
+            >
+              <div className="min-w-0">
+                <BookMarked className="h-5 w-5 mb-1.5 opacity-95" />
+                <div className="text-xs font-semibold text-white leading-snug">
                   Required Book List
                 </div>
-                <div className="text-[11px] text-slate-500">School textbooks for term</div>
-              </button>
+                <div className="text-[11px] text-white/80 mt-0.5 truncate">
+                  Assigned textbooks
+                </div>
+              </div>
+              <div className="flex items-center gap-3.5 shrink-0">
+                <span className="h-10 w-px bg-white/30" aria-hidden="true" />
+                <span className="font-display text-2xl font-bold tabular-nums">
+                  {activeWardBooksCount.toLocaleString()}
+                </span>
+              </div>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => onNavigateTab('teachers')}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-indigo-500 hover:bg-indigo-50/50 dark:border-slate-800 dark:bg-slate-800/40 transition-colors cursor-pointer space-y-1"
-              >
-                <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-400">
-                  <UserCheck className="h-4 w-4" />
-                  <span className="font-mono text-lg font-bold tabular-nums">
-                    {(wardContext?.wardTeachers || []).length}
-                  </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('teachers')}
+              className="flex items-center justify-between gap-3 rounded-lg bg-[#dd4b39] px-5 py-4 text-white shadow-xs hover:brightness-105 transition-all cursor-pointer text-left"
+            >
+              <div className="min-w-0">
+                <UserCheck className="h-5 w-5 mb-1.5 opacity-95" />
+                <div className="text-xs font-semibold text-white leading-snug">
+                  Class Teachers
                 </div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Class &amp; Subject Teachers
+                <div className="text-[11px] text-white/80 mt-0.5 truncate">
+                  Subject &amp; homeroom staff
                 </div>
-                <div className="text-[11px] text-slate-500">View &amp; message educators</div>
-              </button>
+              </div>
+              <div className="flex items-center gap-3.5 shrink-0">
+                <span className="h-10 w-px bg-white/30" aria-hidden="true" />
+                <span className="font-display text-2xl font-bold tabular-nums">
+                  {(wardContext?.wardTeachers || []).length.toLocaleString()}
+                </span>
+              </div>
+            </button>
 
-              <button
-                type="button"
-                onClick={() =>
-                  onQuickMessage ? onQuickMessage('admin') : onNavigateTab('messages')
-                }
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left hover:border-amber-500 hover:bg-amber-50/50 dark:border-slate-800 dark:bg-slate-800/40 transition-colors cursor-pointer space-y-1"
-              >
-                <div className="flex items-center justify-between text-amber-700 dark:text-amber-400">
-                  <MessageSquare className="h-4 w-4" />
-                  <span className="font-mono text-lg font-bold tabular-nums">{complaints.length}</span>
+            <button
+              type="button"
+              onClick={() =>
+                onQuickMessage ? onQuickMessage('admin') : onNavigateTab('messages')
+              }
+              className="flex items-center justify-between gap-3 rounded-lg bg-[#0277bd] px-5 py-4 text-white shadow-xs hover:brightness-105 transition-all cursor-pointer text-left"
+            >
+              <div className="min-w-0">
+                <MessagesSquare className="h-5 w-5 mb-1.5 opacity-95" />
+                <div className="text-xs font-semibold text-white leading-snug">
+                  Messages &amp; Replies
                 </div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Message Teacher / Admin
+                <div className="text-[11px] text-white/80 mt-0.5 truncate">
+                  Teacher &amp; admin inbox
                 </div>
-                <div className="text-[11px] text-slate-500">Direct messages &amp; replies</div>
-              </button>
-            </div>
-          </Card>
+              </div>
+              <div className="flex items-center gap-3.5 shrink-0">
+                <span className="h-10 w-px bg-white/30" aria-hidden="true" />
+                <span className="font-display text-2xl font-bold tabular-nums">
+                  {complaints.length.toLocaleString()}
+                </span>
+              </div>
+            </button>
+          </div>
         </div>
 
         {/* RIGHT COLUMN (2x2 Colored-Block KPIs + Academic Improvement Chart + Notice Board + Financial Reports Table) */}
@@ -641,17 +752,18 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             <button
               type="button"
               onClick={() => onNavigateTab('financials')}
-              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-rose-300 transition-colors dark:border-slate-800 dark:bg-slate-900 cursor-pointer"
+              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-rose-400 transition-colors dark:border-white/10 dark:bg-[#190f18] cursor-pointer"
             >
-              <div className="flex w-24 shrink-0 items-center justify-center bg-[#ef4444] text-white">
-                <Coins className="h-7 w-7" />
+              <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1 bg-[#ff3b30] text-white">
+                <AlertCircle className="h-6 w-6" />
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">Balance</span>
               </div>
               <div className="flex-1 px-5 py-4 min-w-0">
                 <div className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white truncate">
                   {formatMoney(totalDueFees, school.currency)}
                 </div>
-                <div className="text-xs font-medium text-slate-500 mt-0.5">
-                  Due Fees ({unpaidInvoicesCount} unpaid)
+                <div className="text-xs font-medium text-slate-500 dark:text-rose-200/60 mt-0.5">
+                  Due Fees ({unpaidInvoicesCount} unpaid bill{unpaidInvoicesCount === 1 ? '' : 's'})
                 </div>
               </div>
             </button>
@@ -659,16 +771,17 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             <button
               type="button"
               onClick={() => onNavigateTab('assignments')}
-              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-emerald-300 transition-colors dark:border-slate-800 dark:bg-slate-900 cursor-pointer"
+              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-emerald-400 transition-colors dark:border-white/10 dark:bg-[#190f18] cursor-pointer"
             >
-              <div className="flex w-24 shrink-0 items-center justify-center bg-[#22c55e] text-white">
-                <ClipboardList className="h-7 w-7" />
+              <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1 bg-[#6cc538] text-white">
+                <ClipboardList className="h-6 w-6" />
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">Homework</span>
               </div>
               <div className="flex-1 px-5 py-4 min-w-0">
                 <div className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
                   {String(activeAssignments.length).padStart(2, '0')}
                 </div>
-                <div className="text-xs font-medium text-slate-500 mt-0.5">
+                <div className="text-xs font-medium text-slate-500 dark:text-rose-200/60 mt-0.5">
                   Assignments &amp; Online Class
                 </div>
               </div>
@@ -677,22 +790,23 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             <button
               type="button"
               onClick={() => onNavigateTab('academics')}
-              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-sky-300 transition-colors dark:border-slate-800 dark:bg-slate-900 cursor-pointer"
+              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-sky-400 transition-colors dark:border-white/10 dark:bg-[#190f18] cursor-pointer"
             >
-              <div className="flex w-24 shrink-0 items-center justify-center bg-[#0ea5e9] text-white">
-                <GraduationCap className="h-7 w-7" />
+              <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1 bg-[#1e90ff] text-white">
+                <GraduationCap className="h-6 w-6" />
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">Exams</span>
               </div>
               <div className="flex-1 px-5 py-4 min-w-0">
                 <div className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
                   {String(publishedExams.length).padStart(2, '0')}
                   {latestAvg !== null && (
-                    <span className="ml-2 text-sm font-semibold text-sky-700 dark:text-sky-400">
+                    <span className="ml-2 text-sm font-semibold text-rose-600 dark:text-rose-400">
                       ({latestAvg}%)
                     </span>
                   )}
                 </div>
-                <div className="text-xs font-medium text-slate-500 mt-0.5">
-                  Results Published
+                <div className="text-xs font-medium text-slate-500 dark:text-rose-200/60 mt-0.5">
+                  Results Published {latestAvg !== null ? '· Latest average' : ''}
                 </div>
               </div>
             </button>
@@ -700,17 +814,18 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             <button
               type="button"
               onClick={() => onNavigateTab('financials')}
-              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-cyan-300 transition-colors dark:border-slate-800 dark:bg-slate-900 cursor-pointer"
+              className="group flex items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs hover:border-cyan-400 transition-colors dark:border-white/10 dark:bg-[#190f18] cursor-pointer"
             >
-              <div className="flex w-24 shrink-0 items-center justify-center bg-[#06b6d4] text-white">
-                <CreditCard className="h-7 w-7" />
+              <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1 bg-[#17c3b2] text-white">
+                <Receipt className="h-6 w-6" />
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">Receipts</span>
               </div>
               <div className="flex-1 px-5 py-4 min-w-0">
                 <div className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white truncate">
                   {formatMoney(totalPaidFees, school.currency)}
                 </div>
-                <div className="text-xs font-medium text-slate-500 mt-0.5">
-                  Total Fees Paid
+                <div className="text-xs font-medium text-slate-500 dark:text-rose-200/60 mt-0.5">
+                  Total Fees Paid ({payments.length} receipt{payments.length === 1 ? '' : 's'})
                 </div>
               </div>
             </button>
@@ -721,6 +836,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
                   <h3 className="text-sm font-bold text-slate-950 dark:text-white">
                     Academic Progress &amp; Improvement · {activeStudent.firstName} {activeStudent.lastName}
                   </h3>
@@ -750,14 +866,14 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-[#120911]">
                 <button
                   type="button"
                   onClick={() => setChartView('trend')}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                     chartView === 'trend'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-300'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-[#2a1728] dark:text-white'
+                      : 'text-slate-600 dark:text-rose-200/60'
                   }`}
                 >
                   Term Trend
@@ -767,8 +883,8 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                   onClick={() => setChartView('subjects')}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                     chartView === 'subjects'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-300'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-[#2a1728] dark:text-white'
+                      : 'text-slate-600 dark:text-rose-200/60'
                   }`}
                 >
                   By Subject
@@ -777,7 +893,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             </div>
 
             {examTrendData.length === 0 && subjectChartData.length === 0 ? (
-              <div className="h-52 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center px-4">
+              <div className="h-52 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-white/15 text-center px-4">
                 <GraduationCap className="h-7 w-7 text-slate-400 mb-2" />
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   No published examination results available for {activeStudent.firstName} yet.
@@ -792,14 +908,21 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                   <AreaChart data={examTrendData} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
                     <defs>
                       <linearGradient id="parentAcademicArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.28} />
-                        <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0.02} />
+                        <stop offset="5%" stopColor="#ec4899" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#ec4899" stopOpacity={0.02} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.08} vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#9ca3af' }} unit="%" axisLine={false} tickLine={false} />
                     <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#190f18',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        borderRadius: '12px',
+                        color: '#fff',
+                        fontSize: '12px',
+                      }}
                       formatter={(val) => [`${Number(val ?? 0).toFixed(1)}%`, 'Overall Average']}
                       labelFormatter={(_label, payload) =>
                         String(payload?.[0]?.payload?.fullTitle || _label || '')
@@ -808,10 +931,10 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                     <Area
                       type="monotone"
                       dataKey="average"
-                      stroke="#0284c7"
+                      stroke="#f472b6"
                       strokeWidth={2.5}
                       fill="url(#parentAcademicArea)"
-                      dot={{ r: 4, fill: '#0284c7', strokeWidth: 2, stroke: '#ffffff' }}
+                      dot={{ r: 4, fill: '#ec4899', strokeWidth: 2, stroke: '#ffffff' }}
                       activeDot={{ r: 6 }}
                     />
                   </AreaChart>
@@ -821,16 +944,23 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={subjectChartData} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="subject" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.08} vertical={false} />
+                    <XAxis dataKey="subject" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#9ca3af' }} unit="%" axisLine={false} tickLine={false} />
                     <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#190f18',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        borderRadius: '12px',
+                        color: '#fff',
+                        fontSize: '12px',
+                      }}
                       formatter={(val) => [`${Number(val ?? 0).toFixed(1)}%`, 'Score']}
                       labelFormatter={(_label, payload) =>
                         String(payload?.[0]?.payload?.fullSubject || _label || '')
                       }
                     />
-                    <Bar dataKey="score" fill="#0b3a75" radius={[6, 6, 0, 0]} maxBarSize={36} />
+                    <Bar dataKey="score" fill="#ec4899" radius={[6, 6, 0, 0]} maxBarSize={36} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -839,7 +969,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
 
           {/* Notice Board Card matching mockup */}
           <Card className="p-5 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-white/10">
               <div className="flex items-center gap-2">
                 <Bell className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 <h3 className="text-sm font-bold text-slate-950 dark:text-white">Notice Board</h3>
@@ -855,7 +985,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                       else onNavigateTab('messages');
                     }}
                   >
-                    Message Teacher
+                    <MessageSquare className="h-3.5 w-3.5" /> Message Teacher
                   </Button>
                 )}
                 <Button
@@ -865,7 +995,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                     onQuickMessage ? onQuickMessage('admin') : onNavigateTab('messages')
                   }
                 >
-                  Message Admin
+                  <MessagesSquare className="h-3.5 w-3.5" /> Message Admin
                 </Button>
               </div>
             </div>
@@ -878,14 +1008,22 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto pr-1">
                 {noticeItems.map((item) => (
                   <div key={item.id} className="py-3 space-y-1 text-xs">
-                    <div className="text-[11px] font-mono text-slate-400">
-                      {item.date ? formatDate(item.date) : 'Recent'}
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                      <Calendar className="h-3 w-3 shrink-0" />
+                      <span>{item.date ? formatDate(item.date) : 'Recent'}</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.kind === 'welfare' ? (
+                        <HeartPulse className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      ) : item.kind === 'reply' ? (
+                        <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <Megaphone className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      )}
                       <span className={`font-semibold ${item.authorColor}`}>{item.author}</span>
                       <span className="font-semibold text-slate-900 dark:text-white">· {item.title}</span>
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{item.body}</p>
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed pl-5">{item.body}</p>
                   </div>
                 ))}
               </div>
@@ -895,28 +1033,44 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
           {/* Financial Reports Table (Searchable Invoices & Receipts matching mockup) */}
           <Card className="p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                Financial Reports (Invoices &amp; Receipts)
-              </h3>
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Financial Reports (Invoices &amp; Receipts)
+                </h3>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
                   <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <Input
-                    className="h-8 w-44 pl-8 text-xs"
-                    placeholder="Search ID or fee..."
+                    className="h-8 w-36 rounded-full pl-8 text-xs"
+                    placeholder="Search by ID ..."
                     value={finSearchRef}
                     onChange={(e) => setFinSearchRef(e.target.value)}
                   />
                 </div>
+                <Input
+                  className="h-8 w-32 rounded-full text-xs"
+                  placeholder="Search by Date ..."
+                  value={finSearchDate}
+                  onChange={(e) => setFinSearchDate(e.target.value)}
+                />
                 <Select
-                  className="h-8 w-28 text-xs"
+                  className="h-8 w-24 text-xs"
                   value={finFilterStatus}
                   onChange={(e) => setFinFilterStatus(e.target.value as 'all' | 'Paid' | 'Due')}
                 >
-                  <option value="all">All Status</option>
+                  <option value="all">All</option>
                   <option value="Due">Due</option>
                   <option value="Paid">Paid</option>
                 </Select>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('financials')}
+                  className="inline-flex h-8 items-center gap-1 rounded-full bg-rose-600 px-3.5 text-[11px] font-bold uppercase tracking-wide text-white hover:bg-rose-500 cursor-pointer whitespace-nowrap"
+                >
+                  Full Ledger
+                </button>
               </div>
             </div>
 
@@ -928,7 +1082,7 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
               <div className="overflow-x-auto max-h-64">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <tr className="border-b border-slate-200 dark:border-white/10 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-rose-200/55">
                       <th className="py-2 pr-3">ID No</th>
                       <th className="py-2 pr-3">Description</th>
                       <th className="py-2 pr-3">Ward</th>
@@ -938,16 +1092,23 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                       <th className="py-2 text-right">PDF</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                     {financialRows.slice(0, 12).map((row) => {
                       const stu = scopedStudents.find((s) => s.id === row.studentId) || activeStudent;
                       return (
-                        <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]">
                           <td className="py-2.5 pr-3 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                             {row.refNo}
                           </td>
-                          <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300 max-w-[160px] truncate">
-                            {row.label}
+                          <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300 max-w-[175px]">
+                            <span className="inline-flex items-center gap-1.5 truncate max-w-full">
+                              {row.kind === 'payment' ? (
+                                <Receipt className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : (
+                                <FileText className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              )}
+                              <span className="truncate">{row.label}</span>
+                            </span>
                           </td>
                           <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {row.studentName}
@@ -957,35 +1118,58 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                           </td>
                           <td className="py-2.5 pr-3 whitespace-nowrap">
                             <span
-                              className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white ${
                                 row.status === 'Paid'
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                  ? 'bg-[#6cc538]'
+                                  : 'bg-[#ff3b30]'
                               }`}
                             >
-                              {row.status}
+                              {row.status === 'Paid' ? (
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <AlertCircle className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>{row.status}</span>
                             </span>
                           </td>
                           <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                             {row.dateIso ? formatDate(row.dateIso) : '—'}
                           </td>
-                          <td className="py-2.5 text-right whitespace-nowrap">
+                          <td className="py-2.5 text-right whitespace-nowrap space-x-1">
                             {row.kind === 'invoice' && row.invoice ? (
                               <Button
                                 size="sm"
                                 variant="ghost"
+                                title="Download Invoice PDF"
                                 onClick={() => downloadInvoicePdf(school, row.invoice!, stu)}
                               >
                                 <FileDown className="h-3.5 w-3.5" />
                               </Button>
                             ) : row.payment ? (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => downloadReceiptPdf(school, row.payment!, row.invoice, stu)}
-                              >
-                                <FileDown className="h-3.5 w-3.5" />
-                              </Button>
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title="Open Official Receipt"
+                                  onClick={() =>
+                                    setPreviewReceiptTarget({
+                                      payment: row.payment!,
+                                      invoice: row.invoice,
+                                      student: stu,
+                                    })
+                                  }
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title="Download Receipt PDF"
+                                  onClick={() => downloadReceiptPdf(school, row.payment!, row.invoice, stu)}
+                                >
+                                  <FileDown className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
                             ) : null}
                           </td>
                         </tr>
@@ -998,6 +1182,15 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
           </Card>
         </div>
       </div>
+
+      <ReceiptPreviewModal
+        open={Boolean(previewReceiptTarget)}
+        onClose={() => setPreviewReceiptTarget(null)}
+        school={school}
+        payment={previewReceiptTarget?.payment || null}
+        invoice={previewReceiptTarget?.invoice}
+        student={previewReceiptTarget?.student}
+      />
     </div>
   );
 };

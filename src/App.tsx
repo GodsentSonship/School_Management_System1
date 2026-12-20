@@ -65,6 +65,49 @@ function isEmailConfirmed(sbUser: User | null): boolean {
   return Boolean(sbUser && sbUser.email_confirmed_at);
 }
 
+const OFFLINE_SESSION_PREFIX = 'edugap_offline_session_v1:';
+
+interface OfflineSessionSnapshot {
+  isSuper: boolean;
+  schoolsList: School[];
+  userProf: UserProfile;
+  chosenSchool: School | null;
+  member: SchoolMember | null;
+}
+
+function saveOfflineSessionSnapshot(uid: string, snapshot: OfflineSessionSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${OFFLINE_SESSION_PREFIX}${uid}`, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadOfflineSessionSnapshot(uid: string): OfflineSessionSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${OFFLINE_SESSION_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflineSessionSnapshot;
+    if (!parsed || !parsed.userProf || parsed.userProf.uid !== uid) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearOfflineSessionSnapshot(uid?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (uid) {
+      window.localStorage.removeItem(`${OFFLINE_SESSION_PREFIX}${uid}`);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -122,6 +165,20 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    if (view !== 'school_workspace') return;
+    try {
+      const saved = window.localStorage.getItem('edugap_workspace_theme');
+      if (saved === 'light') {
+        setDarkMode(false);
+      } else {
+        setDarkMode(true);
+      }
+    } catch {
+      setDarkMode(true);
+    }
+  }, [view]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -217,13 +274,31 @@ export default function App() {
           session.memberships.find((m) => m.schoolId === chosenSchool?.id) ||
           (await getSchoolMemberProfile(chosenSchool.id, sbUser.id));
         setActiveMember(mem);
-        return { isSuper, schoolsList, userProf, chosenSchool, member: mem };
+        const result = { isSuper, schoolsList, userProf, chosenSchool, member: mem };
+        saveOfflineSessionSnapshot(sbUser.id, result);
+        return result;
       } else {
         setActiveSchool(null);
         setActiveMember(null);
-        return { isSuper, schoolsList, userProf, chosenSchool: null, member: null };
+        const result = { isSuper, schoolsList, userProf, chosenSchool: null, member: null };
+        saveOfflineSessionSnapshot(sbUser.id, result);
+        return result;
       }
     } catch (err) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const cached = loadOfflineSessionSnapshot(sbUser.id);
+        if (cached) {
+          setSetupWarning('');
+          setProfile(cached.userProf);
+          setAccessibleSchools(cached.schoolsList || []);
+          setActiveSchool(cached.chosenSchool || null);
+          setActiveMember(cached.member || null);
+          if (cached.chosenSchool) {
+            setView('school_workspace');
+          }
+          return cached;
+        }
+      }
       if (isOwnerEmail && isEmailConfirmed(sbUser)) {
         const msg =
           err instanceof Error
@@ -730,6 +805,7 @@ export default function App() {
   };
 
   const handleSignOut = useCallback(async () => {
+    clearOfflineSessionSnapshot(user?.id);
     if (isSupabaseConfigured) {
       await supabase.auth.signOut().catch(() => {});
     }
@@ -745,7 +821,7 @@ export default function App() {
     setPendingPostVerifyOpts(null);
     setActivateAdminMode(false);
     setView('landing');
-  }, []);
+  }, [user?.id]);
 
   const handleCompletePasswordRecovery = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -851,6 +927,9 @@ export default function App() {
         <StaffJoinPage
           token={joinToken}
           user={user}
+          privacyPolicyTitle={pricingRules.privacyPolicyTitle}
+          privacyPolicyText={pricingRules.privacyPolicyText}
+          privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
           onExitToHome={() => {
             if (typeof window !== 'undefined') {
               window.history.pushState({}, '', '/');
@@ -915,6 +994,7 @@ export default function App() {
         <LandingPage
           plans={plans}
           pricingRules={pricingRules}
+          announcements={announcements}
           isSignedIn={Boolean(user && isEmailConfirmed(user))}
           userEmail={user?.email}
           userUid={user?.id}
@@ -957,20 +1037,22 @@ export default function App() {
       )}
 
       {view === 'super_admin' && user && isSuperAdmin && (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-          <header className="border-b border-slate-200 bg-white px-6 py-3.5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
-              <div className="flex items-center gap-4">
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 overflow-x-clip">
+          <header className="border-b border-slate-200 bg-white px-4 sm:px-6 py-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
                 <button
                   type="button"
                   onClick={() => setView('landing')}
-                  className="font-display text-lg font-extrabold text-emerald-900 dark:text-emerald-400 cursor-pointer"
+                  className="font-display text-lg font-extrabold text-emerald-900 dark:text-emerald-400 cursor-pointer shrink-0"
                 >
                   EDUGAP
                 </button>
-                <span className="text-xs text-slate-500">Super Admin Portal · {user.email}</span>
+                <span className="text-xs text-slate-500 truncate max-w-[180px] sm:max-w-none">
+                  Super Admin · {user.email}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {activeSchool && (
                   <Button size="sm" variant="outline" onClick={() => setView('school_workspace')}>
                     Open {activeSchool.schoolCode}
@@ -1095,7 +1177,15 @@ export default function App() {
           actorEmail={user.email || ''}
           darkMode={darkMode}
           showAdminActivationBanner={activateAdminMode}
-          onToggleDark={() => setDarkMode(!darkMode)}
+          onToggleDark={() => {
+            const next = !darkMode;
+            setDarkMode(next);
+            try {
+              window.localStorage.setItem('edugap_workspace_theme', next ? 'dark' : 'light');
+            } catch {
+              // ignore storage quota errors
+            }
+          }}
           onSwitchSchool={(sch) => setActiveSchool(sch)}
           onRegisterNewSchool={() => setView('onboarding')}
           onSignOut={handleSignOut}
@@ -1146,6 +1236,9 @@ export default function App() {
         authNotice={authModalNotice}
         needsEmailVerification={needsEmailVerification}
         loading={authModalLoading}
+        privacyPolicyTitle={pricingRules.privacyPolicyTitle}
+        privacyPolicyText={pricingRules.privacyPolicyText}
+        privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
         onAuthenticate={handlePortalAuthenticate}
         onCheckVerification={handleCheckEmailVerification}
         onResendVerification={handleResendEmailVerification}

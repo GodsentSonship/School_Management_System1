@@ -9,9 +9,15 @@ import { generateId, normalizePhoneKey, toIsoString } from '../lib/utils';
 import type {
   ApplicationPublicStatus,
   AssessmentComponent,
+  AssignmentSubmission,
+  AttendanceRecord,
   ClassRoom,
+  ClassroomSlide,
+  Employee,
+  FeeStructure,
   GradeBand,
   Invoice,
+  LearningMaterial,
   ModuleKey,
   PatronageLead,
   ParentComplaint,
@@ -32,6 +38,7 @@ import type {
   SmsTopUpPackage,
   SmsTopUpRecord,
   StaffApplication,
+  StaffPayslipRecord,
   Student,
   Subject,
   SubscriptionPlanConfig,
@@ -73,6 +80,23 @@ export const DEFAULT_SMS_TOPUP_PACKAGES: SmsTopUpPackage[] = [
   { id: 'sms_enterprise_15000', name: 'Institution Mega (15,000 SMS)', credits: 15000, priceGhs: 900 },
 ];
 
+export const DEFAULT_PRIVACY_POLICY_TITLE = 'EDUGAP Privacy Policy & Data Protection Notice';
+
+export const DEFAULT_PRIVACY_POLICY_TEXT = `1. Multi-Tenant School Data Isolation
+EDUGAP operates as a strict multi-tenant school management system managed by G’GAP Business Enterprise. Every approved institution maintains an isolated workspace for its student records, academic assessments, fee ledgers, payroll, and communications. Data belonging to one school is never shared with or visible to another school.
+
+2. Information Collected
+When you register a school or activate a staff, parent, or student account, EDUGAP collects institutional details (school name, registration code, contact address, logo) and user information (full name, verified email address, phone number, role assignments, and academic or financial records entered by authorized school officers).
+
+3. How Information Is Used
+Your information is used solely to authenticate portal logins, generate academic report cards and student ID cards, record student fee payments and receipts in Ghana Cedis, manage class classrooms and attendance, and dispatch school-authorized SMS or email notifications.
+
+4. Role-Based Access & Security
+Portal access is strictly scoped by role. Teachers access only their assigned classes and subjects; Parents view only their admitted wards; Students access their personal academic records and reopening registration; School Administrators govern their own school settings and staff approvals.
+
+5. Data Retention & Inquiries
+Authorized School Administrators and the Platform Owner maintain immutable audit logs for transparency. For privacy questions, account updates, or data removal requests, contact G’GAP Business Enterprise at godsentbuz@gmail.com.`;
+
 export const DEFAULT_PLATFORM_PRICING_RULES: PlatformPricingRules = {
   pricingModel: 'hybrid',
   currency: 'GHS',
@@ -81,6 +105,9 @@ export const DEFAULT_PLATFORM_PRICING_RULES: PlatformPricingRules = {
   perStudentAnnualGhs: 30,
   smsCreditPriceGhs: 0.08,
   smsTopUpPackages: DEFAULT_SMS_TOPUP_PACKAGES,
+  privacyPolicyTitle: DEFAULT_PRIVACY_POLICY_TITLE,
+  privacyPolicyText: DEFAULT_PRIVACY_POLICY_TEXT,
+  privacyPolicyUpdatedAt: '2026-01-01',
   moduleMonthlyPricesGhs: {
     dashboard: 0,
     students: 40,
@@ -465,6 +492,9 @@ export async function getPlatformConfig(): Promise<{
         pricingRules: {
           ...DEFAULT_PLATFORM_PRICING_RULES,
           ...rawRules,
+          privacyPolicyTitle: rawRules.privacyPolicyTitle?.trim() || DEFAULT_PRIVACY_POLICY_TITLE,
+          privacyPolicyText: rawRules.privacyPolicyText?.trim() || DEFAULT_PRIVACY_POLICY_TEXT,
+          privacyPolicyUpdatedAt: rawRules.privacyPolicyUpdatedAt || DEFAULT_PLATFORM_PRICING_RULES.privacyPolicyUpdatedAt,
           smsTopUpPackages: rawTopUpPkgs,
           moduleMonthlyPricesGhs: {
             ...DEFAULT_PLATFORM_PRICING_RULES.moduleMonthlyPricesGhs,
@@ -3716,6 +3746,7 @@ export async function fetchParentWardContext(
     wardBookIssues: Array.isArray(data.wardBookIssues) ? data.wardBookIssues : [],
     wardTransport: Array.isArray(data.wardTransport) ? data.wardTransport : [],
     wardBoarding: Array.isArray(data.wardBoarding) ? data.wardBoarding : [],
+    feeStructures: Array.isArray(data.feeStructures) ? data.feeStructures : [],
   };
 }
 
@@ -3749,3 +3780,895 @@ export async function replyTeacherMessage(payload: {
   }
   return data.message || null;
 }
+
+export async function updateStudentSelfProfile(payload: {
+  schoolId: string;
+  studentId: string;
+  photoUrl?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  guardianPhone?: string;
+  guardianEmail?: string;
+  medicalNotes?: string;
+}): Promise<Student> {
+  const res = await authenticatedFetch('/api/student/profile', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; student?: Student; error?: string };
+  if (!res.ok || !data.student) {
+    throw new Error(data.error || `Failed to update student profile (HTTP ${res.status}).`);
+  }
+  return data.student;
+}
+
+export async function saveSchoolReopeningSettings(
+  schoolId: string,
+  payload: {
+    reopeningDate?: string;
+    reopeningRegistrationDeadline?: string;
+    reopeningTermLabel?: string;
+    reopeningRegistrationEnabled?: boolean;
+  }
+): Promise<School | undefined> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/reopening-settings`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; school?: School; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to save reopening settings (HTTP ${res.status}).`);
+  }
+  return data.school;
+}
+
+export async function resetSchoolReopeningRegistrations(
+  schoolId: string,
+  scope: 'all' | 'student',
+  studentId?: string
+): Promise<{ clearedCount: number }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/reopening-reset`, {
+    method: 'POST',
+    body: JSON.stringify({ scope, ...(studentId ? { studentId } : {}) }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; clearedCount?: number; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to reset reopening registrations (HTTP ${res.status}).`);
+  }
+  return { clearedCount: Number(data.clearedCount ?? 0) };
+}
+
+export async function registerStudentForReopening(payload: {
+  schoolId: string;
+  studentId: string;
+  boardingStatus?: 'Day' | 'Boarding';
+  arrivalDate?: string;
+  guardianConfirmed?: boolean;
+  note?: string;
+}): Promise<Student> {
+  const res = await authenticatedFetch('/api/student/reopening-register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; student?: Student; error?: string };
+  if (!res.ok || !data.student) {
+    throw new Error(data.error || `Failed to confirm school reopening registration (HTTP ${res.status}).`);
+  }
+  return data.student;
+}
+
+export async function uploadTeacherMaterialFile(payload: {
+  schoolId: string;
+  classId?: string;
+  file: File;
+}): Promise<{
+  attachmentUrl: string;
+  attachmentName: string;
+  attachmentMime: string;
+  attachmentSizeBytes: number;
+}> {
+  const maxBytes = 6 * 1024 * 1024;
+  if (payload.file.size <= 0 || payload.file.size > maxBytes) {
+    throw new Error('File must be between 1 byte and 6 MB. Compress large files or attach a link.');
+  }
+
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read the selected file from your device.'));
+    reader.readAsDataURL(payload.file);
+  });
+
+  if (!base64Data) {
+    throw new Error('Selected file could not be encoded for upload.');
+  }
+
+  const res = await authenticatedFetch('/api/teacher/materials/upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      schoolId: payload.schoolId,
+      classId: payload.classId,
+      fileName: payload.file.name,
+      mimeType: payload.file.type,
+      base64Data,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    attachmentUrl?: string;
+    attachmentName?: string;
+    attachmentMime?: string;
+    attachmentSizeBytes?: number;
+    error?: string;
+  };
+  if (!res.ok || !data.attachmentUrl) {
+    throw new Error(data.error || `File upload failed (HTTP ${res.status}).`);
+  }
+  return {
+    attachmentUrl: data.attachmentUrl,
+    attachmentName: data.attachmentName || payload.file.name,
+    attachmentMime: data.attachmentMime || payload.file.type || 'application/octet-stream',
+    attachmentSizeBytes: Number(data.attachmentSizeBytes ?? payload.file.size),
+  };
+}
+
+export async function publishTeacherMaterial(payload: {
+  schoolId: string;
+  title: string;
+  subjectId?: string;
+  classId: string;
+  type: LearningMaterial['type'];
+  description?: string;
+  resourceUrl?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSizeBytes?: number;
+  dueDate?: string;
+  maxScore?: number;
+  slides?: ClassroomSlide[];
+  platform?: LearningMaterial['platform'];
+  meetingUrl?: string;
+  roomCode?: string;
+  scheduledDate?: string;
+  scheduledTime?: string;
+  durationMinutes?: number;
+  isVacationClass?: boolean;
+  quizQuestions?: LearningMaterial['quizQuestions'];
+  createdBy?: string;
+}): Promise<LearningMaterial> {
+  const res = await authenticatedFetch('/api/teacher/materials', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    material?: LearningMaterial;
+    error?: string;
+  };
+  if (!res.ok || !data.material) {
+    throw new Error(data.error || `Failed to publish class material (HTTP ${res.status}).`);
+  }
+  return data.material;
+}
+
+export async function saveTeacherBoardLesson(payload: {
+  schoolId: string;
+  materialId: string;
+  slides: ClassroomSlide[];
+  summaryNotes?: string;
+}): Promise<LearningMaterial> {
+  const res = await authenticatedFetch(
+    `/api/teacher/materials/${encodeURIComponent(payload.materialId)}/save-board`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        schoolId: payload.schoolId,
+        slides: payload.slides,
+        summaryNotes: payload.summaryNotes,
+      }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    material?: LearningMaterial;
+    error?: string;
+  };
+  if (!res.ok || !data.material) {
+    throw new Error(data.error || `Failed to save teaching board lesson (HTTP ${res.status}).`);
+  }
+  return data.material;
+}
+
+export async function uploadStudentAssignmentFile(payload: {
+  schoolId: string;
+  studentId: string;
+  file: File;
+}): Promise<{
+  attachmentUrl: string;
+  attachmentName: string;
+  attachmentMime: string;
+  attachmentSizeBytes: number;
+}> {
+  const maxBytes = 6 * 1024 * 1024;
+  if (payload.file.size <= 0 || payload.file.size > maxBytes) {
+    throw new Error('File must be between 1 byte and 6 MB.');
+  }
+
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read the selected file from your device.'));
+    reader.readAsDataURL(payload.file);
+  });
+
+  if (!base64Data) {
+    throw new Error('Selected file could not be encoded for upload.');
+  }
+
+  const res = await authenticatedFetch('/api/student/assignments/upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      schoolId: payload.schoolId,
+      studentId: payload.studentId,
+      fileName: payload.file.name,
+      mimeType: payload.file.type,
+      base64Data,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    attachmentUrl?: string;
+    attachmentName?: string;
+    attachmentMime?: string;
+    attachmentSizeBytes?: number;
+    error?: string;
+  };
+  if (!res.ok || !data.attachmentUrl) {
+    throw new Error(data.error || `File upload failed (HTTP ${res.status}).`);
+  }
+  return {
+    attachmentUrl: data.attachmentUrl,
+    attachmentName: data.attachmentName || payload.file.name,
+    attachmentMime: data.attachmentMime || payload.file.type || 'application/octet-stream',
+    attachmentSizeBytes: Number(data.attachmentSizeBytes ?? payload.file.size),
+  };
+}
+
+export async function submitStudentAssignment(payload: {
+  schoolId: string;
+  materialId: string;
+  studentId: string;
+  answerText: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSizeBytes?: number;
+}): Promise<{ submission: AssignmentSubmission; material: LearningMaterial }> {
+  const res = await authenticatedFetch(
+    `/api/student/assignments/${encodeURIComponent(payload.materialId)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    submission?: AssignmentSubmission;
+    material?: LearningMaterial;
+    error?: string;
+  };
+  if (!res.ok || !data.submission || !data.material) {
+    throw new Error(data.error || `Failed to submit assignment (HTTP ${res.status}).`);
+  }
+  return { submission: data.submission, material: data.material };
+}
+
+export async function gradeStudentAssignment(payload: {
+  schoolId: string;
+  materialId: string;
+  studentId: string;
+  score: number;
+  feedback?: string;
+}): Promise<{ submission: AssignmentSubmission; material: LearningMaterial }> {
+  const res = await authenticatedFetch(
+    `/api/teacher/assignments/${encodeURIComponent(payload.materialId)}/grade`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        schoolId: payload.schoolId,
+        studentId: payload.studentId,
+        score: payload.score,
+        feedback: payload.feedback,
+      }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    submission?: AssignmentSubmission;
+    material?: LearningMaterial;
+    error?: string;
+  };
+  if (!res.ok || !data.submission || !data.material) {
+    throw new Error(data.error || `Failed to save score (HTTP ${res.status}).`);
+  }
+  return { submission: data.submission, material: data.material };
+}
+
+export async function deleteTeacherMaterial(schoolId: string, materialId: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/teacher/materials/${encodeURIComponent(materialId)}?schoolId=${encodeURIComponent(schoolId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to delete class material (HTTP ${res.status}).`);
+  }
+}
+
+export async function fetchStaffSelfPayslips(
+  schoolId: string,
+  employeeId?: string
+): Promise<{ employee: Employee | null; payslips: StaffPayslipRecord[] }> {
+  const params = new URLSearchParams({ schoolId });
+  if (employeeId) params.set('employeeId', employeeId);
+  const res = await authenticatedFetch(`/api/staff/payslips?${params.toString()}`);
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    employee?: Employee | null;
+    payslips?: StaffPayslipRecord[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load payslips (HTTP ${res.status}).`);
+  }
+  return {
+    employee: data.employee ?? null,
+    payslips: Array.isArray(data.payslips) ? data.payslips : [],
+  };
+}
+
+export async function saveSchoolFeeConfig(
+  schoolId: string,
+  payload: {
+    admissionFeeAmount?: number;
+    admissionFeeEnabled?: boolean;
+    defaultBillingCadence?: 'term' | 'daily' | 'weekly' | 'mixed';
+    feeCollectionMode?: 'termly' | 'daily' | 'weekly';
+    termSchoolDays?: number;
+    dailyRates?: {
+      tuition?: number;
+      bus?: number;
+      classes?: number;
+      feeding?: number;
+      schoolDaysPerWeek?: number;
+    };
+    academicYearId?: string;
+    termId?: string;
+  }
+): Promise<{ school?: School; feeStructures?: FeeStructure[] }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/fee-config`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    school?: School;
+    feeStructures?: FeeStructure[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to update fee settings (HTTP ${res.status}).`);
+  }
+  return { school: data.school, feeStructures: data.feeStructures };
+}
+
+export async function createOrGetParentTermlyInvoice(payload: {
+  schoolId: string;
+  studentId: string;
+  academicYearId?: string;
+  termId?: string;
+}): Promise<{ invoice: Invoice; reused: boolean }> {
+  const res = await authenticatedFetch('/api/parent/ensure-termly-invoice', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    reused?: boolean;
+    invoice?: Invoice;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.invoice) {
+    throw new Error(data.error || `Failed to prepare termly bill (HTTP ${res.status}).`);
+  }
+  return { invoice: data.invoice, reused: Boolean(data.reused) };
+}
+
+export async function verifySchoolFeePayment(payload: {
+  schoolId: string;
+  studentId: string;
+  method: PaymentRecord['method'];
+  reference: string;
+  providerReference?: string;
+  hubtelPosId?: string;
+}): Promise<{
+  verified: boolean;
+  transactionStatus: 'verified' | 'pending' | 'failed';
+  gatewayMessage?: string;
+  settledOnServer?: boolean;
+  payment?: PaymentRecord;
+  invoice?: Invoice;
+}> {
+  const res = await authenticatedFetch('/api/payments/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...payload,
+      context: 'school_fees',
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    verified?: boolean;
+    transactionStatus?: 'verified' | 'pending' | 'failed';
+    gatewayMessage?: string;
+    settledOnServer?: boolean;
+    payment?: PaymentRecord;
+    invoice?: Invoice;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || data.gatewayMessage || `Verification failed (HTTP ${res.status}).`);
+  }
+  return {
+    verified: Boolean(data.verified),
+    transactionStatus: data.transactionStatus || (data.verified ? 'verified' : 'pending'),
+    gatewayMessage: data.gatewayMessage,
+    settledOnServer: Boolean(data.settledOnServer),
+    payment: data.payment,
+    invoice: data.invoice,
+  };
+}
+
+export interface FeeStructureUpsertInput {
+  id?: string;
+  name: string;
+  category: FeeStructure['category'];
+  amount: number;
+  billingFrequency?: FeeStructure['billingFrequency'];
+  schoolDaysPerWeek?: number;
+  allowWeeklyPayment?: boolean;
+  scopeType?: import('../types/edugap').FeeScopeType;
+  departmentName?: string;
+  classId?: string;
+  classIds?: string[];
+  boardingStatus?: FeeStructure['boardingStatus'];
+  academicYearId?: string;
+  termId?: string;
+}
+
+export async function saveFeeStructuresServer(
+  schoolId: string,
+  payload: FeeStructureUpsertInput | FeeStructureUpsertInput[]
+): Promise<{ item: FeeStructure; items: FeeStructure[] }> {
+  const body = Array.isArray(payload) ? { items: payload } : payload;
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/fee-structures`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    item?: FeeStructure;
+    items?: FeeStructure[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.item) {
+    throw new Error(data.error || `Failed to save fee structure (HTTP ${res.status}).`);
+  }
+  return { item: data.item, items: Array.isArray(data.items) ? data.items : [data.item] };
+}
+
+export async function updateFeeStructureServer(
+  schoolId: string,
+  feeId: string,
+  payload: Partial<FeeStructureUpsertInput>
+): Promise<FeeStructure> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/fee-structures/${encodeURIComponent(feeId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    item?: FeeStructure;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.item) {
+    throw new Error(data.error || `Failed to update fee structure (HTTP ${res.status}).`);
+  }
+  return data.item;
+}
+
+export async function deleteFeeStructureServer(schoolId: string, feeId: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/fee-structures/${encodeURIComponent(feeId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to delete fee structure (HTTP ${res.status}).`);
+  }
+}
+
+export async function issueSegregatedInvoicesServer(
+  schoolId: string,
+  payload: {
+    studentId: string;
+    selectedFeeIds: string[];
+    billingMode?: 'standard' | 'daily' | 'weekly' | 'custom_days';
+    weeksCount?: number;
+    daysCount?: number;
+    discount?: number;
+    scholarship?: number;
+    dueDate?: string;
+    academicYearId?: string;
+    termId?: string;
+  }
+): Promise<{ invoice: Invoice; invoices: Invoice[] }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/invoices`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    invoice?: Invoice;
+    invoices?: Invoice[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.invoice) {
+    throw new Error(data.error || `Failed to issue student invoice (HTTP ${res.status}).`);
+  }
+  return {
+    invoice: data.invoice,
+    invoices: Array.isArray(data.invoices) && data.invoices.length > 0 ? data.invoices : [data.invoice],
+  };
+}
+
+export async function recordSegregatedPaymentServer(
+  schoolId: string,
+  payload: {
+    invoiceId?: string;
+    studentId?: string;
+    feePool?: import('../types/edugap').FeePool;
+    amount: number;
+    method: PaymentRecord['method'];
+    reference?: string;
+    providerReference?: string;
+    checkoutUrl?: string;
+    gatewayReason?: string;
+    idempotencyKey?: string;
+    verifiedStatus?: 'verified' | 'pending';
+    description?: string;
+    billingMode?: 'daily' | 'weekly' | 'term';
+    academicYearId?: string;
+    termId?: string;
+  }
+): Promise<{ payment: PaymentRecord; invoice?: Invoice }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/payments/record`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    payment?: PaymentRecord;
+    invoice?: Invoice;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.payment) {
+    throw new Error(data.error || `Failed to record payment (HTTP ${res.status}).`);
+  }
+  return { payment: data.payment, invoice: data.invoice };
+}
+
+export async function verifyManualPaymentServer(
+  schoolId: string,
+  paymentId: string
+): Promise<{ settledNow: boolean; payment?: PaymentRecord; invoice?: Invoice }> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/payments/${encodeURIComponent(paymentId)}/verify-manual`,
+    { method: 'POST' }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    settledNow?: boolean;
+    payment?: PaymentRecord;
+    invoice?: Invoice;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to confirm payment (HTTP ${res.status}).`);
+  }
+  return { settledNow: Boolean(data.settledNow), payment: data.payment, invoice: data.invoice };
+}
+
+export async function reverseFeePaymentServer(
+  schoolId: string,
+  paymentId: string,
+  reason: string
+): Promise<{ payment?: PaymentRecord; invoice?: Invoice }> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/payments/${encodeURIComponent(paymentId)}/reverse`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    payment?: PaymentRecord;
+    invoice?: Invoice;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to reverse payment (HTTP ${res.status}).`);
+  }
+  return { payment: data.payment, invoice: data.invoice };
+}
+
+export async function recordSegregatedExpenseServer(
+  schoolId: string,
+  payload: {
+    category: string;
+    feePool?: import('../types/edugap').FeePool;
+    supplierName?: string;
+    description: string;
+    amount: number;
+    date?: string;
+  }
+): Promise<import('../types/edugap').ExpenseRecord> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/expenses`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    expense?: import('../types/edugap').ExpenseRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.expense) {
+    throw new Error(data.error || `Failed to record expense voucher (HTTP ${res.status}).`);
+  }
+  return data.expense;
+}
+
+export async function createParentDailyWeeklyInvoices(payload: {
+  schoolId: string;
+  studentId: string;
+  billingCadence: 'daily' | 'weekly' | 'custom_days';
+  daysCount?: number;
+  weeksCount?: number;
+  selectedFeeIds: string[];
+  includeAdmissionFee?: boolean;
+  academicYearId?: string;
+  termId?: string;
+}): Promise<{ invoice: Invoice; invoices: Invoice[] }> {
+  const res = await authenticatedFetch('/api/parent/daily-weekly-invoice', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    invoice?: Invoice;
+    invoices?: Invoice[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.invoice) {
+    throw new Error(data.error || `Failed to generate invoice (HTTP ${res.status}).`);
+  }
+  return {
+    invoice: data.invoice,
+    invoices: Array.isArray(data.invoices) && data.invoices.length > 0 ? data.invoices : [data.invoice],
+  };
+}
+
+export async function createParentDailyWeeklyInvoice(payload: {
+  schoolId: string;
+  studentId: string;
+  billingCadence: 'daily' | 'weekly' | 'custom_days';
+  daysCount?: number;
+  weeksCount?: number;
+  selectedFeeIds: string[];
+  includeAdmissionFee?: boolean;
+  academicYearId?: string;
+  termId?: string;
+}): Promise<Invoice> {
+  const res = await createParentDailyWeeklyInvoices(payload);
+  return res.invoice;
+}
+
+export async function recordParentPendingPayment(payload: {
+  schoolId: string;
+  invoiceId: string;
+  studentId: string;
+  amount: number;
+  method: PaymentRecord['method'];
+  reference: string;
+  providerReference?: string;
+  checkoutUrl?: string;
+  gatewayReason?: string;
+  idempotencyKey?: string;
+}): Promise<PaymentRecord> {
+  const res = await authenticatedFetch('/api/parent/record-fee-payment', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    payment?: PaymentRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.payment) {
+    throw new Error(data.error || `Failed to record payment (HTTP ${res.status}).`);
+  }
+  return data.payment;
+}
+
+export interface BiometricClockConfigResponse {
+  workStartTime: string;
+  lateGraceMinutes: number;
+  expectedWorkDaysPerMonth: number;
+  myEmployee: Employee | null;
+  myTodayRecord: AttendanceRecord | null;
+  biometricTerminalConfig?: {
+    enabled: boolean;
+    terminalName: string;
+    deviceType: string;
+    webhookEndpoint: string;
+    keyPreview: string;
+    hasKey: boolean;
+    lastSyncAt?: string;
+    lastSyncSummary?: string;
+    updatedAt?: string;
+  };
+}
+
+export async function fetchBiometricClockConfig(
+  schoolId: string
+): Promise<BiometricClockConfigResponse> {
+  const res = await authenticatedFetch(`/api/hr/biometric-config/${encodeURIComponent(schoolId)}`);
+  const data = (await res.json().catch(() => ({}))) as BiometricClockConfigResponse & {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load clock timer settings (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+export async function saveBiometricClockConfig(
+  schoolId: string,
+  payload: {
+    workStartTime?: string;
+    lateGraceMinutes?: number;
+    expectedWorkDaysPerMonth?: number;
+    enabled?: boolean;
+    terminalName?: string;
+    deviceType?: string;
+    rotateKey?: boolean;
+  }
+): Promise<{
+  school?: School;
+  biometricTerminalConfig: NonNullable<BiometricClockConfigResponse['biometricTerminalConfig']>;
+  generatedDeviceKey?: string;
+}> {
+  const res = await authenticatedFetch(`/api/hr/biometric-config/${encodeURIComponent(schoolId)}`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    school?: School;
+    biometricTerminalConfig?: BiometricClockConfigResponse['biometricTerminalConfig'];
+    generatedDeviceKey?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.biometricTerminalConfig) {
+    throw new Error(data.error || `Failed to update biometric config (HTTP ${res.status}).`);
+  }
+  return {
+    school: data.school,
+    biometricTerminalConfig: data.biometricTerminalConfig,
+    generatedDeviceKey: data.generatedDeviceKey,
+  };
+}
+
+export async function postStaffClockPunch(payload: {
+  schoolId: string;
+  employeeId?: string;
+  action: 'clock_in' | 'clock_out';
+  clockSource?: 'clock_timer' | 'biometric_terminal';
+  reason?: string;
+}): Promise<AttendanceRecord> {
+  const res = await authenticatedFetch('/api/hr/clock-punch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    record?: AttendanceRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.record) {
+    throw new Error(data.error || `Failed to clock punch (HTTP ${res.status}).`);
+  }
+  return data.record;
+}
+
+export async function saveSchoolDepartments(
+  schoolId: string,
+  academicDepartments: import('../types/edugap').AcademicDepartmentConfig[],
+  classDepartments?: Record<string, string>
+): Promise<{ school?: School; academicDepartments: import('../types/edugap').AcademicDepartmentConfig[] }> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/departments`, {
+    method: 'PUT',
+    body: JSON.stringify({ academicDepartments, classDepartments }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    school?: School;
+    academicDepartments?: import('../types/edugap').AcademicDepartmentConfig[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.academicDepartments) {
+    throw new Error(data.error || `Failed to save academic departments (HTTP ${res.status}).`);
+  }
+  return { school: data.school, academicDepartments: data.academicDepartments };
+}
+
+export async function saveDepartmentTimetableSlot(
+  schoolId: string,
+  slot: {
+    id?: string;
+    department?: string;
+    classId: string;
+    arm: string;
+    day: string;
+    startTime: string;
+    endTime: string;
+    subjectId: string;
+    teacherId?: string;
+    room?: string;
+  }
+): Promise<import('../types/edugap').TimetableSlot> {
+  const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/department-timetable`, {
+    method: 'POST',
+    body: JSON.stringify(slot),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    slot?: import('../types/edugap').TimetableSlot;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.slot) {
+    throw new Error(data.error || `Failed to save timetable slot (HTTP ${res.status}).`);
+  }
+  return data.slot;
+}
+
+export async function deleteDepartmentTimetableSlot(schoolId: string, slotId: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/department-timetable/${encodeURIComponent(slotId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to delete timetable slot (HTTP ${res.status}).`);
+  }
+}
+
+

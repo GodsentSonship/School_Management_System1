@@ -3,30 +3,43 @@ import {
   Award,
   BookOpen,
   CalendarCheck,
+  CheckCircle2,
+  Download,
   ExternalLink,
   Eye,
   FileDown,
   GraduationCap,
   IdCard,
+  Layers,
   LayoutGrid,
   MessageSquare,
   MessageSquareWarning,
+  Paperclip,
+  PenTool,
+  Plus,
+  Receipt,
   Save,
   Send,
   Trash2,
+  Upload,
   UserCheck,
   Users,
   Video,
+  X,
 } from 'lucide-react';
 import type {
   AcademicYear,
   AttendanceRecord,
   ChatMessage,
   ClassRoom,
+  ClassroomSlide,
   Employee,
   Exam,
+  FeeStructure,
+  Invoice,
   LearningMaterial,
   ParentComplaint,
+  PaymentRecord,
   School,
   Student,
   StudentMark,
@@ -37,19 +50,30 @@ import type {
 import {
   computeGrade,
   createTenantRecord,
-  deleteTenantRecord,
+  deleteTeacherMaterial,
+  gradeStudentAssignment,
   logAuditEvent,
+  publishTeacherMaterial,
   replyTeacherMessage,
   updateTenantRecord,
+  uploadTeacherMaterialFile,
 } from '../../services/edugapService';
 import { downloadReportCardPdf } from '../../lib/pdfService';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, getInitials } from '../../lib/utils';
+import { convertPdfToSlidePages } from '../../lib/pdfCanvasRenderer';
+import { convertPptxToSlideImageFiles } from '../../lib/officeDocumentRenderer';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { ChatRoomModule } from './ChatRoomModule';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { StudentIdCardModal } from '../modals/StudentIdCardModal';
 import { TeacherDashboardOverview } from '../dashboards/TeacherDashboardOverview';
+import { StaffPayslipsModule } from './StaffPayslipsModule';
+import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
+import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
+import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
+import { getHeadedDepartmentsForEmployee } from '../../lib/departmentUtils';
+import { CalendarDays } from 'lucide-react';
 
 export type TeacherTab =
   | 'overview'
@@ -57,7 +81,9 @@ export type TeacherTab =
   | 'marks'
   | 'attendance'
   | 'timetable'
+  | 'dept_timetable'
   | 'messages'
+  | 'payslips'
   | 'chat';
 
 function getSafeExternalUrl(raw?: string): string | null {
@@ -73,27 +99,44 @@ function getSafeExternalUrl(raw?: string): string | null {
   return null;
 }
 
+function formatFileBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 interface TeacherPortalModuleProps {
   school: School;
   employees: Employee[];
   classes: ClassRoom[];
+  allSchoolClasses?: ClassRoom[];
   subjects: Subject[];
   students: Student[];
   exams: Exam[];
   marks: StudentMark[];
   attendance: AttendanceRecord[];
   timetables: TimetableSlot[];
+  allSchoolTimetables?: TimetableSlot[];
   learningMaterials: LearningMaterial[];
   chatMessages: ChatMessage[];
   complaints?: ParentComplaint[];
   academicYears: AcademicYear[];
   terms: Term[];
+  feeStructures?: FeeStructure[];
+  invoices?: Invoice[];
+  payments?: PaymentRecord[];
   memberRole?: string;
   linkedEmployeeId?: string;
   actorUid: string;
   actorEmail: string;
   allowTeacherSwitch?: boolean;
   onRefreshMessages?: () => void;
+  onTimetableSlotSaved?: (slot: TimetableSlot) => void;
+  onTimetableSlotDeleted?: (slotId: string) => void;
+  onMaterialCreated?: (material: LearningMaterial) => void;
+  onMaterialUpdated?: (material: LearningMaterial) => void;
+  onMaterialDeleted?: (materialId: string) => void;
   controlledTab?: TeacherTab;
   onTabChange?: (tab: TeacherTab) => void;
   hideInternalShell?: boolean;
@@ -109,23 +152,33 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   school,
   employees,
   classes,
+  allSchoolClasses,
   subjects,
   students,
   exams,
   marks,
   attendance,
   timetables,
+  allSchoolTimetables,
   learningMaterials,
   chatMessages,
   complaints = [],
   academicYears,
   terms,
+  feeStructures = [],
+  invoices = [],
+  payments = [],
   memberRole,
   linkedEmployeeId,
   actorUid,
   actorEmail,
   allowTeacherSwitch = false,
   onRefreshMessages,
+  onTimetableSlotSaved,
+  onTimetableSlotDeleted,
+  onMaterialCreated,
+  onMaterialUpdated,
+  onMaterialDeleted,
   controlledTab,
   onTabChange,
   hideInternalShell = false,
@@ -155,7 +208,8 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   );
 
   const isLockedTeacher =
-    !allowTeacherSwitch && (memberRole === 'Teacher' || memberRole === 'Class Teacher');
+    !allowTeacherSwitch &&
+    (memberRole === 'Teacher' || memberRole === 'Class Teacher' || memberRole === 'Departmental Head');
 
   const [selectedTeacherId, setSelectedTeacherId] = useState(
     matchedEmployee?.id || (isLockedTeacher ? '' : teachingStaff[0]?.id || '')
@@ -172,6 +226,19 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   const activeTeacher = isLockedTeacher
     ? matchedEmployee
     : teachingStaff.find((t) => t.id === selectedTeacherId) || matchedEmployee || teachingStaff[0];
+
+  const effectiveClassesForDepts = allSchoolClasses && allSchoolClasses.length > 0 ? allSchoolClasses : classes;
+  const headedDepartments = useMemo(
+    () =>
+      getHeadedDepartmentsForEmployee(
+        school,
+        activeTeacher,
+        actorEmail,
+        memberRole,
+        effectiveClassesForDepts
+      ),
+    [school, activeTeacher, actorEmail, memberRole, effectiveClassesForDepts]
+  );
 
   // Compute homeroom classes, assigned subjects, and classes taught via assigned subjects
   const { homeroomClassIds, assignedSubjects, accessibleClasses } = useMemo(() => {
@@ -261,7 +328,8 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
     description: '',
     resourceUrl: '',
     dueDate: '',
-    platform: 'Jitsi Meet' as NonNullable<LearningMaterial['platform']>,
+    maxScore: 100,
+    platform: 'School Stream' as NonNullable<LearningMaterial['platform']>,
     meetingUrl: '',
     roomCode: '',
     scheduledDate: new Date().toISOString().slice(0, 10),
@@ -274,6 +342,28 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
     optC: '',
     correctIndex: 0,
   });
+  const [matSlides, setMatSlides] = useState<ClassroomSlide[]>([]);
+  const [slideDraftTitle, setSlideDraftTitle] = useState('');
+  const [slideDraftBody, setSlideDraftBody] = useState('');
+  const [uploadingSlides, setUploadingSlides] = useState(false);
+  const [uploadedAttachment, setUploadedAttachment] = useState<{
+    attachmentUrl: string;
+    attachmentName: string;
+    attachmentMime: string;
+    attachmentSizeBytes: number;
+  } | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [publishingMat, setPublishingMat] = useState(false);
+  const [matError, setMatError] = useState('');
+
+  // Live Classroom Board, Lesson Preview, and Assignment Grading modals
+  const [liveClassroomMaterial, setLiveClassroomMaterial] = useState<LearningMaterial | null>(null);
+  const [previewLessonMaterial, setPreviewLessonMaterial] = useState<LearningMaterial | null>(null);
+  const [gradingAssignmentId, setGradingAssignmentId] = useState<string | null>(null);
+  const [gradeScoreDrafts, setGradeScoreDrafts] = useState<Record<string, string>>({});
+  const [gradeFeedbackDrafts, setGradeFeedbackDrafts] = useState<Record<string, string>>({});
+  const [savingGradeKey, setSavingGradeKey] = useState<string | null>(null);
+  const [gradingNotice, setGradingNotice] = useState('');
 
   // Parent message inbox reply state
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -423,66 +513,193 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
     }));
   };
 
+  const handleMaterialFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMatError('');
+    setUploadingFile(true);
+    try {
+      const uploaded = await uploadTeacherMaterialFile({
+        schoolId: school.id,
+        classId: activeClassEntry?.classRoom.id,
+        file,
+      });
+      setUploadedAttachment(uploaded);
+      if (!matForm.title.trim()) {
+        const cleanTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        setMatForm((prev) => ({ ...prev, title: cleanTitle }));
+      }
+      setNotice(`Uploaded file "${uploaded.attachmentName}" (${formatFileBytes(uploaded.attachmentSizeBytes)}) ready to publish.`);
+    } catch (err) {
+      setMatError(err instanceof Error ? err.message : 'Unable to upload file.');
+    } finally {
+      setUploadingFile(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSlideImagesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setMatError('');
+    setUploadingSlides(true);
+    try {
+      const added: ClassroomSlide[] = [];
+      for (let i = 0; i < Math.min(files.length, 30); i++) {
+        const f = files[i];
+        const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+        const isPptx =
+          f.type ===
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+          /\.pptx$/i.test(f.name);
+        if (isPdf || isPptx) {
+          const baseTitle = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Slide';
+          const pageEntries = isPdf
+            ? await convertPdfToSlidePages({
+                fileOrBlob: f,
+                baseTitle,
+                maxPages: 25,
+              })
+            : await (async () => {
+                const res = await convertPptxToSlideImageFiles({
+                  blob: f,
+                  baseTitle,
+                  maxSlides: 30,
+                });
+                return res.files.map((file) => ({ file, width: res.width, height: res.height }));
+              })();
+          for (let p = 0; p < pageEntries.length; p++) {
+            const entry = pageEntries[p];
+            const uploaded = await uploadTeacherMaterialFile({
+              schoolId: school.id,
+              classId: activeClassEntry?.classRoom.id,
+              file: entry.file,
+            });
+            added.push({
+              id: `sl_${Date.now()}_${i}_${p}`,
+              title: `${baseTitle} · ${isPptx ? 'Slide' : 'Page'} ${p + 1}`,
+              imageUrl: uploaded.attachmentUrl,
+              width: entry.width,
+              height: entry.height,
+              strokes: [],
+            });
+          }
+          continue;
+        }
+        const uploaded = await uploadTeacherMaterialFile({
+          schoolId: school.id,
+          classId: activeClassEntry?.classRoom.id,
+          file: f,
+        });
+        added.push({
+          id: `sl_${Date.now()}_${i}`,
+          title: f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || `Slide ${matSlides.length + added.length + 1}`,
+          imageUrl: uploaded.attachmentUrl,
+          strokes: [],
+        });
+      }
+      setMatSlides((prev) => [...prev, ...added]);
+      if (!matForm.title.trim() && added[0]?.title) {
+        setMatForm((prev) => ({ ...prev, title: added[0].title?.replace(/\s*·\s*Page\s*\d+$/i, '') || '' }));
+      }
+      setNotice(`Added ${added.length} slide${added.length === 1 ? '' : 's'} ready to publish for students.`);
+    } catch (err) {
+      setMatError(err instanceof Error ? err.message : 'Unable to process or upload slides.');
+    } finally {
+      setUploadingSlides(false);
+      e.target.value = '';
+    }
+  };
+
   const handlePublishMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!matForm.title.trim() || !activeClassEntry) return;
+    setMatError('');
+    setPublishingMat(true);
     const isClassroom = matForm.type === 'Online Classroom';
     const isQuiz = matForm.type === 'Online Quiz';
+    const isAssignment = matForm.type === 'Assignment';
     const generatedRoom =
-      isClassroom && !matForm.meetingUrl.trim()
+      isClassroom && matForm.platform === 'Jitsi Meet' && !matForm.meetingUrl.trim()
         ? `https://meet.jit.si/edugap-${(school.name || school.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`
         : matForm.meetingUrl.trim();
 
-    await createTenantRecord(school.id, 'learningMaterials', {
-      title: matForm.title.trim(),
-      subjectId: selectedSubjectId || assignedSubjects[0]?.id || '',
-      classId: activeClassEntry.classRoom.id,
-      type: matForm.type,
-      description: matForm.description.trim(),
-      resourceUrl: isClassroom ? generatedRoom : matForm.resourceUrl.trim(),
-      dueDate: matForm.dueDate || undefined,
-      platform: isClassroom ? matForm.platform : undefined,
-      meetingUrl: isClassroom ? generatedRoom : undefined,
-      roomCode: isClassroom ? matForm.roomCode.trim() || undefined : undefined,
-      scheduledDate: isClassroom ? matForm.scheduledDate || undefined : undefined,
-      scheduledTime: isClassroom ? matForm.scheduledTime || undefined : undefined,
-      durationMinutes: isClassroom ? Number(matForm.durationMinutes || 45) : undefined,
-      isVacationClass: isClassroom ? matForm.isVacationClass : undefined,
-      quizQuestions:
-        isQuiz && matForm.quizPrompt.trim()
-          ? [
-              {
-                id: `q_${Date.now()}`,
-                prompt: matForm.quizPrompt.trim(),
-                options: [
-                  matForm.optA.trim() || 'Option A',
-                  matForm.optB.trim() || 'Option B',
-                  matForm.optC.trim() || 'Option C',
-                ],
-                correctIndex: Number(matForm.correctIndex),
-              },
-            ]
-          : undefined,
-      createdBy: activeTeacher?.fullName || actorEmail,
-    });
-    setMatForm((prev) => ({
-      ...prev,
-      title: '',
-      description: '',
-      resourceUrl: '',
-      dueDate: '',
-      meetingUrl: '',
-      roomCode: '',
-      quizPrompt: '',
-      optA: '',
-      optB: '',
-      optC: '',
-    }));
-    setNotice(
-      isClassroom
-        ? `Scheduled ${matForm.isVacationClass ? 'Vacation ' : ''}Online Classroom for ${activeClassEntry.classRoom.name}.`
-        : `Published ${matForm.type} to ${activeClassEntry.classRoom.name}.`
-    );
+    try {
+      const created = await publishTeacherMaterial({
+        schoolId: school.id,
+        title: matForm.title.trim(),
+        subjectId: selectedSubjectId || assignedSubjects[0]?.id || '',
+        classId: activeClassEntry.classRoom.id,
+        type: matForm.type,
+        description: matForm.description.trim(),
+        resourceUrl: matForm.resourceUrl.trim() || (isClassroom && generatedRoom ? generatedRoom : undefined),
+        ...(uploadedAttachment
+          ? {
+              attachmentUrl: uploadedAttachment.attachmentUrl,
+              attachmentName: uploadedAttachment.attachmentName,
+              attachmentMime: uploadedAttachment.attachmentMime,
+              attachmentSizeBytes: uploadedAttachment.attachmentSizeBytes,
+            }
+          : {}),
+        dueDate: matForm.dueDate || undefined,
+        maxScore: isAssignment ? Math.max(1, Number(matForm.maxScore || 100)) : undefined,
+        slides: matSlides.length > 0 ? matSlides : undefined,
+        platform: isClassroom ? matForm.platform : undefined,
+        meetingUrl: isClassroom && generatedRoom ? generatedRoom : undefined,
+        roomCode: isClassroom ? matForm.roomCode.trim() || undefined : undefined,
+        scheduledDate: isClassroom ? matForm.scheduledDate || undefined : undefined,
+        scheduledTime: isClassroom ? matForm.scheduledTime || undefined : undefined,
+        durationMinutes: isClassroom ? Number(matForm.durationMinutes || 45) : undefined,
+        isVacationClass: isClassroom ? matForm.isVacationClass : undefined,
+        quizQuestions:
+          isQuiz && matForm.quizPrompt.trim()
+            ? [
+                {
+                  id: `q_${Date.now()}`,
+                  prompt: matForm.quizPrompt.trim(),
+                  options: [
+                    matForm.optA.trim() || 'Option A',
+                    matForm.optB.trim() || 'Option B',
+                    matForm.optC.trim() || 'Option C',
+                  ],
+                  correctIndex: Number(matForm.correctIndex),
+                },
+              ]
+            : undefined,
+        createdBy: activeTeacher?.fullName || actorEmail,
+      });
+
+      onMaterialCreated?.(created);
+      setMatForm((prev) => ({
+        ...prev,
+        title: '',
+        description: '',
+        resourceUrl: '',
+        dueDate: '',
+        maxScore: 100,
+        meetingUrl: '',
+        roomCode: '',
+        quizPrompt: '',
+        optA: '',
+        optB: '',
+        optC: '',
+      }));
+      setUploadedAttachment(null);
+      setMatSlides([]);
+      setSlideDraftTitle('');
+      setSlideDraftBody('');
+      setNotice(
+        isClassroom
+          ? `Published ${matForm.isVacationClass ? 'Vacation ' : ''}Online Classroom for ${activeClassEntry.classRoom.name}. Click "Start Live Board" to begin teaching.`
+          : `Published ${matForm.type} to ${activeClassEntry.classRoom.name}.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to publish class material or online classroom.';
+      setMatError(msg);
+      setNotice(msg);
+    } finally {
+      setPublishingMat(false);
+    }
   };
 
   if (teachingStaff.length === 0 || (isLockedTeacher && !activeTeacher)) {
@@ -622,9 +839,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white truncate">
                     {activeTeacher?.fullName || actorEmail}
                   </h2>
-                  <p className="text-xs text-slate-500">
-                    {accessibleClasses.length} Assigned Class{accessibleClasses.length === 1 ? '' : 'es'} ·{' '}
-                    {assignedSubjects.length} Subject{assignedSubjects.length === 1 ? '' : 's'} ·{' '}
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    Assigned Classes:{' '}
+                    <strong className="font-bold text-slate-950 dark:text-white">
+                      {accessibleClasses.length > 0
+                        ? accessibleClasses.map((c) => c.classRoom.name).join(', ')
+                        : 'None assigned'}
+                    </strong>{' '}
+                    · {assignedSubjects.length} Subject{assignedSubjects.length === 1 ? '' : 's'} ·{' '}
                     {accessibleStudentCount} Student{accessibleStudentCount === 1 ? '' : 's'}
                   </p>
                 </div>
@@ -659,18 +881,22 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           </Card>
 
           {/* Navigation Tabs */}
-          <div className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 w-fit dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 w-full sm:w-fit max-w-full dark:border-slate-800 dark:bg-slate-900">
             {[
               { key: 'overview', label: 'Dashboard', icon: LayoutGrid },
               { key: 'classes', label: 'My Classes & Students', icon: Users },
               { key: 'marks', label: 'Assessments & Marks', icon: Award },
               { key: 'attendance', label: 'Class Attendance', icon: CalendarCheck },
               { key: 'timetable', label: 'Online Class & Assignments', icon: BookOpen },
+              ...(headedDepartments.length > 0 || allowTeacherSwitch || memberRole === 'Departmental Head'
+                ? [{ key: 'dept_timetable', label: 'Department Timetable', icon: CalendarDays }]
+                : []),
               {
                 key: 'messages',
                 label: `Parent Messages${openTeacherMessagesCount > 0 ? ` (${openTeacherMessagesCount})` : ''}`,
                 icon: MessageSquareWarning,
               },
+              { key: 'payslips', label: 'My Payslips', icon: Receipt },
               { key: 'chat', label: 'Chat Room', icon: MessageSquare },
             ].map((item) => (
               <button
@@ -697,7 +923,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
         </div>
       )}
 
-      {tab === 'chat' ? (
+      {tab === 'payslips' ? (
+        <StaffPayslipsModule
+          school={school}
+          previewEmployeeId={allowTeacherSwitch ? activeTeacher?.id : undefined}
+          fallbackEmployee={activeTeacher}
+          actorEmail={actorEmail}
+        />
+      ) : tab === 'chat' ? (
         <ChatRoomModule
           school={school}
           employees={employees}
@@ -707,6 +940,34 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           fixedSenderEmployee={activeTeacher}
           lockIdentity={isLockedTeacher}
         />
+      ) : tab === 'dept_timetable' ? (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Departmental Timetable Preparation
+              </h3>
+              <p className="text-xs text-slate-500">
+                {headedDepartments.length > 0
+                  ? `You are assigned as Departmental Head for ${headedDepartments.map((d) => d.name).join(', ')}. Prepare and manage teaching schedules for classes in your department.`
+                  : allowTeacherSwitch
+                    ? 'Administrator preview: manage departmental timetables across all school departments.'
+                    : 'View departmental timetables. Assigned Departmental Heads can schedule and edit periods for their department.'}
+              </p>
+            </div>
+          </Card>
+          <DepartmentTimetableWorkspace
+            school={school}
+            classes={effectiveClassesForDepts}
+            subjects={subjects}
+            timetables={allSchoolTimetables && allSchoolTimetables.length > 0 ? allSchoolTimetables : timetables}
+            employees={employees}
+            editableDepartmentNames={headedDepartments.map((d) => d.name)}
+            canEditAllDepartments={allowTeacherSwitch}
+            onSlotSaved={onTimetableSlotSaved}
+            onSlotDeleted={onTimetableSlotDeleted}
+          />
+        </div>
       ) : accessibleClasses.length === 0 ? (
         <Card className="p-8 text-center space-y-2">
           <GraduationCap className="h-8 w-8 mx-auto text-slate-400" />
@@ -717,6 +978,104 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
         </Card>
       ) : (
         <>
+          {/* Persistent Top Assigned Classes Banner & Subject-Teacher Class Switcher */}
+          <Card className="p-4 border-t-2 border-t-[#081B5E] dark:border-t-amber-400 bg-white dark:bg-slate-900">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#081B5E] text-white dark:bg-amber-400 dark:text-slate-950">
+                  <GraduationCap className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {accessibleClasses.length > 1 ? `Assigned Classes (${accessibleClasses.length}):` : 'Assigned Class:'}
+                    </span>
+                    <span className="font-display text-lg sm:text-xl font-extrabold text-[#081B5E] dark:text-amber-400 tracking-tight">
+                      {activeClassEntry?.classRoom.name}
+                    </span>
+                    {activeClassEntry?.isHomeroom && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300">
+                        <UserCheck className="h-3 w-3 shrink-0" />
+                        <span>Class Teacher</span>
+                      </span>
+                    )}
+                    {activeClassEntry && activeClassEntry.taughtSubjects.length > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 border border-sky-200 px-2 py-0.5 text-[11px] font-bold text-sky-900 dark:bg-sky-950/50 dark:border-sky-800 dark:text-sky-300">
+                        <BookOpen className="h-3 w-3 shrink-0" />
+                        <span>
+                          {activeClassEntry.taughtSubjects.map((s) => s.name).join(', ')}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    {accessibleClasses.length > 1 ? (
+                      <>
+                        All assigned:{' '}
+                        <strong className="font-bold text-slate-900 dark:text-white">
+                          {accessibleClasses.map((c) => c.classRoom.name).join(' · ')}
+                        </strong>{' '}
+                        · Active roster: <strong className="font-mono tabular-nums">{classStudents.length}</strong> student{classStudents.length === 1 ? '' : 's'}
+                      </>
+                    ) : (
+                      <>
+                        Active roster: <strong className="font-mono tabular-nums">{classStudents.length}</strong> student{classStudents.length === 1 ? '' : 's'}
+                        {activeClassEntry?.classRoom.arms?.length
+                          ? ` · Arms: ${activeClassEntry.classRoom.arms.join(', ')}`
+                          : ''}
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {accessibleClasses.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 mr-0.5">
+                    Switch Class:
+                  </span>
+                  {accessibleClasses.map((entry) => {
+                    const isSelected = activeClassEntry?.classRoom.id === entry.classRoom.id;
+                    const count = students.filter(
+                      (s) => s.classId === entry.classRoom.id && s.status === 'active'
+                    ).length;
+                    const subLabel =
+                      entry.taughtSubjects.length > 0
+                        ? entry.taughtSubjects.map((s) => s.code || s.name).slice(0, 2).join(', ')
+                        : entry.isHomeroom
+                          ? 'Homeroom'
+                          : `${count} students`;
+                    return (
+                      <button
+                        key={entry.classRoom.id}
+                        type="button"
+                        onClick={() => setSelectedClassId(entry.classRoom.id)}
+                        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? 'border-[#081B5E] bg-[#081B5E] text-white shadow-xs dark:border-amber-400 dark:bg-amber-400 dark:text-slate-950'
+                            : 'border-slate-300 bg-slate-50 text-slate-900 hover:border-[#081B5E] hover:bg-sky-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:border-amber-400'
+                        }`}
+                      >
+                        <span className="font-display text-xs sm:text-sm font-extrabold tracking-tight">
+                          {entry.classRoom.name}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold ${
+                            isSelected
+                              ? 'text-white/85 dark:text-slate-900/80'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          ({subLabel})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </Card>
+
           {tab === 'overview' && (
             <TeacherDashboardOverview
               school={school}
@@ -873,6 +1232,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                                         subjects,
                                         attendanceSummary: computeStudentAttendanceSummary(attendance, stu.id),
                                         teacherName: activeTeacher?.fullName,
+                                        feeStructures,
+                                        invoices,
+                                        payments,
+                                        currentTermId: latestExam.termId || terms[0]?.id || school.activeTermId,
+                                        currentAcademicYearId:
+                                          latestExam.academicYearId ||
+                                          academicYears[0]?.id ||
+                                          school.activeAcademicYearId,
                                       })
                                     }
                                   >
@@ -1150,10 +1517,22 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
               <div className="space-y-6">
                 <Card className="p-6 space-y-4">
-                  <h3 className="text-base font-semibold">My Teaching Timetable</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-semibold">My Teaching Timetable</h3>
+                    {(headedDepartments.length > 0 || memberRole === 'Departmental Head') && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setTab('dept_timetable')}
+                      >
+                        <CalendarDays className="h-3.5 w-3.5" /> Prepare Department Timetable
+                      </Button>
+                    )}
+                  </div>
                   {teacherTimetableSlots.length === 0 ? (
                     <p className="text-xs text-slate-500">
-                      No timetable periods assigned yet. Periods created in Academics &rarr; Timetables appear here.
+                      No timetable periods assigned yet. Periods prepared by your Departmental Head appear here.
                     </p>
                   ) : (
                     <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
@@ -1256,11 +1635,12 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                     <div>
                       <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Material / Session Type *</label>
                       <Select value={matForm.type} onChange={(e) => setMatForm({ ...matForm, type: e.target.value as LearningMaterial['type'] })}>
-                        <option value="PDF Note">PDF Note</option>
+                        <option value="PDF Note">PDF / Lesson Note</option>
+                        <option value="Slide Deck">Slide Deck (Interactive Slides &amp; Offline)</option>
                         <option value="Video Lesson">Video Lesson</option>
-                        <option value="Assignment">Assignment</option>
+                        <option value="Assignment">Assignment (Student Submit &amp; Mark)</option>
                         <option value="Online Quiz">Online Quiz</option>
-                        <option value="Online Classroom">Online Classroom (Vacation / Live)</option>
+                        <option value="Online Classroom">Online Classroom (Live Teaching Board)</option>
                       </Select>
                     </div>
                   </div>
@@ -1270,15 +1650,15 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 font-semibold text-[#081B5E] dark:text-blue-300">
                           <Video className="h-4 w-4" />
-                          <span>Live Virtual Classroom Schedule</span>
+                          <span>Live Interactive Teaching Board &amp; Schedule</span>
                         </div>
                         <Button type="button" size="sm" variant="outline" onClick={handleGenerateJitsiRoom}>
-                          Instant Jitsi Classroom
+                          Add Optional Jitsi Video Link
                         </Button>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block font-medium mb-1">Classroom Platform</label>
+                          <label className="block font-medium mb-1">Classroom Mode</label>
                           <Select
                             value={matForm.platform}
                             onChange={(e) =>
@@ -1288,11 +1668,11 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                               })
                             }
                           >
-                            <option value="Jitsi Meet">Jitsi Meet</option>
-                            <option value="Google Meet">Google Meet</option>
-                            <option value="Zoom">Zoom</option>
-                            <option value="Microsoft Teams">Microsoft Teams</option>
-                            <option value="School Stream">School Stream</option>
+                            <option value="School Stream">EDUGAP Live Teaching Board</option>
+                            <option value="Jitsi Meet">Live Board + Jitsi Audio/Video</option>
+                            <option value="Google Meet">Live Board + Google Meet</option>
+                            <option value="Zoom">Live Board + Zoom</option>
+                            <option value="Microsoft Teams">Live Board + Microsoft Teams</option>
                           </Select>
                         </div>
                         <div>
@@ -1325,10 +1705,10 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                         </div>
                       </div>
                       <div>
-                        <label className="block font-medium mb-1">Meeting Link (leave blank to auto-create Jitsi room)</label>
+                        <label className="block font-medium mb-1">Optional Video Call Link (built-in Live Teaching Board always included)</label>
                         <Input
                           type="url"
-                          placeholder="https://meet.jit.si/..."
+                          placeholder="https://meet.jit.si/... (optional)"
                           value={matForm.meetingUrl}
                           onChange={(e) => setMatForm({ ...matForm, meetingUrl: e.target.value })}
                         />
@@ -1341,11 +1721,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                         />
                         <span>Vacation / Holiday Online Class</span>
                       </label>
+                      <div>
+                        <label className="block font-medium mb-1">Optional Handout / Slide Link</label>
+                        <Input
+                          type="url"
+                          placeholder="https://... (optional lesson notes URL)"
+                          value={matForm.resourceUrl}
+                          onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })}
+                        />
+                      </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Resource / Reference Link (Optional)</label>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Resource Link (Optional)</label>
                         <Input
                           type="url"
                           placeholder="https://..."
@@ -1354,15 +1743,161 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Due Date (for Assignments)</label>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Due Date (Assignments)</label>
                         <Input
                           type="date"
                           value={matForm.dueDate}
                           onChange={(e) => setMatForm({ ...matForm, dueDate: e.target.value })}
                         />
                       </div>
+                      {matForm.type === 'Assignment' && (
+                        <div>
+                          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Total Marks / Max Score *</label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            value={matForm.maxScore}
+                            onChange={(e) => setMatForm({ ...matForm, maxScore: Number(e.target.value || 100) })}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {(matForm.type === 'Slide Deck' || matForm.type === 'Online Classroom') && (
+                    <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 space-y-3 dark:border-sky-900/60 dark:bg-sky-950/20">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[#081B5E] dark:text-sky-300 flex items-center gap-1.5">
+                            <Layers className="h-4 w-4" />
+                            <span>Interactive Class Slides ({matSlides.length} added)</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Upload a PDF, PowerPoint (.pptx), or slide images (PNG/JPG) or write text slides below. Exact page orientation is preserved in-app and on the Live Board.
+                          </p>
+                        </div>
+                        <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-3 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200 cursor-pointer shrink-0">
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{uploadingSlides ? 'Preparing Slides...' : 'Upload Slides / PDF / PPTX'}</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/png,image/jpeg,image/webp,.pdf,application/pdf,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                            disabled={uploadingSlides || publishingMat}
+                            onChange={handleSlideImagesUpload}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                        <Input
+                          className="sm:col-span-4"
+                          placeholder="New slide title (e.g. Lesson Objectives)"
+                          value={slideDraftTitle}
+                          onChange={(e) => setSlideDraftTitle(e.target.value)}
+                        />
+                        <Input
+                          className="sm:col-span-6"
+                          placeholder="Key points / content for this slide..."
+                          value={slideDraftBody}
+                          onChange={(e) => setSlideDraftBody(e.target.value)}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="sm:col-span-2"
+                          onClick={() => {
+                            if (!slideDraftTitle.trim() && !slideDraftBody.trim()) return;
+                            setMatSlides((prev) => [
+                              ...prev,
+                              {
+                                id: `sl_${Date.now()}_${prev.length}`,
+                                title: slideDraftTitle.trim() || `Slide ${prev.length + 1}`,
+                                bodyText: slideDraftBody.trim(),
+                                strokes: [],
+                              },
+                            ]);
+                            setSlideDraftTitle('');
+                            setSlideDraftBody('');
+                          }}
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Add Slide
+                        </Button>
+                      </div>
+
+                      {matSlides.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {matSlides.map((sl, idx) => (
+                            <div
+                              key={sl.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800 dark:border-sky-800 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <span>{idx + 1}. {sl.title || `Slide ${idx + 1}`}</span>
+                              <button
+                                type="button"
+                                onClick={() => setMatSlides((prev) => prev.filter((x) => x.id !== sl.id))}
+                                className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* File Attachment Upload (Always available for Online Class, Notes, Assignments, Quizzes) */}
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-950/40 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <Paperclip className="h-3.5 w-3.5 text-[#081B5E] dark:text-blue-400" />
+                          <span>Attach File for Students (PDF, Word, Slides, Audio, Video, Image · Max 6 MB)</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Upload lesson notes, worksheets, slides, or recordings directly to this class or online classroom.
+                        </p>
+                      </div>
+                      <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>{uploadingFile ? 'Uploading File...' : uploadedAttachment ? 'Replace File' : 'Upload File'}</span>
+                        <input
+                          type="file"
+                          disabled={uploadingFile || publishingMat}
+                          accept=".pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.txt,.csv,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav,.mp4,.webm"
+                          className="hidden"
+                          onChange={handleMaterialFileSelect}
+                        />
+                      </label>
+                    </div>
+                    {uploadedAttachment && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                        <div className="min-w-0 truncate font-medium text-emerald-950 dark:text-emerald-200">
+                          Attached: <strong>{uploadedAttachment.attachmentName}</strong>{' '}
+                          <span className="font-mono text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">
+                            ({formatFileBytes(uploadedAttachment.attachmentSizeBytes)})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUploadedAttachment(null)}
+                          className="p-1 text-emerald-800 hover:text-rose-600 dark:text-emerald-300 cursor-pointer shrink-0"
+                          aria-label="Remove attached file"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {matError && (
+                      <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                        {matError}
+                      </p>
+                    )}
+                  </div>
 
                   {matForm.type === 'Online Quiz' && (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
@@ -1411,8 +1946,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                       onChange={(e) => setMatForm({ ...matForm, description: e.target.value })}
                     />
                   </div>
-                  <Button type="submit" size="sm">
-                    {matForm.type === 'Online Classroom' ? 'Schedule Online Classroom' : 'Publish to Class Portal'}
+                  <Button type="submit" size="sm" disabled={uploadingFile || uploadingSlides || publishingMat}>
+                    {uploadingFile || uploadingSlides
+                      ? 'Uploading Media...'
+                      : publishingMat
+                        ? 'Publishing...'
+                        : matForm.type === 'Online Classroom'
+                          ? 'Schedule & Publish Online Classroom'
+                          : 'Publish to Class Portal'}
                   </Button>
                 </form>
 
@@ -1420,9 +1961,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   <div className="divide-y divide-slate-200 dark:divide-slate-800 pt-2 text-xs">
                     {teacherMaterials.map((m) => {
                       const safeLink = getSafeExternalUrl(m.meetingUrl || m.resourceUrl);
+                      const safeAttachment = getSafeExternalUrl(m.attachmentUrl);
+                      const subs = m.submissions || [];
+                      const gradedCount = subs.filter((s) => s.status === 'graded').length;
+                      const slideCount = m.recordedTeaching?.slides?.length || m.slides?.length || 0;
+                      const hasViewable = Boolean(slideCount > 0 || safeAttachment);
                       return (
-                        <div key={m.id} className="py-2.5 flex items-start justify-between gap-3">
-                          <div className="min-w-0">
+                        <div key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="font-semibold text-slate-900 dark:text-white">
                               {m.title}
                               {m.isVacationClass && (
@@ -1430,14 +1976,69 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                                   · Vacation Class
                                 </span>
                               )}
+                              {m.recordedTeaching?.slides?.length ? (
+                                <span className="ml-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  · Board Recording Saved ({m.recordedTeaching.slides.length} slides)
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-slate-500">
                               {classes.find((c) => c.id === m.classId)?.name || 'Class'} · {m.type}
                               {m.scheduledDate ? ` · ${m.scheduledDate}${m.scheduledTime ? ` at ${m.scheduledTime}` : ''}` : ''}
                               {m.dueDate ? ` · Due ${m.dueDate}` : ''}
+                              {m.type === 'Assignment' ? ` · Max ${m.maxScore || 100} marks · ${subs.length} submitted (${gradedCount} marked)` : ''}
                             </div>
+                            {m.attachmentName && (
+                              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                                File: {m.attachmentName}
+                                {m.attachmentSizeBytes ? ` (${formatFileBytes(m.attachmentSizeBytes)})` : ''}
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                            {(m.type === 'Online Classroom' ||
+                              m.type === 'Slide Deck' ||
+                              m.type === 'PDF Note' ||
+                              m.type === 'Assignment') && (
+                              <Button
+                                size="sm"
+                                onClick={() => setLiveClassroomMaterial(m)}
+                              >
+                                <PenTool className="h-3 w-3" />{' '}
+                                {m.type === 'Online Classroom' ? 'Start Live Board' : 'Present Live'}
+                              </Button>
+                            )}
+                            {m.type === 'Assignment' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setGradingNotice('');
+                                  setGradingAssignmentId(m.id);
+                                }}
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Mark ({subs.length})
+                              </Button>
+                            )}
+                            {hasViewable && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setPreviewLessonMaterial(m)}
+                              >
+                                <Eye className="h-3 w-3" /> View Lesson
+                              </Button>
+                            )}
+                            {safeAttachment && (
+                              <a
+                                href={safeAttachment}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                              >
+                                <Download className="h-3 w-3" /> File
+                              </a>
+                            )}
                             {safeLink && (
                               <a
                                 href={safeLink}
@@ -1445,15 +2046,19 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-[#081B5E] hover:bg-slate-100 dark:border-slate-700 dark:text-blue-400 dark:hover:bg-slate-800"
                               >
-                                <ExternalLink className="h-3 w-3" />
-                                {m.type === 'Online Classroom' ? 'Join Room' : 'Open'}
+                                <ExternalLink className="h-3 w-3" /> Link
                               </a>
                             )}
                             <button
                               type="button"
                               onClick={async () => {
-                                await deleteTenantRecord(school.id, 'learningMaterials', m.id);
-                                setNotice(`Removed "${m.title}".`);
+                                try {
+                                  await deleteTeacherMaterial(school.id, m.id);
+                                  onMaterialDeleted?.(m.id);
+                                  setNotice(`Removed "${m.title}".`);
+                                } catch (err) {
+                                  setNotice(err instanceof Error ? err.message : 'Unable to delete material.');
+                                }
                               }}
                               className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
                               aria-label={`Delete ${m.title}`}
@@ -1642,6 +2247,14 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                               subjects,
                               attendanceSummary: computeStudentAttendanceSummary(attendance, profileStudent.id),
                               teacherName: activeTeacher?.fullName,
+                              feeStructures,
+                              invoices,
+                              payments,
+                              currentTermId: latestExam.termId || terms[0]?.id || school.activeTermId,
+                              currentAcademicYearId:
+                                latestExam.academicYearId ||
+                                academicYears[0]?.id ||
+                                school.activeAcademicYearId,
                             })
                           }
                         >
@@ -1690,6 +2303,15 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           subjects={subjects}
           attendanceSummary={computeStudentAttendanceSummary(attendance, reportPreviewStudent.id)}
           teacherName={activeTeacher?.fullName}
+          feeStructures={feeStructures}
+          invoices={invoices}
+          payments={payments}
+          currentTermId={latestExam.termId || terms[0]?.id || school.activeTermId}
+          currentAcademicYearId={
+            latestExam.academicYearId ||
+            academicYears[0]?.id ||
+            school.activeAcademicYearId
+          }
         />
       )}
 
@@ -1706,6 +2328,233 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
             : 'Class'
         }
       />
+
+      {/* Live Interactive Teaching Board Modal */}
+      <LiveClassroomBoardModal
+        open={Boolean(liveClassroomMaterial)}
+        onClose={() => setLiveClassroomMaterial(null)}
+        schoolId={school.id}
+        material={liveClassroomMaterial}
+        initialRole="teacher"
+        availableSlideDecks={teacherMaterials.filter(
+          (item) =>
+            item.id !== liveClassroomMaterial?.id &&
+            (!liveClassroomMaterial?.classId || item.classId === liveClassroomMaterial.classId) &&
+            (Boolean(item.slides?.length) ||
+              Boolean(item.recordedTeaching?.slides?.length) ||
+              item.type === 'Slide Deck')
+        )}
+        subjectName={
+          liveClassroomMaterial
+            ? subjects.find((s) => s.id === liveClassroomMaterial.subjectId)?.name
+            : undefined
+        }
+        className={
+          liveClassroomMaterial
+            ? classes.find((c) => c.id === liveClassroomMaterial.classId)?.name
+            : undefined
+        }
+        onMaterialSaved={(updated) => {
+          onMaterialUpdated?.(updated);
+          setLiveClassroomMaterial(updated);
+          setNotice(`Saved board lesson "${updated.title}" for students' offline in-app access.`);
+        }}
+      />
+
+      {/* In-App Slide & Lesson Preview Modal */}
+      <InAppLessonViewerModal
+        open={Boolean(previewLessonMaterial)}
+        onClose={() => setPreviewLessonMaterial(null)}
+        material={previewLessonMaterial}
+        subjectName={
+          previewLessonMaterial
+            ? subjects.find((s) => s.id === previewLessonMaterial.subjectId)?.name
+            : undefined
+        }
+        className={
+          previewLessonMaterial
+            ? classes.find((c) => c.id === previewLessonMaterial.classId)?.name
+            : undefined
+        }
+      />
+
+      {/* Assignment Submissions & Teacher Marking Modal */}
+      {(() => {
+        const activeAssignment = gradingAssignmentId
+          ? learningMaterials.find((m) => m.id === gradingAssignmentId) || null
+          : null;
+        const assignmentClassStudents = activeAssignment
+          ? students.filter((s) => s.classId === activeAssignment.classId && s.status === 'active')
+          : [];
+        const maxScore = Math.max(1, Number(activeAssignment?.maxScore || 100));
+
+        return (
+          <Modal
+            open={Boolean(activeAssignment)}
+            onClose={() => setGradingAssignmentId(null)}
+            title={activeAssignment ? `Mark Assignment: ${activeAssignment.title}` : 'Mark Assignment'}
+            subtitle={
+              activeAssignment
+                ? `${classes.find((c) => c.id === activeAssignment.classId)?.name || 'Class'} · Max Score: ${maxScore} marks`
+                : ''
+            }
+          >
+            {activeAssignment && (
+              <div className="space-y-4 text-xs max-h-[72vh] overflow-y-auto pr-1">
+                {gradingNotice && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    {gradingNotice}
+                  </div>
+                )}
+                {assignmentClassStudents.length === 0 ? (
+                  <p className="py-6 text-center text-slate-500">
+                    No active students enrolled in this class yet.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {assignmentClassStudents.map((stu) => {
+                      const sub = (activeAssignment.submissions || []).find(
+                        (item) => item.studentId === stu.id
+                      );
+                      const draftKey = `${activeAssignment.id}::${stu.id}`;
+                      const scoreValue =
+                        gradeScoreDrafts[draftKey] ??
+                        (sub?.score !== undefined ? String(sub.score) : '');
+                      const feedbackValue =
+                        gradeFeedbackDrafts[draftKey] ?? (sub?.feedback || '');
+                      const safeSubFile = getSafeExternalUrl(sub?.attachmentUrl);
+
+                      return (
+                        <div
+                          key={stu.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold text-slate-950 dark:text-white">
+                                {stu.firstName} {stu.lastName}
+                              </span>{' '}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                ({stu.studentIdCode})
+                              </span>
+                            </div>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                sub?.status === 'graded'
+                                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : sub?.status === 'submitted'
+                                    ? 'bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-300'
+                                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {sub?.status === 'graded'
+                                ? `Marked: ${sub.score}/${sub.maxScore || maxScore}`
+                                : sub?.status === 'submitted'
+                                  ? `Submitted · ${formatDate(sub.submittedAt)}`
+                                  : 'Not Submitted Online'}
+                            </span>
+                          </div>
+
+                          {sub?.answerText && (
+                            <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-slate-700 whitespace-pre-wrap dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                              {sub.answerText}
+                            </div>
+                          )}
+
+                          {safeSubFile && (
+                            <a
+                              href={safeSubFile}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 font-semibold text-[#0b3a75] hover:underline dark:text-sky-400"
+                            >
+                              <Paperclip className="h-3.5 w-3.5" />
+                              <span>Open Student Attachment: {sub?.attachmentName || 'Submission File'}</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1">
+                            <div className="sm:col-span-3">
+                              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                                Score (0–{maxScore})
+                              </label>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={maxScore}
+                                step="0.5"
+                                placeholder="e.g. 85"
+                                value={scoreValue}
+                                onChange={(e) =>
+                                  setGradeScoreDrafts((prev) => ({
+                                    ...prev,
+                                    [draftKey]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div className="sm:col-span-6">
+                              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                                Teacher Remark / Feedback
+                              </label>
+                              <Input
+                                placeholder="Well done! Check step 2..."
+                                value={feedbackValue}
+                                onChange={(e) =>
+                                  setGradeFeedbackDrafts((prev) => ({
+                                    ...prev,
+                                    [draftKey]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <Button
+                                size="sm"
+                                className="w-full"
+                                disabled={savingGradeKey === draftKey || scoreValue === ''}
+                                onClick={async () => {
+                                  const num = Number(scoreValue);
+                                  if (!Number.isFinite(num)) return;
+                                  setSavingGradeKey(draftKey);
+                                  setGradingNotice('');
+                                  try {
+                                    const res = await gradeStudentAssignment({
+                                      schoolId: school.id,
+                                      materialId: activeAssignment.id,
+                                      studentId: stu.id,
+                                      score: num,
+                                      feedback: feedbackValue.trim(),
+                                    });
+                                    onMaterialUpdated?.(res.material);
+                                    setGradingNotice(
+                                      `Saved score ${res.submission.score}/${maxScore} for ${stu.firstName} ${stu.lastName}.`
+                                    );
+                                  } catch (err) {
+                                    setGradingNotice(
+                                      err instanceof Error ? err.message : 'Unable to save grade.'
+                                    );
+                                  } finally {
+                                    setSavingGradeKey(null);
+                                  }
+                                }}
+                              >
+                                <Save className="h-3.5 w-3.5" />
+                                <span>{savingGradeKey === draftKey ? 'Saving...' : 'Save Score'}</span>
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </Modal>
+        );
+      })()}
     </div>
   );
 };

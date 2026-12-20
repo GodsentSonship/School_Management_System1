@@ -2,31 +2,40 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
+  CalendarCheck,
   CheckCircle2,
   Clock,
   Coins,
   Copy,
   CreditCard,
+  Download,
+  ExternalLink,
+  Eye,
   FileDown,
   ImagePlus,
   KeyRound,
   Link2,
   Mail,
+  Paperclip,
   PauseCircle,
+  PenTool,
   Plus,
   RefreshCw,
   Shield,
   Trash2,
+  Upload,
   UserPlus,
   X,
   XCircle,
 } from 'lucide-react';
 import type {
+  AttendanceRecord,
   AuditLog,
   BoardingHouse,
   BookIssue,
   ClassRoom,
   Employee,
+  FeeStructure,
   InventoryAsset,
   LearningMaterial,
   LibraryBook,
@@ -39,6 +48,7 @@ import type {
   StaffApplication,
   Student,
   Subject,
+  Term,
   TransportVehicle,
   WelfareClinicRecord,
 } from '../../types/edugap';
@@ -50,27 +60,37 @@ import {
   createStaffRegistrationLink,
   createSupportTicket,
   createTenantRecord,
+  deleteTeacherMaterial,
   getSchoolPaymentSettings,
   listSchoolMembers,
   listSchoolPortalInvites,
   listStaffApplications,
   logAuditEvent,
+  publishTeacherMaterial,
   registerSchoolSenderId,
   rejectStaffApplication,
   revokePortalInvite,
+  saveSchoolFeeConfig,
   saveSchoolPaymentSettings,
+  saveSchoolReopeningSettings,
   saveSchoolSmsSettings,
   sendMemberPasswordResetEmail,
   testSchoolPaymentSettings,
   updateSchoolProfile,
   updateSchoolStaffAccess,
   updateTenantRecord,
+  uploadTeacherMaterialFile,
 } from '../../services/edugapService';
+import { computeApplicableFeeItems } from '../../lib/feeScheduleUtils';
 import { downloadPayslipPdf } from '../../lib/pdfService';
 import { formatDate, formatMoney, getInitials, readAndCompressImageFile } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
+import { PayslipSheet } from '../PayslipSheet';
+import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
+import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
+import { ClockTimerBiometricPanel } from '../hr/ClockTimerBiometricPanel';
 
 interface HrPayrollOperationsModuleProps {
   activeSection:
@@ -96,9 +116,16 @@ interface HrPayrollOperationsModuleProps {
   students: Student[];
   classes: ClassRoom[];
   subjects: Subject[];
+  attendance?: AttendanceRecord[];
+  feeStructures?: FeeStructure[];
+  terms?: Term[];
   actorUid: string;
   actorEmail: string;
   isSchoolAdmin?: boolean;
+  onSchoolUpdated?: (school: School) => void;
+  onMaterialCreated?: (material: LearningMaterial) => void;
+  onMaterialUpdated?: (material: LearningMaterial) => void;
+  onMaterialDeleted?: (materialId: string) => void;
 }
 
 export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps> = ({
@@ -117,11 +144,19 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
   students,
   classes,
   subjects,
+  attendance = [],
+  feeStructures = [],
+  terms = [],
   actorUid,
   actorEmail,
   isSchoolAdmin = true,
+  onSchoolUpdated,
+  onMaterialCreated,
+  onMaterialUpdated,
+  onMaterialDeleted,
 }) => {
   const [notice, setNotice] = useState('');
+  const [localStaffAtt, setLocalStaffAtt] = useState<AttendanceRecord[]>([]);
 
   // HR & Payroll states
   const [showAddStaffPage, setShowAddStaffPage] = useState(false);
@@ -140,11 +175,17 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     deductions: 250,
     paymentMethod: 'Bank Transfer' as Employee['paymentMethod'],
     accountDetails: '',
+    taxNumber: '',
   });
   const [editingTeacher, setEditingTeacher] = useState<Employee | null>(null);
   const [teacherSubjectIds, setTeacherSubjectIds] = useState<string[]>([]);
   const [teacherClassIds, setTeacherClassIds] = useState<string[]>([]);
   const [payrollMonth, setPayrollMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [previewPayslip, setPreviewPayslip] = useState<{
+    run: PayrollRun;
+    item: PayrollRun['items'][number];
+    employee?: Employee;
+  } | null>(null);
 
   // Library states
   const [libraryPageMode, setLibraryPageMode] = useState<'none' | 'add_book' | 'issue_book'>('none');
@@ -182,6 +223,41 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     optC: '',
     correctIndex: 0,
   });
+  const [matAttachment, setMatAttachment] = useState<{
+    attachmentUrl: string;
+    attachmentName: string;
+    attachmentMime: string;
+    attachmentSizeBytes: number;
+  } | null>(null);
+  const [uploadingMatFile, setUploadingMatFile] = useState(false);
+  const [publishingMat, setPublishingMat] = useState(false);
+  const [matError, setMatError] = useState('');
+  const [liveClassroomMaterial, setLiveClassroomMaterial] = useState<LearningMaterial | null>(null);
+  const [previewLessonMaterial, setPreviewLessonMaterial] = useState<LearningMaterial | null>(null);
+
+  // School Reopening Registration Settings state
+  const [reopeningDate, setReopeningDate] = useState(school.reopeningDate || '');
+  const [reopeningDeadline, setReopeningDeadline] = useState(
+    school.reopeningRegistrationDeadline || ''
+  );
+  const [reopeningTermLabel, setReopeningTermLabel] = useState(school.reopeningTermLabel || '');
+  const [reopeningEnabled, setReopeningEnabled] = useState<boolean>(
+    school.reopeningRegistrationEnabled ?? true
+  );
+  const [savingReopening, setSavingReopening] = useState(false);
+
+  useEffect(() => {
+    setReopeningDate(school.reopeningDate || '');
+    setReopeningDeadline(school.reopeningRegistrationDeadline || '');
+    setReopeningTermLabel(school.reopeningTermLabel || '');
+    setReopeningEnabled(school.reopeningRegistrationEnabled ?? true);
+  }, [
+    school.id,
+    school.reopeningDate,
+    school.reopeningRegistrationDeadline,
+    school.reopeningTermLabel,
+    school.reopeningRegistrationEnabled,
+  ]);
 
   // Welfare states
   const [showAddWelfarePage, setShowAddWelfarePage] = useState(false);
@@ -194,6 +270,11 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
 
   // Settings & Support
   const [enabledModules, setEnabledModules] = useState<ModuleKey[]>(school.enabledModules);
+  const [feeCollectionMode, setFeeCollectionMode] = useState<'termly' | 'daily' | 'weekly'>(
+    school.feeCollectionMode || (school.defaultBillingCadence === 'daily' ? 'daily' : school.defaultBillingCadence === 'weekly' ? 'weekly' : 'termly')
+  );
+  const [termSchoolDays, setTermSchoolDays] = useState<number>(Number(school.termSchoolDays || 60));
+  const [savingFeeMode, setSavingFeeMode] = useState(false);
   const [smsSenderId, setSmsSenderId] = useState(school.smsSenderId || 'EDUGAP');
   const [smsEnabled, setSmsEnabled] = useState<boolean>(school.smsEnabled ?? true);
   const [smsTargets, setSmsTargets] = useState<string[]>(
@@ -318,6 +399,10 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     setAllowTeacherSignup(school.allowTeacherSignup ?? true);
     setAllowParentSignup(school.allowParentSignup ?? true);
     setAllowStudentSignup(school.allowStudentSignup ?? true);
+    setReopeningDate(school.reopeningDate || '');
+    setReopeningDeadline(school.reopeningRegistrationDeadline || '');
+    setReopeningTermLabel(school.reopeningTermLabel || '');
+    setReopeningEnabled(school.reopeningRegistrationEnabled ?? true);
     if (school.smsSenderStatus || school.smsSenderMessage) {
       setSenderStatusInfo({
         approved: school.smsSenderStatus === 'approved',
@@ -343,6 +428,10 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     school.allowTeacherSignup,
     school.allowParentSignup,
     school.allowStudentSignup,
+    school.reopeningDate,
+    school.reopeningRegistrationDeadline,
+    school.reopeningTermLabel,
+    school.reopeningRegistrationEnabled,
   ]);
 
   useEffect(() => {
@@ -368,24 +457,50 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
       status: 'active',
       leaveBalanceDays: 20,
     });
-    setEmpForm({ ...empForm, fullName: '', email: '', phone: '', accountDetails: '' });
+    setEmpForm({ ...empForm, fullName: '', email: '', phone: '', accountDetails: '', taxNumber: '' });
     setShowAddStaffPage(false);
     setNotice('Staff member registered successfully.');
   };
 
+  const mergedStaffAttendance = React.useMemo(() => {
+    const byId = new Map<string, AttendanceRecord>();
+    attendance.filter((a) => a.type === 'staff').forEach((a) => byId.set(a.id, a));
+    localStaffAtt.filter((a) => a.type === 'staff').forEach((a) => byId.set(a.id, a));
+    return Array.from(byId.values());
+  }, [attendance, localStaffAtt]);
+
   const handleRunPayroll = async () => {
     const activeStaff = employees.filter((e) => e.status === 'active');
     if (activeStaff.length === 0) return;
+    const expectedWorkDays = Math.max(1, Number(school.expectedWorkDaysPerMonth || 22));
     const items = activeStaff.map((emp) => {
       const netPay = Math.max(0, Number(emp.basicSalary) + Number(emp.allowances) - Number(emp.deductions));
+      const monthPunches = mergedStaffAttendance.filter(
+        (a) => a.targetId === emp.id && String(a.date || '').startsWith(payrollMonth)
+      );
+      const workedDates = new Set(
+        monthPunches
+          .filter((a) => a.status === 'present' || a.status === 'late')
+          .map((a) => a.date)
+      );
+      const lateDates = new Set(
+        monthPunches.filter((a) => a.status === 'late').map((a) => a.date)
+      );
       return {
         employeeId: emp.id,
         employeeName: emp.fullName,
+        employeeCode: emp.employeeCode,
+        department: emp.department,
+        roleTitle: emp.roleTitle,
+        taxNumber: emp.taxNumber || emp.ssnitNumber || '',
         basic: Number(emp.basicSalary),
         allowances: Number(emp.allowances),
         deductions: Number(emp.deductions),
         netPay,
         paymentMethod: emp.paymentMethod,
+        daysWorked: workedDates.size,
+        daysLate: lateDates.size,
+        expectedWorkDays,
       };
     });
     const totalGross = items.reduce((s, i) => s + i.basic + i.allowances, 0);
@@ -412,7 +527,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
       ],
       createdBy: actorEmail,
     });
-    setNotice(`Processed payroll for ${items.length} staff (${formatMoney(totalNet, school.currency)}) and posted to General Ledger.`);
+    setNotice(`Processed payroll for ${items.length} staff (${formatMoney(totalNet, school.currency)}) with HR Attendance Days Worked & Days Late synced to payslips and posted to General Ledger.`);
   };
 
   return (
@@ -538,9 +653,13 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     <option value="Cash">Cash</option>
                   </Select>
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label className="block font-medium mb-1.5">Bank Account / Mobile Money Details (Optional)</label>
                   <Input placeholder="e.g. GCB Bank · 1012345678901 · Accra Main or MoMo Wallet Number" value={empForm.accountDetails} onChange={(e) => setEmpForm({ ...empForm, accountDetails: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1.5">Tax / TIN / SSNIT Number (Optional)</label>
+                  <Input placeholder="e.g. P0012345678 / SSNIT" value={empForm.taxNumber} onChange={(e) => setEmpForm({ ...empForm, taxNumber: e.target.value })} />
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-4">
@@ -664,6 +783,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   >
                     <option value="Teacher">Teacher</option>
                     <option value="Class Teacher">Class Teacher</option>
+                    <option value="Departmental Head">Departmental Head</option>
                     <option value="Accountant">Accountant</option>
                     <option value="Bursar">Bursar</option>
                     <option value="Human Resource Manager">Human Resource Manager</option>
@@ -772,6 +892,17 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             </Card>
           )}
 
+          <ClockTimerBiometricPanel
+            school={school}
+            employees={employees}
+            attendance={mergedStaffAttendance}
+            isHrOrAdmin={true}
+            onSchoolUpdated={onSchoolUpdated}
+            onAttendanceRecorded={(rec) =>
+              setLocalStaffAtt((prev) => [rec, ...prev.filter((r) => r.id !== rec.id)])
+            }
+          />
+
           {/* Pending Staff Approvals & Recruitment Links (School Admin Only) */}
           {isSchoolAdmin && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -834,6 +965,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                             >
                               <option value="Teacher">Teacher</option>
                               <option value="Class Teacher">Class Teacher</option>
+                              <option value="Departmental Head">Departmental Head</option>
                               <option value="Accountant">Accountant</option>
                               <option value="Bursar">Bursar</option>
                               <option value="Human Resource Manager">Human Resource Manager</option>
@@ -985,7 +1117,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Input readOnly value={generatedInviteCreds.signupUrl} className="font-mono text-[11px] h-8 flex-1 min-w-[220px]" />
+                <Input readOnly value={generatedInviteCreds.signupUrl} className="font-mono text-[11px] h-8 flex-1 min-w-0 w-full sm:min-w-[220px]" />
                 <Button
                   type="button"
                   size="sm"
@@ -1056,6 +1188,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     if (roleText.includes('librar')) return 'Librarian';
                     if (roleText.includes('store') || roleText.includes('inventor')) return 'Storekeeper';
                     if (roleText.includes('transport') || roleText.includes('driver')) return 'Transport Manager';
+                    if (roleText.includes('head of dept') || roleText.includes('departmental head') || roleText.includes('hod')) return 'Departmental Head';
                     if (emp.category === 'Teaching') return homeroomCount > 0 ? 'Class Teacher' : 'Teacher';
                     return 'Non-Teaching Staff';
                   };
@@ -1286,21 +1419,72 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     <span className="font-mono tabular-nums">Net Total: {formatMoney(run.totalNet, school.currency)}</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {run.items.map((item) => (
-                      <Button
-                        key={item.employeeId}
-                        size="sm"
-                        variant="outline"
-                        onClick={() => downloadPayslipPdf(school, run, item, employees.find((e) => e.id === item.employeeId))}
-                      >
-                        <FileDown className="h-3.5 w-3.5" /> {item.employeeName} Payslip
-                      </Button>
-                    ))}
+                    {run.items.map((item) => {
+                      const empMatch = employees.find((e) => e.id === item.employeeId);
+                      return (
+                        <div key={item.employeeId} className="inline-flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setPreviewPayslip({ run, item, employee: empMatch })}
+                          >
+                            <Eye className="h-3.5 w-3.5" /> {item.employeeName}
+                            {item.daysWorked !== undefined && (
+                              <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {item.daysWorked}d{item.daysLate ? ` · ${item.daysLate} late` : ''}
+                              </span>
+                            )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => downloadPayslipPdf(school, run, item, empMatch)}
+                            title={`Download ${item.employeeName} Payslip PDF`}
+                          >
+                            <FileDown className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               ))}
             </Card>
           )}
+
+          <Modal
+            open={Boolean(previewPayslip)}
+            onClose={() => setPreviewPayslip(null)}
+            title={previewPayslip ? `Payslip · ${previewPayslip.item.employeeName} (${previewPayslip.run.month})` : 'Payslip Preview'}
+            maxWidth="max-w-4xl"
+          >
+            {previewPayslip && (
+              <div className="space-y-4">
+                <div className="flex justify-end gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      downloadPayslipPdf(
+                        school,
+                        previewPayslip.run,
+                        previewPayslip.item,
+                        previewPayslip.employee
+                      )
+                    }
+                  >
+                    <FileDown className="h-3.5 w-3.5" /> Download Payslip PDF
+                  </Button>
+                </div>
+                <PayslipSheet
+                  school={school}
+                  month={previewPayslip.run.month}
+                  status={previewPayslip.run.status}
+                  item={previewPayslip.item}
+                  employee={previewPayslip.employee}
+                />
+              </div>
+            )}
+          </Modal>
 
           {/* Staff Portal Access, Role & Password Security Controls (School Admin Only) */}
           {isSchoolAdmin && (
@@ -1361,6 +1545,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               <option value="Assistant Administrator">Assistant Administrator</option>
                               <option value="Teacher">Teacher</option>
                               <option value="Class Teacher">Class Teacher</option>
+                              <option value="Departmental Head">Departmental Head</option>
                               <option value="Accountant">Accountant</option>
                               <option value="Bursar">Bursar</option>
                               <option value="Human Resource Manager">Human Resource Manager</option>
@@ -2009,40 +2194,59 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             onSubmit={async (e) => {
               e.preventDefault();
               if (!matForm.title.trim()) return;
+              setMatError('');
+              setPublishingMat(true);
               const isClassroom = matForm.type === 'Online Classroom';
               const classroomUrl =
                 isClassroom && !matForm.meetingUrl.trim()
                   ? `https://meet.jit.si/edugap-${(school.name || school.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`
                   : matForm.meetingUrl.trim();
-              await createTenantRecord(school.id, 'learningMaterials', {
-                title: matForm.title.trim(),
-                subjectId: matForm.subjectId,
-                classId: matForm.classId,
-                type: matForm.type,
-                description: matForm.description,
-                resourceUrl: isClassroom ? classroomUrl : matForm.resourceUrl,
-                platform: isClassroom ? matForm.platform : undefined,
-                meetingUrl: isClassroom ? classroomUrl : undefined,
-                scheduledDate: isClassroom ? matForm.scheduledDate || undefined : undefined,
-                scheduledTime: isClassroom ? matForm.scheduledTime || undefined : undefined,
-                durationMinutes: isClassroom ? Number(matForm.durationMinutes || 45) : undefined,
-                isVacationClass: isClassroom ? matForm.isVacationClass : undefined,
-                quizQuestions:
-                  matForm.type === 'Online Quiz' && matForm.quizPrompt.trim()
-                    ? [
-                        {
-                          id: 'q1',
-                          prompt: matForm.quizPrompt.trim(),
-                          options: [matForm.optA || 'Option A', matForm.optB || 'Option B', matForm.optC || 'Option C'],
-                          correctIndex: Number(matForm.correctIndex),
-                        },
-                      ]
-                    : [],
-                createdBy: actorEmail,
-              });
-              setMatForm({ ...matForm, title: '', description: '', resourceUrl: '', meetingUrl: '', quizPrompt: '' });
-              setShowAddMaterialPage(false);
-              setNotice('Learning material published to Student Portal.');
+              try {
+                const created = await publishTeacherMaterial({
+                  schoolId: school.id,
+                  title: matForm.title.trim(),
+                  subjectId: matForm.subjectId,
+                  classId: matForm.classId,
+                  type: matForm.type,
+                  description: matForm.description,
+                  resourceUrl: matForm.resourceUrl.trim() || (isClassroom ? classroomUrl : undefined),
+                  ...(matAttachment
+                    ? {
+                        attachmentUrl: matAttachment.attachmentUrl,
+                        attachmentName: matAttachment.attachmentName,
+                        attachmentMime: matAttachment.attachmentMime,
+                        attachmentSizeBytes: matAttachment.attachmentSizeBytes,
+                      }
+                    : {}),
+                  platform: isClassroom ? matForm.platform : undefined,
+                  meetingUrl: isClassroom ? classroomUrl : undefined,
+                  scheduledDate: isClassroom ? matForm.scheduledDate || undefined : undefined,
+                  scheduledTime: isClassroom ? matForm.scheduledTime || undefined : undefined,
+                  durationMinutes: isClassroom ? Number(matForm.durationMinutes || 45) : undefined,
+                  isVacationClass: isClassroom ? matForm.isVacationClass : undefined,
+                  quizQuestions:
+                    matForm.type === 'Online Quiz' && matForm.quizPrompt.trim()
+                      ? [
+                          {
+                            id: 'q1',
+                            prompt: matForm.quizPrompt.trim(),
+                            options: [matForm.optA || 'Option A', matForm.optB || 'Option B', matForm.optC || 'Option C'],
+                            correctIndex: Number(matForm.correctIndex),
+                          },
+                        ]
+                      : [],
+                  createdBy: actorEmail,
+                });
+                onMaterialCreated?.(created);
+                setMatForm({ ...matForm, title: '', description: '', resourceUrl: '', meetingUrl: '', quizPrompt: '' });
+                setMatAttachment(null);
+                setShowAddMaterialPage(false);
+                setNotice('Learning material published to Student Portal.');
+              } catch (err) {
+                setMatError(err instanceof Error ? err.message : 'Unable to publish learning material.');
+              } finally {
+                setPublishingMat(false);
+              }
             }}
             className="space-y-6 max-w-4xl text-xs"
           >
@@ -2059,6 +2263,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   <label className="block font-medium mb-1.5">Material Type *</label>
                   <Select value={matForm.type} onChange={(e) => setMatForm({ ...matForm, type: e.target.value as LearningMaterial['type'] })}>
                     <option value="PDF Note">PDF Note</option>
+                    <option value="Slide Deck">Slide Deck (Interactive Slides)</option>
                     <option value="Video Lesson">Video Lesson</option>
                     <option value="Assignment">Assignment</option>
                     <option value="Online Quiz">Online Quiz</option>
@@ -2122,7 +2327,15 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                           onChange={(e) => setMatForm({ ...matForm, meetingUrl: e.target.value })}
                         />
                       </div>
-                      <label className="flex items-center gap-2 font-medium cursor-pointer pb-2">
+                      <div>
+                        <label className="block font-medium mb-1.5">Optional Handout / Reference Link</label>
+                        <Input
+                          placeholder="https://..."
+                          value={matForm.resourceUrl}
+                          onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })}
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer pb-1 sm:col-span-2">
                         <input
                           type="checkbox"
                           checked={matForm.isVacationClass}
@@ -2138,6 +2351,74 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     <Input placeholder="https://..." value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} />
                   </div>
                 )}
+
+                <div className="sm:col-span-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-950/40 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Paperclip className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Upload File Attachment (PDF, Word, Slides, Excel, Image, Audio/Video · Max 6 MB)</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">Attach documents or worksheets for students on any class note or Online Classroom session.</p>
+                    </div>
+                    <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{uploadingMatFile ? 'Uploading...' : matAttachment ? 'Replace File' : 'Upload File'}</span>
+                      <input
+                        type="file"
+                        disabled={uploadingMatFile || publishingMat}
+                        accept=".pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.txt,.csv,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav,.mp4,.webm"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          setMatError('');
+                          setUploadingMatFile(true);
+                          try {
+                            const uploaded = await uploadTeacherMaterialFile({
+                              schoolId: school.id,
+                              classId: matForm.classId,
+                              file,
+                            });
+                            setMatAttachment(uploaded);
+                            if (!matForm.title.trim()) {
+                              setMatForm((prev) => ({
+                                ...prev,
+                                title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(),
+                              }));
+                            }
+                          } catch (err) {
+                            setMatError(err instanceof Error ? err.message : 'Unable to upload file.');
+                          } finally {
+                            setUploadingMatFile(false);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {matAttachment && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                      <span className="truncate font-medium text-emerald-950 dark:text-emerald-200">
+                        Attached: <strong>{matAttachment.attachmentName}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMatAttachment(null)}
+                        className="p-1 text-emerald-800 hover:text-rose-600 cursor-pointer"
+                        aria-label="Remove attachment"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  {matError && (
+                    <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                      {matError}
+                    </p>
+                  )}
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block font-medium mb-1.5">Instructions / Study Description</label>
                   <Textarea
@@ -2186,7 +2467,10 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
 
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setShowAddMaterialPage(false)}>Cancel &amp; Return</Button>
-              <Button type="submit"><Plus className="h-4 w-4" /> Publish to Student Portal</Button>
+              <Button type="submit" disabled={uploadingMatFile || publishingMat}>
+                <Plus className="h-4 w-4" />
+                {uploadingMatFile ? 'Uploading File...' : publishingMat ? 'Publishing...' : 'Publish to Student Portal'}
+              </Button>
             </div>
           </form>
         </div>
@@ -2201,15 +2485,85 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
             </Button>
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-            {learningMaterials.map((m) => (
-              <div key={m.id} className="py-2.5 flex justify-between">
-                <div>
+            {learningMaterials.map((m) => {
+              const safeAtt =
+                m.attachmentUrl && /^https?:\/\//i.test(m.attachmentUrl.trim())
+                  ? m.attachmentUrl.trim()
+                  : null;
+              const safeUrl =
+                (m.meetingUrl || m.resourceUrl) &&
+                /^https?:\/\//i.test((m.meetingUrl || m.resourceUrl || '').trim())
+                  ? (m.meetingUrl || m.resourceUrl || '').trim()
+                  : null;
+              const slideCount = m.recordedTeaching?.slides?.length || m.slides?.length || 0;
+              const hasInAppView = Boolean(slideCount > 0 || safeAtt);
+              return (
+              <div key={m.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
                   <strong>{m.title}</strong> · {m.type}
+                  {m.attachmentName ? ` · File: ${m.attachmentName}` : ''}
                   <p className="text-slate-500">{m.description}</p>
                 </div>
-                <span className="font-mono text-slate-500">{formatDate(m.createdAt)}</span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(m.type === 'Online Classroom' ||
+                    m.type === 'Slide Deck' ||
+                    m.type === 'PDF Note' ||
+                    m.type === 'Assignment') && (
+                    <Button size="sm" onClick={() => setLiveClassroomMaterial(m)}>
+                      <PenTool className="h-3 w-3" />{' '}
+                      {m.type === 'Online Classroom' ? 'Start Live Board' : 'Present Live'}
+                    </Button>
+                  )}
+                  {hasInAppView && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPreviewLessonMaterial(m)}
+                    >
+                      <Eye className="h-3 w-3" /> View In-App
+                    </Button>
+                  )}
+                  {safeAtt && (
+                    <a
+                      href={safeAtt}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    >
+                      <Download className="h-3 w-3" /> File
+                    </a>
+                  )}
+                  {safeUrl && (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                    >
+                      <ExternalLink className="h-3 w-3" /> Open
+                    </a>
+                  )}
+                  <span className="font-mono text-slate-500">{formatDate(m.createdAt)}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await deleteTeacherMaterial(school.id, m.id);
+                        onMaterialDeleted?.(m.id);
+                        setNotice(`Removed "${m.title}".`);
+                      } catch (err) {
+                        setNotice(err instanceof Error ? err.message : 'Unable to delete material.');
+                      }
+                    }}
+                    className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                    aria-label={`Delete ${m.title}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
       )}
@@ -2340,7 +2694,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   <Building2 className="h-7 w-7 text-slate-400" />
                 )}
               </div>
-              <div className="flex-1 min-w-[180px] space-y-1.5">
+              <div className="flex-1 min-w-0 w-full sm:min-w-[180px] space-y-1.5">
                 <div className="text-xs font-semibold">Official School Logo</div>
                 <p className="text-[11px] text-slate-500">Shown across portals, ID cards, terminal report cards &amp; invoices.</p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2381,6 +2735,112 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 </div>
               </div>
             </div>
+
+            {/* Fee Collection Mode (Termly vs Daily Divided by Days in Term) */}
+            {(() => {
+              const feePreview = computeApplicableFeeItems({
+                school: { ...school, feeCollectionMode, termSchoolDays },
+                feeStructures,
+                currentTermId: terms[0]?.id || school.activeTermId,
+              });
+              return (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/20 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
+                      School Fee Collection Mode &amp; Term Days
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Choose whether parents pay the Termly Fee Structure in lump/installments or collect fees daily (system automatically divides the Termly Fee Structure by the number of school days in the term).
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-medium mb-1">Collection Mode</label>
+                      <Select
+                        value={feeCollectionMode}
+                        onChange={(e) =>
+                          setFeeCollectionMode(e.target.value as 'termly' | 'daily' | 'weekly')
+                        }
+                      >
+                        <option value="termly">Termly Bill (Standard Term Schedule)</option>
+                        <option value="daily">Daily Collection (Termly Fee ÷ Term Days)</option>
+                        <option value="weekly">Weekly Collection (5-Day Installments)</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Number of School Days in Term</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={250}
+                        value={termSchoolDays}
+                        onChange={(e) =>
+                          setTermSchoolDays(Math.min(250, Math.max(1, Number(e.target.value) || 1)))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white/80 p-3 dark:border-slate-800 dark:bg-slate-900/80 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">Total Termly Fee Structure:</span>
+                      <strong className="font-mono tabular-nums text-slate-950 dark:text-white">
+                        {formatMoney(feePreview.termlySubtotal, school.currency)}
+                      </strong>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">
+                        Daily Equivalent ({feePreview.termSchoolDays} days/term):
+                      </span>
+                      <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {formatMoney(feePreview.dailyPayableRate, school.currency)} / day
+                      </strong>
+                    </div>
+                    {feePreview.items.length > 0 && feeCollectionMode === 'daily' && (
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        {feePreview.items.slice(0, 6).map((item) => (
+                          <div key={item.id} className="flex items-center justify-between gap-2">
+                            <span className="truncate">{item.name}:</span>
+                            <span className="font-mono font-semibold shrink-0">
+                              {formatMoney(item.dailyAmount, school.currency)}/day
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {feePreview.items.length === 0 && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                        Configure your Fee Structure items in Fees &amp; Accounting to see itemized daily &amp; termly amounts.
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={savingFeeMode}
+                    onClick={async () => {
+                      setSavingFeeMode(true);
+                      try {
+                        const res = await saveSchoolFeeConfig(school.id, {
+                          feeCollectionMode,
+                          termSchoolDays,
+                        });
+                        if (res.school && onSchoolUpdated) onSchoolUpdated(res.school);
+                        setNotice(
+                          feeCollectionMode === 'daily'
+                            ? `Daily Fee Collection enabled — Termly Fee Structure will be divided by ${termSchoolDays} school days across Report Cards & Parent Portal.`
+                            : `Fee collection mode set to ${feeCollectionMode} (${termSchoolDays} days/term).`
+                        );
+                      } catch (err) {
+                        setNotice(err instanceof Error ? err.message : 'Unable to save fee collection mode.');
+                      } finally {
+                        setSavingFeeMode(false);
+                      }
+                    }}
+                  >
+                    {savingFeeMode ? 'Saving Fee Mode...' : 'Save Fee Collection Mode'}
+                  </Button>
+                </div>
+              );
+            })()}
 
             <div className="grid grid-cols-2 gap-2">
               {ALL_MODULES.map((m) => {
@@ -3124,6 +3584,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     >
                       <option value="Teacher">Teacher</option>
                       <option value="Class Teacher">Class Teacher</option>
+                      <option value="Departmental Head">Departmental Head</option>
                       <option value="Parent">Parent / Guardian</option>
                       <option value="Student">Student</option>
                       <option value="Accountant">Accountant / Bursar</option>
@@ -3138,6 +3599,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                   </div>
                   {(inviteForm.role === 'Teacher' ||
                     inviteForm.role === 'Class Teacher' ||
+                    inviteForm.role === 'Departmental Head' ||
                     inviteForm.role === 'Accountant' ||
                     inviteForm.role === 'Human Resource Manager' ||
                     inviteForm.role === 'Examination Officer' ||
@@ -3382,13 +3844,87 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 ))}
               </div>
             </Card>
+            <Card className="p-6 space-y-4">
+              <div className="flex items-start gap-2.5">
+                <CalendarCheck className="h-5 w-5 text-emerald-800 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="font-display text-lg font-bold">School Reopening &amp; Student Return Deadline</h2>
+                  <p className="text-xs text-slate-500">
+                    Set the official reopening date and deadline for continuing students to register their return on the Student Portal.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1">Reopening Term / Session Label</label>
+                  <Input
+                    placeholder="e.g. Term 2 · 2026/2027 Academic Year"
+                    value={reopeningTermLabel}
+                    onChange={(e) => setReopeningTermLabel(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">School Reopening Date</label>
+                  <Input
+                    type="date"
+                    value={reopeningDate}
+                    onChange={(e) => setReopeningDate(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Student Registration Deadline</label>
+                  <Input
+                    type="date"
+                    value={reopeningDeadline}
+                    onChange={(e) => setReopeningDeadline(e.target.value)}
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reopeningEnabled}
+                  onChange={(e) => setReopeningEnabled(e.target.checked)}
+                />
+                <span>Allow continuing students to confirm return on Student Portal</span>
+              </label>
+              <Button
+                size="sm"
+                disabled={savingReopening}
+                onClick={async () => {
+                  setSavingReopening(true);
+                  try {
+                    const updated = await saveSchoolReopeningSettings(school.id, {
+                      reopeningDate,
+                      reopeningRegistrationDeadline: reopeningDeadline,
+                      reopeningTermLabel,
+                      reopeningRegistrationEnabled: reopeningEnabled,
+                    });
+                    if (updated) onSchoolUpdated?.(updated);
+                    setNotice(
+                      reopeningDeadline
+                        ? `Saved school reopening (${reopeningDate || 'TBA'}) with student registration deadline ${reopeningDeadline}.`
+                        : 'Saved school reopening registration configuration.'
+                    );
+                  } catch (err) {
+                    setNotice(err instanceof Error ? err.message : 'Unable to save reopening settings.');
+                  } finally {
+                    setSavingReopening(false);
+                  }
+                }}
+              >
+                {savingReopening ? 'Saving...' : 'Save Reopening & Deadline'}
+              </Button>
+            </Card>
+
+            <ReportCardThemeEditor
+              school={school}
+              actorUid={actorUid}
+              actorEmail={actorEmail}
+              onSaved={setNotice}
+              onSchoolUpdated={onSchoolUpdated}
+            />
           </div>
-          <ReportCardThemeEditor
-            school={school}
-            actorUid={actorUid}
-            actorEmail={actorEmail}
-            onSaved={setNotice}
-          />
         </div>
       )}
 
@@ -3399,6 +3935,53 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
         onSuccess={(newCredits, newLimit) => {
           setNotice(`SMS package credited! New balance: ${newCredits} / ${newLimit} credits.`);
         }}
+      />
+
+      <LiveClassroomBoardModal
+        open={Boolean(liveClassroomMaterial)}
+        onClose={() => setLiveClassroomMaterial(null)}
+        schoolId={school.id}
+        material={liveClassroomMaterial}
+        initialRole="teacher"
+        availableSlideDecks={learningMaterials.filter(
+          (item) =>
+            item.id !== liveClassroomMaterial?.id &&
+            (!liveClassroomMaterial?.classId || item.classId === liveClassroomMaterial.classId) &&
+            (Boolean(item.slides?.length) ||
+              Boolean(item.recordedTeaching?.slides?.length) ||
+              item.type === 'Slide Deck')
+        )}
+        subjectName={
+          liveClassroomMaterial
+            ? subjects.find((s) => s.id === liveClassroomMaterial.subjectId)?.name
+            : undefined
+        }
+        className={
+          liveClassroomMaterial
+            ? classes.find((c) => c.id === liveClassroomMaterial.classId)?.name
+            : undefined
+        }
+        onMaterialSaved={(updated) => {
+          onMaterialUpdated?.(updated);
+          setLiveClassroomMaterial(updated);
+          setNotice(`Saved board lesson "${updated.title}" for students.`);
+        }}
+      />
+
+      <InAppLessonViewerModal
+        open={Boolean(previewLessonMaterial)}
+        onClose={() => setPreviewLessonMaterial(null)}
+        material={previewLessonMaterial}
+        subjectName={
+          previewLessonMaterial
+            ? subjects.find((s) => s.id === previewLessonMaterial.subjectId)?.name
+            : undefined
+        }
+        className={
+          previewLessonMaterial
+            ? classes.find((c) => c.id === previewLessonMaterial.classId)?.name
+            : undefined
+        }
       />
     </div>
   );

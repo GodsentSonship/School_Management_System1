@@ -1,18 +1,54 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Camera, Copy, Eye, FileDown, FileSpreadsheet, IdCard, Mail, Plus, Search, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  CalendarCheck,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Eye,
+  FileDown,
+  FileSpreadsheet,
+  IdCard,
+  Mail,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { AttendanceRecord, ClassRoom, Exam, Guardian, School, Student, StudentMark, Subject } from '../../types/edugap';
 import {
   createOrUpdateParentInviteOnStudentAdmission,
   createTenantRecord,
   logAuditEvent,
+  registerStudentForReopening,
+  resetSchoolReopeningRegistrations,
+  saveSchoolReopeningSettings,
   updateTenantRecord,
 } from '../../services/edugapService';
-import { exportToExcel, generateId, getInitials, parseExcelFile, readAndCompressImageFile } from '../../lib/utils';
+import {
+  exportMultiSheetExcel,
+  exportToExcel,
+  formatDate,
+  generateId,
+  getInitials,
+  parseExcelWorkbook,
+  readAndCompressImageFile,
+} from '../../lib/utils';
+import {
+  getEffectiveSchoolDepartments,
+  parseMultiSheetStudentRoster,
+  type ParsedStudentSheetGroup,
+} from '../../lib/departmentUtils';
 import { downloadAdmissionLetterPdf, downloadReportCardPdf } from '../../lib/pdfService';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { StudentIdCardModal } from '../modals/StudentIdCardModal';
+import type { FeeStructure, Invoice, PaymentRecord, Term } from '../../types/edugap';
 
 interface StudentsModuleProps {
   school: School;
@@ -23,9 +59,15 @@ interface StudentsModuleProps {
   marks?: StudentMark[];
   subjects?: Subject[];
   attendance?: AttendanceRecord[];
+  terms?: Term[];
+  feeStructures?: FeeStructure[];
+  invoices?: Invoice[];
+  payments?: PaymentRecord[];
   actorUid: string;
   actorEmail: string;
   readOnly?: boolean;
+  onSchoolUpdated?: (school: School) => void;
+  onStudentUpdated?: (student: Student) => void;
 }
 
 export const StudentsModule: React.FC<StudentsModuleProps> = ({
@@ -37,19 +79,56 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   marks = [],
   subjects = [],
   attendance = [],
+  terms = [],
+  feeStructures = [],
+  invoices = [],
+  payments = [],
   actorUid,
   actorEmail,
   readOnly = false,
+  onSchoolUpdated,
+  onStudentUpdated,
 }) => {
+  const [studentViewTab, setStudentViewTab] = useState<'registry' | 'reopening'>('registry');
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [reopeningDate, setReopeningDate] = useState(school.reopeningDate || '');
+  const [reopeningDeadline, setReopeningDeadline] = useState(
+    school.reopeningRegistrationDeadline || ''
+  );
+  const [reopeningTermLabel, setReopeningTermLabel] = useState(school.reopeningTermLabel || '');
+  const [reopeningEnabled, setReopeningEnabled] = useState<boolean>(
+    school.reopeningRegistrationEnabled ?? true
+  );
+  const [savingReopening, setSavingReopening] = useState(false);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [resettingReopening, setResettingReopening] = useState(false);
+  const [reopeningSearch, setReopeningSearch] = useState('');
+  const [reopeningStatusFilter, setReopeningStatusFilter] = useState<'all' | 'registered' | 'pending'>('all');
+  const [updatingStuReturnId, setUpdatingStuReturnId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setReopeningDate(school.reopeningDate || '');
+    setReopeningDeadline(school.reopeningRegistrationDeadline || '');
+    setReopeningTermLabel(school.reopeningTermLabel || '');
+    setReopeningEnabled(school.reopeningRegistrationEnabled ?? true);
+  }, [
+    school.id,
+    school.reopeningDate,
+    school.reopeningRegistrationDeadline,
+    school.reopeningTermLabel,
+    school.reopeningRegistrationEnabled,
+  ]);
   const [showAdmissionPage, setShowAdmissionPage] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
   const [showReportPreview, setShowReportPreview] = useState(false);
   const [promoteTargetClass, setPromoteTargetClass] = useState('');
   const [notice, setNotice] = useState('');
+  const [pendingStudentWorkbookImport, setPendingStudentWorkbookImport] = useState<ParsedStudentSheetGroup[] | null>(null);
+  const [importingStudentWorkbook, setImportingStudentWorkbook] = useState(false);
+  const deptConfigs = useMemo(() => getEffectiveSchoolDepartments(school, classes), [school, classes]);
   const [latestParentInvite, setLatestParentInvite] = useState<{
     studentName: string;
     guardianPhone: string;
@@ -125,6 +204,40 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
     classes.forEach((c) => m.set(c.id, c));
     return m;
   }, [classes]);
+
+  const activeStudents = useMemo(() => students.filter((s) => s.status === 'active'), [students]);
+  const registeredReopeningCount = useMemo(
+    () => activeStudents.filter((s) => Boolean(s.reopeningRegistration?.registeredAt)).length,
+    [activeStudents]
+  );
+  const pendingReopeningCount = activeStudents.length - registeredReopeningCount;
+
+  const filteredReopeningStudents = useMemo(() => {
+    const q = reopeningSearch.trim().toLowerCase();
+    return activeStudents.filter((s) => {
+      const matchesQuery =
+        !q ||
+        `${s.firstName} ${s.lastName}`.toLowerCase().includes(q) ||
+        s.studentIdCode.toLowerCase().includes(q) ||
+        (classMap.get(s.classId)?.name || '').toLowerCase().includes(q);
+      const isReg = Boolean(s.reopeningRegistration?.registeredAt);
+      const matchesState =
+        reopeningStatusFilter === 'all' ||
+        (reopeningStatusFilter === 'registered' && isReg) ||
+        (reopeningStatusFilter === 'pending' && !isReg);
+      return matchesQuery && matchesState;
+    });
+  }, [activeStudents, reopeningSearch, reopeningStatusFilter, classMap]);
+
+  const todayIsoUtc = new Date().toISOString().slice(0, 10);
+  const effectiveDeadline = school.reopeningRegistrationDeadline || '';
+  const isDeadlinePassed = Boolean(effectiveDeadline && todayIsoUtc > effectiveDeadline);
+  const reopeningWindowLabel =
+    school.reopeningRegistrationEnabled === false
+      ? 'Closed by Admin'
+      : isDeadlinePassed
+        ? 'Deadline Passed'
+        : 'Open';
 
   const handleNewStudentPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -360,45 +473,230 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   const handleBulkImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const rows = await parseExcelFile(file);
-    let imported = 0;
-    const defaultClass = classes[0];
-    for (const row of rows) {
-      const firstName = String(row.FirstName || row.firstName || '').trim();
-      const lastName = String(row.LastName || row.lastName || '').trim();
-      if (!firstName || !lastName) continue;
-      const stuId = generateId('stu');
-      const code = `${school.schoolCode}-${String(students.length + imported + 1).padStart(3, '0')}`;
-      await createTenantRecord(
-        school.id,
-        'students',
-        {
-          studentIdCode: code,
-          firstName,
-          lastName,
-          dateOfBirth: String(row.DOB || '2012-01-01'),
-          gender: String(row.Gender || 'Male').toLowerCase().startsWith('f') ? 'Female' : 'Male',
-          nationality: String(row.Nationality || 'Ghanaian'),
-          address: String(row.Address || school.town),
-          admissionDate: new Date().toISOString().slice(0, 10),
-          classId: defaultClass?.id || '',
-          classArm: String(row.Arm || defaultClass?.arms[0] || 'A'),
-          boardingStatus: String(row.Boarding || 'Day') === 'Boarding' ? 'Boarding' : 'Day',
-          studentCategory: 'Regular',
-          status: 'active',
-          guardianName: String(row.GuardianName || 'Parent / Guardian'),
-          guardianPhone: String(row.GuardianPhone || '0240000000'),
-          guardianRelationship: 'Parent',
-          emergencyContactName: String(row.GuardianName || 'Emergency Contact'),
-          emergencyContactPhone: String(row.GuardianPhone || '0240000000'),
-          academicHistory: [{ academicYear: 'Current', className: defaultClass?.name || 'Class', outcome: 'Bulk Imported' }],
-        },
-        stuId
+    try {
+      const sheets = await parseExcelWorkbook(file);
+      const groups = parseMultiSheetStudentRoster(
+        sheets,
+        classes,
+        school.town || 'Accra',
+        school.schoolType
       );
-      imported += 1;
+      if (groups.length === 0) {
+        setNotice(
+          'No valid student records found. Save each class as its own sheet tab (e.g. Nursery 1, Basic 1, JHS 1) with student details inside the cells.'
+        );
+      } else {
+        const totalStudents = groups.reduce((sum, g) => sum + g.students.length, 0);
+        setPendingStudentWorkbookImport(groups);
+        setStudentViewTab('registry');
+        setNotice(
+          `Parsed ${totalStudents} student${totalStudents === 1 ? '' : 's'} across ${groups.length} class sheet${groups.length === 1 ? '' : 's'} from "${file.name}". Review the preview below and confirm import.`
+        );
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to parse student Excel workbook.');
+    } finally {
+      e.target.value = '';
     }
-    setNotice(`Bulk imported ${imported} student records from Excel.`);
-    e.target.value = '';
+  };
+
+  const handleConfirmStudentWorkbookImport = async () => {
+    if (!pendingStudentWorkbookImport || pendingStudentWorkbookImport.length === 0) return;
+    setImportingStudentWorkbook(true);
+    try {
+      const workingClasses = [...classes];
+      let classesCreated = 0;
+      let studentsCreated = 0;
+      let seq = students.length;
+
+      for (const group of pendingStudentWorkbookImport) {
+        const cleanName = group.className.trim();
+        const compactName = cleanName.toLowerCase().replace(/\s+/g, '');
+        let targetClass =
+          (group.matchedClassId ? workingClasses.find((c) => c.id === group.matchedClassId) : undefined) ||
+          workingClasses.find(
+            (c) =>
+              c.name.trim().toLowerCase() === cleanName.toLowerCase() ||
+              c.name.trim().toLowerCase().replace(/\s+/g, '') === compactName
+          );
+
+        const uniqueArms = Array.from(
+          new Set(group.students.map((s) => s.classArm.trim()).filter(Boolean))
+        );
+
+        if (!targetClass) {
+          const newClassId = await createTenantRecord(school.id, 'classes', {
+            name: cleanName,
+            department: group.department,
+            levelOrder: workingClasses.length + 1,
+            arms: uniqueArms.length > 0 ? uniqueArms : ['A'],
+            capacity: Math.max(40, group.students.length + 5),
+          });
+          targetClass = {
+            id: newClassId,
+            schoolId: school.id,
+            name: cleanName,
+            department: group.department,
+            levelOrder: workingClasses.length + 1,
+            arms: uniqueArms.length > 0 ? uniqueArms : ['A'],
+            capacity: Math.max(40, group.students.length + 5),
+          };
+          workingClasses.push(targetClass);
+          classesCreated += 1;
+        } else {
+          const mergedArms = Array.from(new Set([...(targetClass.arms || ['A']), ...uniqueArms]));
+          const armsChanged = mergedArms.length !== (targetClass.arms || []).length;
+          const deptNeedsUpdate = !targetClass.department && Boolean(group.department);
+          if (armsChanged || deptNeedsUpdate) {
+            await updateTenantRecord(school.id, 'classes', targetClass.id, {
+              ...(armsChanged ? { arms: mergedArms } : {}),
+              ...(deptNeedsUpdate ? { department: group.department } : {}),
+            });
+            targetClass.arms = mergedArms;
+            if (deptNeedsUpdate) targetClass.department = group.department;
+          }
+        }
+
+        const admissionToday = new Date().toISOString().slice(0, 10);
+        for (const row of group.students) {
+          seq += 1;
+          const stuId = generateId('stu');
+          const code =
+            row.studentIdCode ||
+            `${school.schoolCode}-${String(seq).padStart(3, '0')}`;
+          await createTenantRecord(
+            school.id,
+            'students',
+            {
+              studentIdCode: code,
+              firstName: row.firstName,
+              lastName: row.lastName,
+              ...(row.otherNames ? { otherNames: row.otherNames } : {}),
+              dateOfBirth: row.dateOfBirth,
+              gender: row.gender,
+              nationality: row.nationality,
+              address: row.address,
+              admissionDate: admissionToday,
+              classId: targetClass.id,
+              classArm: row.classArm || targetClass.arms?.[0] || 'A',
+              boardingStatus: row.boardingStatus,
+              studentCategory: 'Regular',
+              status: 'active',
+              guardianName: row.guardianName,
+              guardianPhone: row.guardianPhone,
+              ...(row.guardianEmail ? { guardianEmail: row.guardianEmail } : {}),
+              guardianRelationship: row.guardianRelationship,
+              emergencyContactName: row.guardianName,
+              emergencyContactPhone: row.guardianPhone,
+              academicHistory: [
+                {
+                  academicYear: 'Current',
+                  className: targetClass.name,
+                  outcome: 'Multi-Sheet Excel Import',
+                },
+              ],
+            },
+            stuId
+          );
+          studentsCreated += 1;
+        }
+      }
+
+      await logAuditEvent(
+        school.id,
+        actorUid,
+        actorEmail,
+        'STUDENTS_MULTI_SHEET_IMPORTED',
+        'students',
+        school.id,
+        `Imported ${studentsCreated} students across ${pendingStudentWorkbookImport.length} class sheet(s)${
+          classesCreated > 0 ? ` (${classesCreated} new classes created)` : ''
+        }`
+      );
+
+      setPendingStudentWorkbookImport(null);
+      setNotice(
+        `Imported ${studentsCreated} student${studentsCreated === 1 ? '' : 's'} across ${
+          pendingStudentWorkbookImport.length
+        } class sheet${pendingStudentWorkbookImport.length === 1 ? '' : 's'}${
+          classesCreated > 0 ? ` (${classesCreated} new class${classesCreated === 1 ? '' : 'es'} created)` : ''
+        }.`
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to import student workbook.');
+    } finally {
+      setImportingStudentWorkbook(false);
+    }
+  };
+
+  const handleDownloadStudentMultiSheetTemplate = () => {
+    const targetNames =
+      classes.length > 0
+        ? classes.map((c) => c.name)
+        : ['Nursery 1', 'Basic 1', 'Basic 4', 'JHS 1'];
+    const sheets = targetNames.map((clsName, idx) => ({
+      sheetName: clsName,
+      rows: [
+        {
+          StudentID: `${school.schoolCode}-${String(idx * 10 + 1).padStart(3, '0')}`,
+          FullName: 'Ama Mensah',
+          Gender: 'Female',
+          DOB: '2016-04-12',
+          Arm: 'A',
+          Boarding: 'Day',
+          GuardianName: 'Kwame Mensah',
+          GuardianPhone: '0241234567',
+          GuardianEmail: 'parent@example.com',
+          Address: school.town || 'Accra',
+        },
+        {
+          StudentID: `${school.schoolCode}-${String(idx * 10 + 2).padStart(3, '0')}`,
+          FullName: 'Kofi Boateng',
+          Gender: 'Male',
+          DOB: '2016-08-22',
+          Arm: 'A',
+          Boarding: 'Day',
+          GuardianName: 'Akua Boateng',
+          GuardianPhone: '0209876543',
+          GuardianEmail: '',
+          Address: school.town || 'Accra',
+        },
+      ],
+    }));
+    exportMultiSheetExcel(sheets, `${school.schoolCode}_Class_Student_List_Template.xlsx`);
+  };
+
+  const handleExportStudentsByClassSheet = () => {
+    if (filtered.length === 0) {
+      setNotice('No student records match the current filter to export.');
+      return;
+    }
+    const grouped = new Map<string, Record<string, unknown>[]>();
+    filtered.forEach((s) => {
+      const clsName = classMap.get(s.classId)?.name || 'Unassigned';
+      const list = grouped.get(clsName) || [];
+      list.push({
+        StudentID: s.studentIdCode,
+        FullName: `${s.firstName} ${s.otherNames ? `${s.otherNames} ` : ''}${s.lastName}`.trim(),
+        FirstName: s.firstName,
+        LastName: s.lastName,
+        Gender: s.gender,
+        DOB: s.dateOfBirth,
+        Arm: s.classArm,
+        Boarding: s.boardingStatus,
+        Status: s.status,
+        GuardianName: s.guardianName,
+        GuardianPhone: s.guardianPhone,
+        GuardianEmail: s.guardianEmail || '',
+        Address: s.address,
+      });
+      grouped.set(clsName, list);
+    });
+    const sheets = Array.from(grouped.entries()).map(([sheetName, rows]) => ({
+      sheetName,
+      rows,
+    }));
+    exportMultiSheetExcel(sheets, `${school.schoolCode}_Students_By_Class.xlsx`);
   };
 
   const handleLifecycleAction = async (
@@ -492,7 +790,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                   {form.firstName || form.lastName ? getInitials(`${form.firstName} ${form.lastName}`) : 'PHOTO'}
                 </div>
               )}
-              <div className="flex-1 min-w-[220px] space-y-1.5">
+              <div className="flex-1 min-w-0 w-full sm:min-w-[220px] space-y-1.5">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">Official Student Passport Photo</p>
                 <p className="text-xs text-slate-500 max-w-xl">
                   Used on the Front &amp; Back printable Student ID Card, Terminal Report Card, Admission Letter, and Attendance Roster.
@@ -839,12 +1137,28 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!readOnly && (
-            <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
-              <Upload className="h-3.5 w-3.5" />
-              <span>Import Excel</span>
-              <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleBulkImport} />
-            </label>
+            <>
+              <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Class Excel</span>
+                <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleBulkImport} />
+              </label>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleDownloadStudentMultiSheetTemplate}
+              >
+                <FileDown className="h-3.5 w-3.5" /> Class Sheet Template
+              </Button>
+            </>
           )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportStudentsByClassSheet}
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" /> Export by Class
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -866,14 +1180,44 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
               )
             }
           >
-            <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
+            <FileSpreadsheet className="h-3.5 w-3.5" /> Flat Export
           </Button>
-          {!readOnly && (
+          {!readOnly && studentViewTab === 'registry' && (
             <Button size="sm" onClick={() => setShowAdmissionPage(true)}>
               <Plus className="h-3.5 w-3.5" /> Admit Student
             </Button>
           )}
         </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setStudentViewTab('registry')}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            studentViewTab === 'registry'
+              ? 'bg-emerald-950 text-white dark:bg-emerald-600'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+          }`}
+        >
+          <span>Student Registry</span>
+          <span className="font-mono tabular-nums opacity-80">({students.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudentViewTab('reopening')}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            studentViewTab === 'reopening'
+              ? 'bg-emerald-950 text-white dark:bg-emerald-600'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+          }`}
+        >
+          <CalendarCheck className="h-3.5 w-3.5" />
+          <span>Reopening &amp; Return Registration</span>
+          <span className="font-mono tabular-nums opacity-80">
+            ({registeredReopeningCount}/{activeStudents.length})
+          </span>
+        </button>
       </div>
 
       {notice && (
@@ -882,65 +1226,543 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
         </div>
       )}
 
-      {latestParentInvite && (
-        <Card className="p-4 border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      {pendingStudentWorkbookImport && (
+        <Card className="p-6 space-y-4 border-2 border-emerald-600/40 bg-emerald-50/40 dark:bg-emerald-950/20">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <strong>Parent / Guardian Portal Accounts Ready</strong> for{' '}
-              <strong>{latestParentInvite.studentName}</strong>
+              <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-200">
+                Multi-Sheet Class Student Roster Preview ({pendingStudentWorkbookImport.length} Sheet
+                {pendingStudentWorkbookImport.length === 1 ? '' : 's'})
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Each worksheet tab name is mapped to a Class and its student rows are imported directly into that class.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setLatestParentInvite(null)}
-              className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-            >
-              Dismiss
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={importingStudentWorkbook}
+                onClick={() => setPendingStudentWorkbookImport(null)}
+              >
+                <X className="h-3.5 w-3.5" /> Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={importingStudentWorkbook}
+                onClick={handleConfirmStudentWorkbookImport}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {importingStudentWorkbook
+                  ? 'Importing Students...'
+                  : `Import ${pendingStudentWorkbookImport.reduce((sum, g) => sum + g.students.length, 0)} Students Across ${pendingStudentWorkbookImport.length} Classes`}
+              </Button>
+            </div>
           </div>
-          {(latestParentInvite.results && latestParentInvite.results.length > 0
-            ? latestParentInvite.results
-            : [
-                {
-                  fullName: 'Parent / Guardian',
-                  relationship: 'Guardian',
-                  phone: latestParentInvite.guardianPhone,
-                  inviteId: '',
-                  signupUrl: latestParentInvite.signupUrl,
-                  alreadyActiveParent: latestParentInvite.alreadyActiveParent,
-                  smsStatus: latestParentInvite.smsStatus,
-                  emailStatus: latestParentInvite.emailStatus,
-                },
-              ]
-          ).map((res, idx) => (
-            <div key={idx} className="rounded-lg bg-white/80 dark:bg-slate-900/60 p-2.5 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  <strong>{res.fullName}</strong> ({res.relationship}) · {res.phone}
-                </span>
-                <span className="font-mono text-[11px]">
-                  {res.alreadyActiveParent ? 'Linked to existing account' : 'New invite'} · Email:{' '}
-                  {res.emailStatus || 'skipped'} · SMS: {res.smsStatus}
-                  {res.activationCode ? ` · Code: ${res.activationCode}` : ''}
-                </span>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[380px] overflow-y-auto pr-1">
+            {pendingStudentWorkbookImport.map((group, idx) => (
+              <div
+                key={`${group.sheetName}-${idx}`}
+                className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-slate-900 dark:text-white">
+                    Sheet: {group.className}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      group.willCreateClass
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        : 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
+                    }`}
+                  >
+                    {group.willCreateClass ? 'New Class' : 'Matched Class'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-500">Dept:</span>
+                  <Select
+                    className="h-7 text-[11px]"
+                    value={group.department}
+                    onChange={(e) =>
+                      setPendingStudentWorkbookImport((prev) =>
+                        prev
+                          ? prev.map((item, i) =>
+                              i === idx ? { ...item, department: e.target.value } : item
+                            )
+                          : prev
+                      )
+                    }
+                  >
+                    {deptConfigs.map((d) => (
+                      <option key={d.id} value={d.name}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {group.students.length} student{group.students.length === 1 ? '' : 's'} detected
+                </div>
+                <div className="space-y-1 border-t border-slate-100 pt-2 dark:border-slate-800">
+                  {group.students.slice(0, 4).map((stu, sIdx) => (
+                    <div key={sIdx} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {stu.firstName} {stu.lastName}
+                      </span>
+                      <span className="text-slate-500 shrink-0">
+                        {stu.gender} · Arm {stu.classArm}
+                      </span>
+                    </div>
+                  ))}
+                  {group.students.length > 4 && (
+                    <div className="text-[10px] text-slate-400">
+                      +{group.students.length - 4} more student{group.students.length - 4 === 1 ? '' : 's'}
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Input readOnly value={res.signupUrl} className="font-mono text-[11px] h-8" />
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {studentViewTab === 'reopening' ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card className="p-4 border-t-2 border-t-slate-600 space-y-1">
+              <div className="text-xs text-slate-500">Active Continuing Students</div>
+              <div className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
+                {activeStudents.length}
+              </div>
+              <div className="text-[11px] text-slate-500">Expected to confirm return</div>
+            </Card>
+            <Card className="p-4 border-t-2 border-t-emerald-600 space-y-1">
+              <div className="text-xs text-slate-500">Confirmed Returning</div>
+              <div className="font-display text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {registeredReopeningCount}
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums">
+                {activeStudents.length > 0
+                  ? `${Math.round((registeredReopeningCount / activeStudents.length) * 100)}% confirmed`
+                  : '0% confirmed'}
+              </div>
+            </Card>
+            <Card className="p-4 border-t-2 border-t-amber-500 space-y-1">
+              <div className="text-xs text-slate-500">Pending Confirmation</div>
+              <div className="font-display text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                {pendingReopeningCount}
+              </div>
+              <div className="text-[11px] text-slate-500">Not yet registered</div>
+            </Card>
+            <Card className="p-4 border-t-2 border-t-sky-600 space-y-1">
+              <div className="text-xs text-slate-500">Registration Window</div>
+              <div
+                className={`font-display text-lg font-bold ${
+                  reopeningWindowLabel === 'Open'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {reopeningWindowLabel}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                {effectiveDeadline ? `Deadline: ${formatDate(effectiveDeadline)}` : 'No deadline set'}
+              </div>
+            </Card>
+          </div>
+
+          <Card className="p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-950 dark:text-white">
+                  Reopening Schedule &amp; Student Registration Deadline
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Continuing students must register before the deadline on their Student Portal to confirm they are returning to {school.name}.
+                </p>
+              </div>
+              {!readOnly && registeredReopeningCount > 0 && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => navigator.clipboard?.writeText(res.signupUrl)}
+                  onClick={() => setConfirmResetAll((prev) => !prev)}
                 >
-                  <Copy className="h-3.5 w-3.5" /> Copy
+                  <RotateCcw className="h-3.5 w-3.5" /> Start New Term Cycle
                 </Button>
+              )}
+            </div>
+
+            {confirmResetAll && !readOnly && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 dark:border-amber-800 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="text-amber-950 dark:text-amber-200">
+                  <strong>Reset all {registeredReopeningCount} reopening confirmation(s)?</strong>{' '}
+                  Students will need to register again for the upcoming term cycle.
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setConfirmResetAll(false)}
+                    disabled={resettingReopening}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    disabled={resettingReopening}
+                    onClick={async () => {
+                      setResettingReopening(true);
+                      try {
+                        const res = await resetSchoolReopeningRegistrations(school.id, 'all');
+                        students.forEach((stu) => {
+                          if (stu.reopeningRegistration) {
+                            onStudentUpdated?.({ ...stu, reopeningRegistration: undefined });
+                          }
+                        });
+                        setConfirmResetAll(false);
+                        setNotice(`Cleared ${res.clearedCount} reopening registration(s) for the new term cycle.`);
+                      } catch (err) {
+                        setNotice(err instanceof Error ? err.message : 'Unable to reset reopening registrations.');
+                      } finally {
+                        setResettingReopening(false);
+                      }
+                    }}
+                  >
+                    {resettingReopening ? 'Resetting...' : 'Confirm Reset All'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+              <div className="sm:col-span-2">
+                <label className="block font-medium mb-1">Reopening Term / Session Label</label>
+                <Input
+                  disabled={readOnly}
+                  placeholder="e.g. Term 2 · 2026/2027 Academic Year"
+                  value={reopeningTermLabel}
+                  onChange={(e) => setReopeningTermLabel(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">School Reopening Date</label>
+                <Input
+                  type="date"
+                  disabled={readOnly}
+                  value={reopeningDate}
+                  onChange={(e) => setReopeningDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Registration Deadline *</label>
+                <Input
+                  type="date"
+                  disabled={readOnly}
+                  value={reopeningDeadline}
+                  onChange={(e) => setReopeningDeadline(e.target.value)}
+                />
               </div>
             </div>
-          ))}
-        </Card>
-      )}
 
-      <Card className="p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
+            {!readOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reopeningEnabled}
+                    onChange={(e) => setReopeningEnabled(e.target.checked)}
+                  />
+                  <span>Accept continuing-student reopening registrations on Student Portal</span>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingReopening}
+                  onClick={async () => {
+                    setSavingReopening(true);
+                    try {
+                      const updated = await saveSchoolReopeningSettings(school.id, {
+                        reopeningDate,
+                        reopeningRegistrationDeadline: reopeningDeadline,
+                        reopeningTermLabel,
+                        reopeningRegistrationEnabled: reopeningEnabled,
+                      });
+                      if (updated) onSchoolUpdated?.(updated);
+                      setNotice(
+                        reopeningDeadline
+                          ? `Saved reopening (${reopeningDate || 'TBA'}) and student registration deadline (${reopeningDeadline}).`
+                          : 'Saved reopening registration settings.'
+                      );
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Unable to save reopening settings.');
+                    } finally {
+                      setSavingReopening(false);
+                    }
+                  }}
+                >
+                  <CalendarCheck className="h-3.5 w-3.5" />
+                  {savingReopening ? 'Saving...' : 'Save Reopening & Deadline'}
+                </Button>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-4 flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-0 w-full sm:min-w-[220px]">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-3" />
+              <Input
+                className="pl-9"
+                placeholder="Search active student by name, ID, or class..."
+                value={reopeningSearch}
+                onChange={(e) => setReopeningSearch(e.target.value)}
+              />
+            </div>
+            <Select
+              className="w-full sm:w-48"
+              value={reopeningStatusFilter}
+              onChange={(e) => setReopeningStatusFilter(e.target.value as 'all' | 'registered' | 'pending')}
+            >
+              <option value="all">All Active Students ({activeStudents.length})</option>
+              <option value="registered">Confirmed Returning ({registeredReopeningCount})</option>
+              <option value="pending">Pending Confirmation ({pendingReopeningCount})</option>
+            </Select>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                exportToExcel(
+                  filteredReopeningStudents.map((s) => ({
+                    StudentID: s.studentIdCode,
+                    StudentName: `${s.firstName} ${s.lastName}`,
+                    Class: `${classMap.get(s.classId)?.name || 'Class'} (${s.classArm})`,
+                    ReturnStatus: s.reopeningRegistration?.registeredAt ? 'Registered' : 'Pending',
+                    BoardingChoice: s.reopeningRegistration?.boardingStatus || s.boardingStatus,
+                    ArrivalDate: s.reopeningRegistration?.arrivalDate || '',
+                    RegisteredAt: s.reopeningRegistration?.registeredAt || '',
+                    GuardianConfirmed: s.reopeningRegistration?.guardianConfirmed ? 'Yes' : 'No',
+                    Note: s.reopeningRegistration?.note || '',
+                  })),
+                  `${school.schoolCode}_Reopening_Return_List.xlsx`
+                )
+              }
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" /> Export Return List
+            </Button>
+          </Card>
+
+          <Card className="overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Student</th>
+                    <th className="px-4 py-3 font-medium">Class</th>
+                    <th className="px-4 py-3 font-medium">Return Status</th>
+                    <th className="px-4 py-3 font-medium">Boarding &amp; Arrival</th>
+                    <th className="px-4 py-3 font-medium">Notes / Guardian</th>
+                    {!readOnly && <th className="px-4 py-3 font-medium text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredReopeningStudents.length === 0 ? (
+                    <tr>
+                      <td colSpan={readOnly ? 5 : 6} className="px-4 py-8 text-center text-slate-500">
+                        No continuing students match this filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredReopeningStudents.map((stu) => {
+                      const reg = stu.reopeningRegistration;
+                      const clsName = classMap.get(stu.classId)?.name || 'Unassigned';
+                      const isBusy = updatingStuReturnId === stu.id;
+                      return (
+                        <tr key={stu.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {stu.firstName} {stu.lastName}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">{stu.studentIdCode}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            {clsName} ({stu.classArm})
+                          </td>
+                          <td className="px-4 py-3">
+                            {reg?.registeredAt ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 className="h-3.5 w-3.5" /> Confirmed Returning
+                                </span>
+                                <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                  {formatDate(reg.registeredAt)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
+                                <Clock className="h-3.5 w-3.5" /> Pending
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums">
+                            {reg?.registeredAt ? (
+                              <div>
+                                <span className="font-medium">{reg.boardingStatus || stu.boardingStatus}</span>
+                                {reg.arrivalDate && (
+                                  <div className="font-mono text-[11px] text-slate-500">
+                                    Arrival: {formatDate(reg.arrivalDate)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">{stu.boardingStatus}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 max-w-xs">
+                            {reg?.registeredAt ? (
+                              <div className="space-y-0.5">
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                  Guardian Confirmed: {reg.guardianConfirmed ? 'Yes' : 'No'}
+                                </div>
+                                {reg.note && <div className="text-[11px] text-slate-500 truncate">{reg.note}</div>}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          {!readOnly && (
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              {reg?.registeredAt ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setUpdatingStuReturnId(stu.id);
+                                    try {
+                                      await resetSchoolReopeningRegistrations(school.id, 'student', stu.id);
+                                      onStudentUpdated?.({ ...stu, reopeningRegistration: undefined });
+                                      setNotice(`Reset reopening confirmation for ${stu.firstName} ${stu.lastName}.`);
+                                    } catch (err) {
+                                      setNotice(err instanceof Error ? err.message : 'Unable to reset student.');
+                                    } finally {
+                                      setUpdatingStuReturnId(null);
+                                    }
+                                  }}
+                                >
+                                  Reset
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setUpdatingStuReturnId(stu.id);
+                                    try {
+                                      const updated = await registerStudentForReopening({
+                                        schoolId: school.id,
+                                        studentId: stu.id,
+                                        boardingStatus: stu.boardingStatus,
+                                        arrivalDate:
+                                          reopeningDate ||
+                                          school.reopeningDate ||
+                                          new Date().toISOString().slice(0, 10),
+                                        guardianConfirmed: true,
+                                        note: 'Marked returning by School Administrator',
+                                      });
+                                      onStudentUpdated?.(updated);
+                                      setNotice(`Marked ${stu.firstName} ${stu.lastName} as confirmed returning.`);
+                                    } catch (err) {
+                                      setNotice(err instanceof Error ? err.message : 'Unable to confirm return.');
+                                    } finally {
+                                      setUpdatingStuReturnId(null);
+                                    }
+                                  }}
+                                >
+                                  {isBusy ? 'Saving...' : 'Mark Returned'}
+                                </Button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <>
+          {latestParentInvite && (
+            <Card className="p-4 border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>Parent / Guardian Portal Accounts Ready</strong> for{' '}
+                  <strong>{latestParentInvite.studentName}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLatestParentInvite(null)}
+                  className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+              {(latestParentInvite.results && latestParentInvite.results.length > 0
+                ? latestParentInvite.results
+                : [
+                    {
+                      fullName: 'Parent / Guardian',
+                      relationship: 'Guardian',
+                      phone: latestParentInvite.guardianPhone,
+                      inviteId: '',
+                      signupUrl: latestParentInvite.signupUrl,
+                      alreadyActiveParent: latestParentInvite.alreadyActiveParent,
+                      smsStatus: latestParentInvite.smsStatus,
+                      emailStatus: latestParentInvite.emailStatus,
+                    },
+                  ]
+              ).map((res, idx) => (
+                <div key={idx} className="rounded-lg bg-white/80 dark:bg-slate-900/60 p-2.5 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>{res.fullName}</strong> ({res.relationship}) · {res.phone}
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      {res.alreadyActiveParent ? 'Linked to existing account' : 'New invite'} · Email:{' '}
+                      {res.emailStatus || 'skipped'} · SMS: {res.smsStatus}
+                      {res.activationCode ? ` · Code: ${res.activationCode}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input readOnly value={res.signupUrl} className="font-mono text-[11px] h-8" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigator.clipboard?.writeText(res.signupUrl)}
+                    >
+                      <Copy className="h-3.5 w-3.5" /> Copy
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+
+          <Card className="p-4 flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-0 w-full sm:min-w-[220px]">
           <Search className="h-4 w-4 text-slate-400 absolute left-3 top-3" />
           <Input
             className="pl-9"
@@ -949,13 +1771,13 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <Select className="w-44" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
+        <Select className="w-full sm:w-44" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
           <option value="all">All Classes</option>
           {classes.map((c) => (
             <option key={c.id} value={c.id}>{c.name}</option>
           ))}
         </Select>
-        <Select className="w-40" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+        <Select className="w-full sm:w-40" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
           <option value="active">Active Students</option>
           <option value="graduated">Graduated / Alumni</option>
           <option value="transferred">Transferred</option>
@@ -1056,6 +1878,8 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
           </table>
         </div>
       </Card>
+        </>
+      )}
 
       {/* Student Front & Back ID Card Modal */}
       <StudentIdCardModal
@@ -1098,7 +1922,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                     {getInitials(`${selectedStudent.firstName} ${selectedStudent.lastName}`)}
                   </div>
                 )}
-                <div className="flex-1 min-w-[200px] space-y-2">
+                <div className="flex-1 min-w-0 w-full sm:min-w-[200px] space-y-2">
                   <div>
                     <div className="font-display text-base font-bold">
                       {selectedStudent.firstName} {selectedStudent.lastName}
@@ -1147,10 +1971,15 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                               className: selectedClsName,
                               exam: latestExam,
                               academicYearName: 'Current Year',
-                              termName: 'Current Term',
+                              termName: terms[0]?.name || 'Current Term',
                               marks: stuExamMarks,
                               subjects,
                               attendanceSummary: computeStudentAttendanceSummary(attendance, selectedStudent.id),
+                              feeStructures,
+                              invoices,
+                              payments,
+                              classes,
+                              currentTermId: latestExam.termId || terms[0]?.id || school.activeTermId,
                             })
                           }
                         >
@@ -1171,10 +2000,15 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                   className={selectedClsName}
                   exam={latestExam}
                   academicYearName="Current Year"
-                  termName="Current Term"
+                  termName={terms[0]?.name || 'Current Term'}
                   marks={stuExamMarks}
                   subjects={subjects}
                   attendanceSummary={computeStudentAttendanceSummary(attendance, selectedStudent.id)}
+                  feeStructures={feeStructures}
+                  invoices={invoices}
+                  payments={payments}
+                  classes={classes}
+                  currentTermId={latestExam.termId || terms[0]?.id || school.activeTermId}
                 />
               )}
 
@@ -1210,7 +2044,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                 <h4 className="text-xs font-semibold">Promote or Transfer Without Creating Duplicate Account</h4>
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
-                    className="flex-1 min-w-[180px]"
+                    className="flex-1 min-w-0 w-full sm:min-w-[180px]"
                     value={promoteTargetClass}
                     onChange={(e) => setPromoteTargetClass(e.target.value)}
                   >

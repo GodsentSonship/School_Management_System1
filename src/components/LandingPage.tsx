@@ -7,14 +7,19 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   CreditCard,
   FileSpreadsheet,
+  Globe,
   GraduationCap,
   HelpCircle,
   ImagePlus,
   Lock,
   Mail,
+  Megaphone,
+  Menu,
+  MessageCircle,
   MessageSquare,
   Moon,
   Phone,
@@ -24,6 +29,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { PrivacyPolicyConsent, PrivacyPolicyModal } from './PrivacyPolicyConsent';
+import heroCampusImg from '../assets/images/hero_campus_ghana_1796312511595.jpg';
+import classroomImg from '../assets/images/portal_classroom_learning_1796312511764.jpg';
 import type {
   ApplicationPublicStatus,
   BillingCycle,
@@ -48,6 +56,7 @@ import { formatMoney, readAndCompressImageFile } from '../lib/utils';
 interface LandingPageProps {
   plans: SubscriptionPlanConfig[];
   pricingRules: PlatformPricingRules;
+  announcements?: { id: string; title: string; body: string; createdAt: string }[];
   isSignedIn: boolean;
   userEmail?: string | null;
   userUid?: string | null;
@@ -66,6 +75,7 @@ interface LandingPageProps {
 export const LandingPage: React.FC<LandingPageProps> = ({
   plans,
   pricingRules,
+  announcements = [],
   isSignedIn,
   userEmail,
   userUid,
@@ -77,6 +87,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterWorkspace,
   onStartRegistration,
 }) => {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [applyPolicyRead, setApplyPolicyRead] = useState(false);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [calcStudents, setCalcStudents] = useState(200);
   const [calcModules, setCalcModules] = useState<ModuleKey[]>([
@@ -179,8 +192,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const handleSubmitSchoolApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     setApplyError('');
-    if (!applyForm.termsAccepted) {
-      setApplyError('Please accept the EDUGAP Terms & Conditions before submitting.');
+    if (!applyPolicyRead || !applyForm.termsAccepted) {
+      setApplyError('Please read and accept the EDUGAP Privacy Policy and Terms & Conditions before submitting.');
       return;
     }
     setApplySubmitting(true);
@@ -368,7 +381,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <Building2 className="h-8 w-8 text-slate-400" />
                     )}
                   </div>
-                  <div className="space-y-1.5 flex-1 min-w-[220px]">
+                  <div className="space-y-1.5 flex-1 min-w-0 w-full sm:min-w-[220px]">
                     <div className="font-semibold text-slate-900 dark:text-white">Official School Logo / Crest (Optional)</div>
                     <p className="text-slate-500">
                       Used on your portal header, Student ID cards, terminal report cards (including watermark), and financial receipts.
@@ -505,17 +518,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 </div>
 
-                <label className="flex items-start gap-2.5 cursor-pointer rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={applyForm.termsAccepted}
-                    onChange={(e) => setApplyForm({ ...applyForm, termsAccepted: e.target.checked })}
-                  />
-                  <span className="leading-relaxed">
-                    I confirm that the above school details are accurate and I accept the EDUGAP Multi-Tenant Terms of Service, Privacy Policy, and Platform Owner verification process.
-                  </span>
-                </label>
+                <PrivacyPolicyConsent
+                  policyTitle={pricingRules.privacyPolicyTitle}
+                  policyText={pricingRules.privacyPolicyText}
+                  policyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
+                  hasRead={applyPolicyRead}
+                  accepted={applyForm.termsAccepted}
+                  onMarkReadAndAccept={() => {
+                    setApplyPolicyRead(true);
+                    setApplyForm({ ...applyForm, termsAccepted: true });
+                  }}
+                  onToggleAccept={(checked) => setApplyForm({ ...applyForm, termsAccepted: checked })}
+                  label="I have read and accept the EDUGAP Privacy Policy, Multi-Tenant Terms of Service, and Platform Owner verification process."
+                />
               </Card>
 
               {applyError && (
@@ -725,59 +740,127 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     );
   }
 
+  const tickerUpdates =
+    announcements.length > 0
+      ? announcements
+      : [
+          {
+            id: 'welcome-default',
+            title: 'WELCOME TO EDUGAP',
+            body: 'Complete isolated portals for Nursery, Primary, JHS, SHS, Technical & Tertiary schools.',
+            createdAt: '',
+          },
+          {
+            id: 'features-default',
+            title: 'CAMPUS SUITE',
+            body: 'Manage admissions, front-and-back student IDs, custom report cards, Cedis fee ledgers, and parent updates in one place.',
+            createdAt: '',
+          },
+        ];
+
+  const tickerDurationSec = Math.max(36, tickerUpdates.length * 22);
+
+  const openSchoolRegistration = () => {
+    setApplyError('');
+    setSubmittedRef(null);
+    setMobileMenuOpen(false);
+    setApplyOpen(true);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Bar Contract: 3 clean zones */}
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Top Bar Contract: Clean white sticky header, 3 zones */}
       <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 sm:gap-8 px-4 sm:px-6 py-3 sm:py-3.5">
           <a
             href="#top"
-            className="font-display text-xl font-extrabold tracking-tight text-emerald-900 dark:text-emerald-400 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
-            EDUGAP
+            <img
+              src="/icon.svg"
+              alt="EDUGAP Crest"
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 rounded-lg shrink-0 object-cover"
+            />
+            <span className="font-display text-lg font-extrabold tracking-tight text-[#14356b] dark:text-white">
+              EDUGAP
+            </span>
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <a href="#capabilities" className="hover:text-emerald-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Capabilities
+            <a
+              href="#capabilities"
+              className="hover:text-[#14356b] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Features
             </a>
-            <a href="#portals" className="hover:text-emerald-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Portals
+            <a
+              href="#ecosystem"
+              className="hover:text-[#14356b] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Our Ecosystem
             </a>
-            <a href="#pricing" className="hover:text-emerald-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+            <a
+              href="#pricing"
+              className="hover:text-[#14356b] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
               Pricing
             </a>
-            <a href="#application-status" className="hover:text-emerald-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Check Status
+            <a
+              href="#about-edugap"
+              className="hover:text-[#14356b] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              About EDUGAP
             </a>
-            <a href="#faq" className="hover:text-emerald-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
-              FAQ
-            </a>
+            <button
+              type="button"
+              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
+              className="hover:text-[#14356b] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isSignedIn ? 'Open Workspace' : 'Log in'}
+            </button>
           </nav>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle navigation menu"
+              className="inline-flex md:hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
             <Button
               size="sm"
-              variant="outline"
-              onClick={() => {
-                setApplyError('');
-                setSubmittedRef(null);
-                setApplyOpen(true);
-              }}
+              className="bg-[#1b3668] text-white hover:bg-[#142952] dark:bg-emerald-600 dark:hover:bg-emerald-500 px-5 whitespace-nowrap shrink-0"
+              onClick={openSchoolRegistration}
             >
-              Register School
+              Get Started
             </Button>
-            {isSignedIn ? (
-              <Button onClick={onEnterWorkspace} size="sm">
-                Open Workspace
-              </Button>
-            ) : (
-              <Button onClick={() => onSignIn()} size="sm">
-                School Login
-              </Button>
-            )}
           </div>
         </div>
+
+        {mobileMenuOpen && (
+          <div className="border-t border-slate-200 bg-white px-6 py-4 md:hidden dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex flex-col gap-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+              <a href="#capabilities" onClick={() => setMobileMenuOpen(false)}>Features</a>
+              <a href="#ecosystem" onClick={() => setMobileMenuOpen(false)}>Our Ecosystem</a>
+              <a href="#pricing" onClick={() => setMobileMenuOpen(false)}>Pricing</a>
+              <a href="#about-edugap" onClick={() => setMobileMenuOpen(false)}>About EDUGAP</a>
+              <button
+                type="button"
+                className="text-left font-semibold text-[#14356b] dark:text-emerald-400 cursor-pointer"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  if (isSignedIn) onEnterWorkspace();
+                  else onSignIn();
+                }}
+              >
+                {isSignedIn ? 'Open Workspace' : 'Log in'}
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {pendingInviteId && (
@@ -794,81 +877,211 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       )}
 
-      {/* Purpose Hero Section */}
-      <section id="top" className="mx-auto max-w-7xl px-6 pt-12 pb-16 lg:pt-16 lg:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-          <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-            <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-400">
-              <span>EDUGAP School Management System</span>
-              <span aria-hidden="true">·</span>
-              <span>G’GAP Business Enterprise</span>
+      {/* Full-Bleed Architectural Campus Hero */}
+      <section id="top" className="relative overflow-hidden bg-[#0e2e62]">
+        <img
+          src={heroCampusImg}
+          alt="School campus powered by EDUGAP"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 h-full w-full object-cover object-center"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#174896]/82 via-[#113978]/80 to-[#0a234f]/92 dark:from-[#0a1f42]/88 dark:via-[#071835]/88 dark:to-[#040f24]/95" />
+
+        <div className="relative z-10 mx-auto flex max-w-4xl flex-col items-center px-4 sm:px-6 py-14 sm:py-24 lg:py-28 text-center">
+          <h1
+            className="font-display font-bold tracking-tight text-white leading-[1.1] drop-shadow-sm"
+            style={{ fontSize: 'clamp(1.75rem, 5vw, 3.65rem)', textWrap: 'balance' }}
+          >
+            EDUGAP School Management System
+          </h1>
+
+          <p className="mt-3 sm:mt-4 max-w-2xl text-sm sm:text-xl font-normal text-blue-50/95 leading-relaxed">
+            Growing Schools Together Through Academics, Finance &amp; Community
+          </p>
+
+          <p className="mt-2 text-xs sm:text-base font-bold text-white/95 tracking-wide">
+            G’GAP Business Enterprise · Every School, One Isolated Portal
+          </p>
+
+          <div className="mt-7 sm:mt-8 flex w-full max-w-xs sm:max-w-none flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-3.5">
+            <button
+              type="button"
+              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn('Owner'))}
+              className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl bg-white px-6 sm:px-7 text-sm font-semibold text-[#14356b] shadow-lg shadow-slate-950/20 transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+            >
+              {isSignedIn ? 'Open Workspace' : 'Portal Login'}
+            </button>
+
+            <button
+              type="button"
+              onClick={openSchoolRegistration}
+              className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-white/20 px-6 sm:px-7 text-sm font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/30 cursor-pointer whitespace-nowrap"
+            >
+              Register Your School
+            </button>
+
+            <a
+              href="#about-edugap"
+              className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-transparent px-6 sm:px-7 text-sm font-semibold text-white transition-colors hover:bg-white/15 whitespace-nowrap"
+            >
+              About EDUGAP
+            </a>
+          </div>
+
+          <a
+            href="#ecosystem"
+            aria-label="Scroll to school ecosystem section"
+            className="mt-6 sm:mt-8 inline-flex h-9 w-9 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+          >
+            <ChevronDown className="h-5 w-5" />
+          </a>
+        </div>
+      </section>
+
+      {/* Flush Updates & Quick Tools Strip (Fixed Left Label + Slow Right-to-Left Animated Updates) */}
+      <div className="border-t border-white/15 bg-[#1b3668] text-white dark:bg-[#0e1f40]">
+        <div className="mx-auto flex max-w-7xl flex-col lg:flex-row lg:items-stretch">
+          {/* Row 1 on mobile & Left+Center on desktop: Latest Updates fixed left + Animated Ticker */}
+          <div className="flex flex-1 min-w-0 items-stretch overflow-hidden">
+            <div className="flex items-center gap-2 bg-[#2a5298] px-3.5 sm:px-5 py-3 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-white dark:bg-[#19366c] shrink-0 z-10 shadow-[4px_0_12px_-4px_rgba(0,0,0,0.3)]">
+              <Megaphone className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-300 shrink-0" />
+              <span className="whitespace-nowrap">Latest Updates</span>
             </div>
 
-            <h1
-              className="font-display font-bold tracking-tight text-slate-950 dark:text-white leading-[1.08]"
-              style={{ fontSize: 'clamp(2.25rem, 4vw, 3.5rem)', textWrap: 'balance' }}
+            <div
+              className="edugap-ticker-container relative flex-1 min-w-0 overflow-hidden flex items-center py-3"
+              aria-label="Latest system updates"
             >
-              One isolated platform to run school academics, finances, staff, and parent communication.
-            </h1>
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-5 bg-gradient-to-r from-[#1b3668] dark:from-[#0e1f40] to-transparent z-10" />
+              <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#1b3668] dark:from-[#0e1f40] to-transparent z-10" />
 
-            <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-300">
-              Built for Nursery, Primary, JHS, SHS, Technical, and Tertiary institutions. Every registered school runs in its own isolated portal with student profiles, examination report cards, double-entry fee accounting, payroll, bulk SMS, teacher chat, and parent monitoring.
-            </p>
+              <div
+                className="edugap-ticker-track items-center text-xs sm:text-sm"
+                style={{ ['--ticker-duration' as string]: `${tickerDurationSec}s` }}
+              >
+                {[0, 1].map((loopIndex) => (
+                  <div
+                    key={loopIndex}
+                    aria-hidden={loopIndex === 1}
+                    className="flex items-center gap-10 pr-10 whitespace-nowrap"
+                  >
+                    {tickerUpdates.map((item) => (
+                      <div key={`${loopIndex}-${item.id}`} className="inline-flex items-center gap-2.5">
+                        <span className="font-bold uppercase tracking-wide text-amber-300">
+                          {item.title}
+                        </span>
+                        {item.createdAt && (
+                          <span className="font-mono text-[11px] text-blue-200/80">
+                            ({item.createdAt.slice(0, 10)})
+                          </span>
+                        )}
+                        <span className="text-blue-100/90">— {item.body}</span>
+                        <span className="text-amber-300/60 pl-4" aria-hidden="true">•</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <Button
-                size="lg"
-                onClick={() => {
-                  setApplyError('');
-                  setSubmittedRef(null);
-                  setApplyOpen(true);
-                }}
-              >
-                Apply / Register Your School
-                <ArrowRight className="h-4 w-4" />
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                onClick={() => onSignIn('Owner')}
-              >
-                Portal Login
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                onClick={() => openInquiryWithPlan('STANDARD')}
-              >
-                Request Custom Quote
-              </Button>
-              <PWAInstallButton />
+          {/* Utility Actions: Balanced bottom row on mobile, clean right-side bar on desktop */}
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 sm:gap-3 border-t border-white/15 lg:border-t-0 lg:border-l px-3.5 sm:px-5 py-2.5 lg:py-2 bg-[#162d57] lg:bg-transparent dark:bg-[#0a1730] lg:dark:bg-transparent shrink-0">
+            <a
+              href="#application-status"
+              className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline-offset-4 hover:underline whitespace-nowrap"
+            >
+              Track Application
+            </a>
+            <div className="flex items-center gap-2">
+              <PWAInstallButton className="border-white/25 bg-white/10 text-white hover:bg-white/20 dark:border-white/25 dark:bg-white/10 dark:text-white dark:hover:bg-white/20" />
               <button
                 type="button"
                 onClick={onToggleDark}
-                className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 px-4 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900 cursor-pointer whitespace-nowrap shrink-0"
+                aria-label="Toggle dark mode"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 cursor-pointer whitespace-nowrap"
               >
                 {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                 <span>{darkMode ? 'Light' : 'Dark'}</span>
               </button>
             </div>
           </div>
+        </div>
+      </div>
 
-          <div className="lg:col-span-6">
-            <div className="relative h-full min-h-[320px] overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-emerald-950">
-              <img
-                src="/src/assets/images/hero_campus_ghana_1796312511595.jpg"
-                alt="School campus environment managed on EDUGAP"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent" />
-              <div className="absolute bottom-5 left-5 right-5 text-white">
-                <p className="text-sm font-semibold">
-                  Independent Multi-Tenant School Architecture
+      {/* Centered Ecosystem Intro (Inspired by Our Community editorial section) */}
+      <section id="ecosystem" className="bg-white py-12 sm:py-20 dark:bg-slate-950">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-10 sm:space-y-12">
+          <div className="mx-auto max-w-2xl text-center space-y-3">
+            <h2
+              className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-950 dark:text-white"
+              style={{ textWrap: 'balance' }}
+            >
+              Our School Ecosystem
+            </h2>
+            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+              Active classrooms, fee administration, staff collaboration, and parent updates in one place.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+            <div className="lg:col-span-6">
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-900">
+                <img
+                  src={classroomImg}
+                  alt="Teachers and students engaging in classroom learning on EDUGAP"
+                  referrerPolicy="no-referrer"
+                  className="aspect-[16/10] w-full object-cover"
+                />
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 space-y-6">
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+                  Built for Modern Institutions
                 </p>
-                <p className="mt-1 text-xs text-slate-200">
-                  Dedicated school code, branding, fee structures, academic terms, and SMS Sender ID per institution.
+                <h3 className="font-display text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+                  Every department aligned around one accurate source of truth.
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  From student admission forms and printable front-and-back ID cards to double-entry Cedis fee ledgers, vacation online classrooms, and parent progress dashboards, every registered institution runs cleanly in its own dedicated space.
                 </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-x-6 gap-y-5 border-t border-slate-200 pt-6 dark:border-slate-800">
+                <div>
+                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
+                    100%
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                    Isolated tenant data per school
+                  </div>
+                </div>
+                <div>
+                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
+                    6 Portals
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                    Admin, Bursar, Teacher, Parent, Student &amp; Owner
+                  </div>
+                </div>
+                <div>
+                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
+                    GH₵
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                    Ghana Cedis billing, Mobile Money &amp; payslips
+                  </div>
+                </div>
+                <div>
+                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
+                    PDF &amp; SMS
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                    Custom report cards, IDs &amp; Sender ID alerts
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -876,53 +1089,60 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* What EDUGAP Can Do */}
-      <section id="capabilities" className="border-t border-slate-200 bg-white py-16 dark:border-slate-800 dark:bg-slate-900/40">
-        <div className="mx-auto max-w-7xl px-6 space-y-10">
-          <div className="max-w-2xl">
-            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">01. What EDUGAP Can Do</p>
-            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
-              Complete administrative, academic, and financial capabilities.
-            </h2>
+      <section id="capabilities" className="border-t border-slate-200 bg-slate-50 py-12 sm:py-16 dark:border-slate-800 dark:bg-slate-900/40">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-8 sm:space-y-10">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+                Core Capabilities
+              </p>
+              <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
+                Complete administrative, academic, and financial operations.
+              </h2>
+            </div>
+            <Button variant="outline" size="sm" className="self-start md:self-auto" onClick={() => openInquiryWithPlan('STANDARD')}>
+              Request Custom Demo
+            </Button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <Card className="lg:col-span-5 p-6 space-y-3">
-              <GraduationCap className="h-5 w-5 text-emerald-800 dark:text-emerald-400" />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+            <Card className="lg:col-span-5 p-5 sm:p-6 space-y-3">
+              <GraduationCap className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
               <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Students, Academics &amp; Examinations
+                Students, Academics &amp; Report Cards
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Admit students with passport photos and ID cards, upload curriculum subjects from Excel, configure custom 100% assessment weights, approve broadsheets, and print official PDF terminal report cards.
+                Admit students with passport photos, generate printable front-and-back ID cards, configure 100% assessment weights, approve broadsheets, and customize report card color themes with your school logo watermark.
               </p>
             </Card>
 
-            <Card className="lg:col-span-7 p-6 space-y-3">
-              <CreditCard className="h-5 w-5 text-emerald-800 dark:text-emerald-400" />
+            <Card className="lg:col-span-7 p-5 sm:p-6 space-y-3">
+              <CreditCard className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
               <h3 className="text-base font-semibold text-slate-950 dark:text-white">
                 Student Fees, Double-Entry Accounting &amp; HR Payroll
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Generate term invoices, record partial or full payments (Cash, Bank, Mobile Money, Paystack, Hubtel), post balanced journal entries to your Chart of Accounts, track expenses, and run monthly staff payroll with PDF payslips.
+                Generate term invoices, record partial or full payments (Cash, Bank, Mobile Money, Paystack, Hubtel), post balanced journal entries to your Chart of Accounts, download official Cedis receipts, and run monthly payroll with PDF payslips.
               </p>
             </Card>
 
-            <Card className="lg:col-span-6 p-6 space-y-3">
-              <MessageSquare className="h-5 w-5 text-emerald-800 dark:text-emerald-400" />
+            <Card className="lg:col-span-6 p-5 sm:p-6 space-y-3">
+              <MessageSquare className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
               <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Bulk SMS, Staff Chat Room &amp; Attendance
+                Bulk SMS, Staff Chat Room &amp; Online Classrooms
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Dispatch bulk SMS to parents, teachers, and external contacts using your school’s Sender ID, communicate inside group or direct staff chat rooms, and log daily student/staff attendance and QR gate scans.
+                Dispatch bulk SMS to parents and staff using your school’s Sender ID, host vacation online classrooms with downloadable study materials and assignments, and collaborate in dedicated staff chat rooms.
               </p>
             </Card>
 
-            <Card className="lg:col-span-6 p-6 space-y-3">
-              <Building2 className="h-5 w-5 text-emerald-800 dark:text-emerald-400" />
+            <Card className="lg:col-span-6 p-5 sm:p-6 space-y-3">
+              <Building2 className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
               <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Campus Operations &amp; Audit Control
+                Reopening Registration, Campus Logistics &amp; Audit Logs
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Manage library book circulation, inventory and fixed assets, transport fleet routes, boarding houses, clinic and welfare notes, e-learning materials, and immutable school audit logs.
+                Let returning students confirm reopening attendance before administrator deadlines, track library circulation, transport routes, boarding houses, clinic notes, and immutable school audit trails.
               </p>
             </Card>
           </div>
@@ -930,50 +1150,52 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* Dedicated Role Portals */}
-      <section id="portals" className="py-16">
-        <div className="mx-auto max-w-7xl px-6 space-y-8">
+      <section id="portals" className="border-t border-slate-200 bg-white py-12 sm:py-16 dark:border-slate-800 dark:bg-slate-950">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-8">
           <div className="max-w-2xl">
-            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">02. Dedicated Workspaces</p>
-            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
-              Role-scoped portals for every stakeholder.
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+              Dedicated Workspaces
+            </p>
+            <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
+              Role-scoped portals for every school stakeholder.
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
             {[
               {
                 icon: ShieldCheck,
                 title: 'School Administrator & Proprietor',
-                desc: 'Full tenant control, custom setup, fee and exam approvals, parent complaint inbox, staff permissions, and analytics.',
+                desc: 'Full control over your school tenant: branding, report/ID templates, staff onboarding, reopening deadlines, analytics, and instant role previews.',
               },
               {
                 icon: FileSpreadsheet,
                 title: 'Accountant & Bursar',
-                desc: 'Fee templates, student billing, receipts, expense tracking, double-entry general ledger, and monthly payroll.',
+                desc: 'Fee templates, student billing, Cedis PDF receipts, expense tracking, double-entry general ledger, and monthly payroll.',
               },
               {
                 icon: BookOpen,
                 title: 'Teachers Portal',
-                desc: 'Scoped strictly to assigned classes and subjects for mark entry, class attendance, timetables, learning notes, and group or direct chat.',
+                desc: 'Scoped strictly to assigned classes and subjects for mark entry, attendance, vacation online classrooms, file uploads, and assignments.',
               },
               {
                 icon: Users,
                 title: 'Parent Portal',
-                desc: 'Monitor attendance, exam scores, fee invoices, and receipts, and submit complaints directly to the School Administrator.',
+                desc: 'Track your ward’s progress charts, attendance, assignments, school book lists, fee balances, and message class teachers or administrators.',
               },
               {
                 icon: Lock,
                 title: 'Student Portal',
-                desc: 'View personal profile, class timetable, published grades, learning materials, assignments, and online quizzes.',
+                desc: 'Update personal profile details, register for school reopening before deadlines, access online lessons, timetables, grades, and ID cards.',
               },
               {
                 icon: GraduationCap,
                 title: 'Central Platform Owner',
-                desc: 'Manage school registrations, custom pricing rules, per-student and per-module fees, and platform announcements.',
+                desc: 'Approve school applications, manage per-student and per-module subscription pricing rules, and broadcast platform announcements.',
               },
             ].map((item) => (
-              <Card key={item.title} className="p-6 space-y-2">
-                <item.icon className="h-5 w-5 text-emerald-800 dark:text-emerald-400" />
+              <Card key={item.title} className="p-5 sm:p-6 space-y-2.5">
+                <item.icon className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
                 <h3 className="text-base font-semibold text-slate-950 dark:text-white">{item.title}</h3>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
               </Card>
@@ -983,17 +1205,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* Subscription Pricing Section */}
-      <section id="pricing" className="border-t border-slate-200 bg-white py-16 dark:border-slate-800 dark:bg-slate-900/40">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+      <section id="pricing" className="border-t border-slate-200 bg-slate-50 py-12 sm:py-16 dark:border-slate-800 dark:bg-slate-900/40">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
             <div>
-              <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">03. Pricing</p>
-              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+                Flexible Licensing
+              </p>
+              <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
                 Transparent packages &amp; per-student pricing.
               </h2>
             </div>
 
-            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800 self-start">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 p-1 dark:bg-slate-800 self-start">
               {(['monthly', 'quarterly', 'annual'] as BillingCycle[]).map((cycle) => (
                 <button
                   key={cycle}
@@ -1001,7 +1225,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   onClick={() => setBillingCycle(cycle)}
                   className={`rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     billingCycle === cycle
-                      ? 'bg-white text-emerald-950 shadow-sm dark:bg-slate-900 dark:text-white'
+                      ? 'bg-white text-[#14356b] shadow-sm dark:bg-slate-900 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
                   }`}
                 >
@@ -1030,7 +1254,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <Card
                   key={plan.id}
                   className={`p-6 flex flex-col justify-between ${
-                    isFeatured ? 'border-emerald-800 ring-1 ring-emerald-800 dark:border-emerald-500 dark:ring-emerald-500' : ''
+                    isFeatured
+                      ? 'border-[#1b3668] ring-1 ring-[#1b3668] dark:border-emerald-500 dark:ring-emerald-500'
+                      : ''
                   }`}
                 >
                   <div>
@@ -1048,7 +1274,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400"> / {billingCycle}</span>
                       {pricingRules.pricingModel !== 'flat_tier' && (
-                        <div className="mt-1 text-xs font-medium text-emerald-800 dark:text-emerald-400 tabular-nums">
+                        <div className="mt-1 text-xs font-medium text-[#1b3668] dark:text-emerald-400 tabular-nums">
                           + {formatMoney(perStudent, pricingRules.currency)} per student · + required modules
                         </div>
                       )}
@@ -1056,30 +1282,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                     <div className="mt-4 border-t border-slate-200 pt-4 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300 space-y-2">
                       <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-white">
-                        <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                        <Check className="h-3.5 w-3.5 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                         <span className="tabular-nums">Up to {plan.maxStudents.toLocaleString()} students</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                        <Check className="h-3.5 w-3.5 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                         <span>{plan.includedModules.length} active modules</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                        <Check className="h-3.5 w-3.5 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                         <span>PDF reports &amp; Excel imports</span>
                       </div>
                     </div>
                   </div>
 
                   <Button
-                    className="mt-6 w-full"
+                    className={`mt-6 w-full ${
+                      isFeatured ? 'bg-[#1b3668] hover:bg-[#142952] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500' : ''
+                    }`}
                     variant={isFeatured ? 'primary' : 'outline'}
                     onClick={() => {
                       if (isSignedIn) {
                         onStartRegistration(plan.id);
                       } else {
-                        setApplyError('');
-                        setSubmittedRef(null);
-                        setApplyOpen(true);
+                        openSchoolRegistration();
                       }
                     }}
                   >
@@ -1091,17 +1317,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           {/* Interactive Custom School Requirements & Per-Student Calculator */}
-          <Card className="mt-8 p-6 sm:p-8 space-y-5 border-emerald-200 dark:border-emerald-900/60">
+          <Card className="mt-8 p-4 sm:p-8 space-y-5 border-slate-200 dark:border-slate-800">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
                   Custom Per-Student &amp; Feature Pricing
                 </p>
-                <h3 className="font-display text-xl font-bold text-slate-950 dark:text-white">
+                <h3 className="font-display text-lg sm:text-xl font-bold text-slate-950 dark:text-white">
                   Calculate Your School Price
                 </h3>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center justify-between sm:justify-start gap-3">
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   Number of Students:
                 </label>
@@ -1129,14 +1355,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         prev.includes(mod.key) ? prev.filter((k) => k !== mod.key) : [...prev, mod.key]
                       )
                     }
-                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer text-left ${
+                    className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer text-left ${
                       checked
-                        ? 'border-emerald-700 bg-emerald-50 text-emerald-950 dark:border-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-200'
+                        ? 'border-[#1b3668] bg-blue-50/70 text-[#14356b] dark:border-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-200'
                         : 'border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    <span className="flex items-center gap-2 truncate">
-                      <Check className={`h-3.5 w-3.5 shrink-0 ${checked ? 'opacity-100 text-emerald-700 dark:text-emerald-400' : 'opacity-20'}`} />
+                    <span className="flex items-center gap-2 min-w-0 truncate">
+                      <Check
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          checked ? 'opacity-100 text-[#1b3668] dark:text-emerald-400' : 'opacity-20'
+                        }`}
+                      />
                       <span className="truncate">{mod.label}</span>
                     </span>
                     <span className="font-mono text-[11px] tabular-nums shrink-0">
@@ -1147,31 +1377,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               })}
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl bg-slate-100 px-5 py-4 dark:bg-slate-800/80">
-              <div className="space-y-1 text-xs">
-                <div className="text-slate-600 dark:text-slate-300 tabular-nums">
-                  Student Seats ({calcStudents} × {formatMoney(customQuote.perStudentRate, pricingRules.currency)}):{' '}
-                  <strong className="font-mono">{formatMoney(customQuote.studentSeatCost, pricingRules.currency)}</strong>
-                  <span className="mx-2" aria-hidden="true">·</span>
-                  Selected Modules ({calcModules.length}):{' '}
-                  <strong className="font-mono">{formatMoney(customQuote.moduleCost, pricingRules.currency)}</strong>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 rounded-xl bg-slate-100 px-4 sm:px-5 py-4 dark:bg-slate-800/80">
+              <div className="space-y-1 text-xs min-w-0">
+                <div className="text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    Student Seats ({calcStudents} × {formatMoney(customQuote.perStudentRate, pricingRules.currency)}):{' '}
+                    <strong className="font-mono">{formatMoney(customQuote.studentSeatCost, pricingRules.currency)}</strong>
+                  </span>
+                  <span className="hidden sm:inline" aria-hidden="true">·</span>
+                  <span>
+                    Selected Modules ({calcModules.length}):{' '}
+                    <strong className="font-mono">{formatMoney(customQuote.moduleCost, pricingRules.currency)}</strong>
+                  </span>
                 </div>
-                <div className="font-display text-lg font-bold text-emerald-900 dark:text-emerald-300 tabular-nums">
+                <div className="font-display text-base sm:text-lg font-bold text-[#14356b] dark:text-emerald-300 tabular-nums">
                   Estimated Total: {formatMoney(customQuote.finalTotal, pricingRules.currency)} / {billingCycle}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" onClick={() => openInquiryWithPlan('CUSTOM')}>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                <Button variant="outline" className="w-full sm:w-auto" onClick={() => openInquiryWithPlan('CUSTOM')}>
                   Request Onboarding Quote
                 </Button>
                 <Button
+                  className="w-full sm:w-auto bg-[#1b3668] hover:bg-[#142952] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500"
                   onClick={() => {
                     if (isSignedIn) {
                       onStartRegistration('CUSTOM', { modules: calcModules, studentCount: calcStudents });
                     } else {
-                      setApplyError('');
-                      setSubmittedRef(null);
-                      setApplyOpen(true);
+                      openSchoolRegistration();
                     }
                   }}
                 >
@@ -1183,142 +1416,120 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
-      {/* Application Status Checker Section */}
-      <section id="application-status" className="py-14 border-t border-slate-200 dark:border-slate-800">
-        <div className="mx-auto max-w-4xl px-6 space-y-5">
-          <div className="text-center space-y-1.5">
-            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">04. Track Your School Application</p>
-            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Check School Registration Status
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Enter your Application Reference Number (e.g. APP-EDG-123456) to check Platform Owner review progress.
-            </p>
-          </div>
-
-          <Card className="p-6 space-y-4">
-            <form onSubmit={handleCheckStatus} className="flex flex-col sm:flex-row gap-3">
-              <Input
-                placeholder="Enter Reference Number (e.g. APP-EDG-123456)"
-                className="font-mono uppercase"
-                value={statusRefInput}
-                onChange={(e) => setStatusRefInput(e.target.value)}
-              />
-              <Button type="submit" disabled={statusChecking} className="shrink-0">
-                <Search className="h-4 w-4" />
-                {statusChecking ? 'Checking...' : 'Check Status'}
-              </Button>
-            </form>
-
-            {statusNotFound && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200 flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>No school registration request matched reference &ldquo;{statusRefInput.trim().toUpperCase()}&rdquo;. Verify the code or contact EDUGAP support.</span>
+      {/* Application Status Checker & About EDUGAP Split */}
+      <section id="application-status" className="border-t border-slate-200 bg-white py-12 sm:py-16 dark:border-slate-800 dark:bg-slate-950">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
+          <div className="lg:col-span-6">
+            <Card className="p-5 sm:p-8 h-full flex flex-col justify-between space-y-5">
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+                  Track Your School Application
+                </p>
+                <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+                  Check School Registration Status
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Enter your Application Reference Number (e.g. APP-EDG-123456) to check Platform Owner approval and activation link delivery.
+                </p>
               </div>
-            )}
 
-            {statusResult && (() => {
-              const badgeColor: Record<SchoolApplicationStatus, string> = {
-                'Pending Review': 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200',
-                'Under Review': 'border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200',
-                'Approved': 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200',
-                'Rejected': 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200',
-                'Suspended': 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200',
-              };
-              return (
-                <div className={`rounded-xl border p-4 text-xs space-y-2 ${badgeColor[statusResult.status]}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-sm">{statusResult.schoolName}</div>
-                    <span className="font-mono font-bold px-2.5 py-0.5 rounded-md bg-white/70 dark:bg-slate-900/60">
-                      {statusResult.status}
+              <div className="space-y-4">
+                <form onSubmit={handleCheckStatus} className="flex flex-col sm:flex-row gap-3">
+                  <Input
+                    placeholder="Enter Reference Number (e.g. APP-EDG-123456)"
+                    className="font-mono uppercase"
+                    value={statusRefInput}
+                    onChange={(e) => setStatusRefInput(e.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    disabled={statusChecking}
+                    className="shrink-0 bg-[#1b3668] hover:bg-[#142952] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                  >
+                    <Search className="h-4 w-4" />
+                    {statusChecking ? 'Checking...' : 'Check Status'}
+                  </Button>
+                </form>
+
+                {statusNotFound && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200 flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>
+                      No school registration request matched reference &ldquo;{statusRefInput.trim().toUpperCase()}&rdquo;. Verify the code or contact EDUGAP support.
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] opacity-80">
-                    Reference: {statusResult.referenceNumber} · Updated: {(statusResult.updatedAt || '').slice(0, 10) || '—'}
-                  </div>
-                  {statusResult.statusNote && <p className="leading-relaxed">{statusResult.statusNote}</p>}
-                  {statusResult.status === 'Approved' && (
-                    <div className="pt-1 space-y-2">
-                      <p className="font-medium">
-                        Your School Administrator activation link has been dispatched to your proposed administrator&apos;s Email and SMS. Open that link to sign in.
-                      </p>
-                      <Button size="sm" variant="outline" onClick={() => onSignIn('Owner')}>
-                        Paste Activation Link to Sign In
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </Card>
-        </div>
-      </section>
+                )}
 
-      {/* Contact, Support & FAQ Section */}
-      <section id="faq" className="border-t border-slate-200 bg-white py-14 dark:border-slate-800 dark:bg-slate-900/40">
-        <div className="mx-auto max-w-7xl px-6 grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-7 space-y-4">
-            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">05. Frequently Asked Questions</p>
-            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Onboarding, Privacy &amp; Multi-School Isolation
-            </h2>
-            <div className="space-y-3 text-xs">
-              {[
-                {
-                  q: 'How does school approval work on EDUGAP?',
-                  a: 'Schools submit an application using the Register School form and receive a reference number (APP-EDG-...). Once the Platform Owner approves the school, its isolated tenant, unique School ID, and School Administrator activation link are issued automatically.',
-                },
-                {
-                  q: 'How do teachers and non-teaching staff join their school?',
-                  a: 'The School Administrator issues a direct link or a staff registration link inside Staff & HR Management. Once verified and approved, each teacher receives their personal sign-in link via Email and SMS.',
-                },
-                {
-                  q: 'How do parents receive access to view their children?',
-                  a: 'Immediately upon admitting a student, EDUGAP links Father, Mother, and/or Guardian contacts and sends a personal Parent Portal sign-in link via Email and SMS. Parents see only their own child(ren).',
-                },
-                {
-                  q: 'Can each school use its own branding and SMS Sender ID?',
-                  a: 'Yes. Each school uploads its official logo (shown on portals, student ID cards, and terminal reports) and sets a custom SMS Sender ID for notifications.',
-                },
-              ].map((item) => (
-                <Card key={item.q} className="p-4 space-y-1.5">
-                  <div className="font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-                    <HelpCircle className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span>{item.q}</span>
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed pl-5">{item.a}</p>
-                </Card>
-              ))}
-            </div>
+                {statusResult && (() => {
+                  const statusTone: Record<SchoolApplicationStatus, string> = {
+                    'Pending Review': 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200',
+                    'Under Review': 'border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200',
+                    'Approved': 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200',
+                    'Rejected': 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200',
+                    'Suspended': 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200',
+                  };
+                  return (
+                    <div className={`rounded-xl border p-4 text-xs space-y-2 ${statusTone[statusResult.status]}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold text-sm">{statusResult.schoolName}</div>
+                        <span className="font-mono font-bold px-2.5 py-0.5 rounded-md bg-white/70 dark:bg-slate-900/60">
+                          {statusResult.status}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[11px] opacity-80">
+                        Reference: {statusResult.referenceNumber} · Updated: {(statusResult.updatedAt || '').slice(0, 10) || '—'}
+                      </div>
+                      {statusResult.statusNote && <p className="leading-relaxed">{statusResult.statusNote}</p>}
+                      {statusResult.status === 'Approved' && (
+                        <div className="pt-1 space-y-2">
+                          <p className="font-medium">
+                            Your School Administrator activation link has been dispatched to your proposed administrator&apos;s Email and SMS. Open that link to sign in.
+                          </p>
+                          <Button size="sm" variant="outline" onClick={() => onSignIn('Owner')}>
+                            Paste Activation Link to Sign In
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </Card>
           </div>
 
-          <div className="lg:col-span-5">
-            <Card className="p-6 space-y-4 h-full flex flex-col justify-between">
+          <div id="about-edugap" className="lg:col-span-6">
+            <Card className="p-6 sm:p-8 h-full flex flex-col justify-between space-y-5">
               <div className="space-y-3">
-                <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">06. Contact &amp; Support</p>
-                <h3 className="font-display text-xl font-bold text-slate-950 dark:text-white">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+                  About EDUGAP
+                </p>
+                <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
                   G’GAP Business Enterprise Desk
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Need onboarding assistance, school pricing customization, or help reactivating an administrator invite? Reach the EDUGAP Platform Team directly.
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  EDUGAP is engineered by G’GAP Business Enterprise to give basic schools, high schools, technical institutes, and colleges complete administrative autonomy—keeping academic records, Cedis accounting, staff accounts, and family portals strictly isolated per institution.
                 </p>
                 <div className="space-y-2 pt-2 text-xs">
                   <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
-                    <Mail className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <Mail className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                     <span>godsentbuz@gmail.com</span>
                   </div>
                   <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
-                    <Phone className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <Phone className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                     <span>Onboarding &amp; Arkesel SMS Support Desk</span>
                   </div>
                   <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
-                    <Clock className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <Clock className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                     <span>Mon – Sat · Application review &amp; school activation</span>
                   </div>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2 pt-4">
-                <Button size="sm" onClick={() => { setApplyError(''); setSubmittedRef(null); setApplyOpen(true); }}>
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                <Button
+                  size="sm"
+                  className="bg-[#1b3668] hover:bg-[#142952] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                  onClick={openSchoolRegistration}
+                >
                   Apply for Your School
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => openInquiryWithPlan('STANDARD')}>
@@ -1330,20 +1541,135 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-slate-200 bg-white py-8 dark:border-slate-800 dark:bg-slate-950">
-        <div className="mx-auto max-w-7xl px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <div>
-            <span className="font-display font-bold text-slate-900 dark:text-white">EDUGAP</span>
-            <span className="mx-2" aria-hidden="true">·</span>
-            <span>G’GAP BUSINESS ENTERPRISE</span>
+      {/* Frequently Asked Questions */}
+      <section id="faq" className="border-t border-slate-200 bg-slate-50 py-12 sm:py-14 dark:border-slate-800 dark:bg-slate-900/40">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-6">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
+              Frequently Asked Questions
+            </p>
+            <h2 className="mt-1 font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Onboarding, Privacy &amp; Multi-School Isolation
+            </h2>
           </div>
-          <div className="flex items-center gap-4">
-            <span>© {new Date().getFullYear()} G’GAP BUSINESS ENTERPRISE</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            {[
+              {
+                q: 'How does school approval work on EDUGAP?',
+                a: 'Schools submit an application using Register Your School and receive a reference number (APP-EDG-...). Once the Platform Owner approves the school, its isolated tenant, unique School ID, and School Administrator activation link are issued automatically.',
+              },
+              {
+                q: 'How do teachers and non-teaching staff join their school?',
+                a: 'The School Administrator issues a personal sign-in link accompanied by a temporary password inside Staff & HR Management so verified teachers can sign in immediately and access only their assigned classes.',
+              },
+              {
+                q: 'How do parents receive access to view their children?',
+                a: 'Immediately upon admitting a student, EDUGAP links parent contacts and dispatches their Parent Portal access. Parents see their ward’s progress charts, teacher contact, assignments, book list, and fee records.',
+              },
+              {
+                q: 'Can each school use its own branding, report templates, and Sender ID?',
+                a: 'Yes. Each school uploads its official crest (applied as a background watermark on report cards and student IDs), selects custom report/ID color templates, and configures its SMS Sender ID.',
+              },
+            ].map((item) => (
+              <Card key={item.q} className="p-4 sm:p-5 space-y-2">
+                <div className="font-semibold text-sm text-slate-950 dark:text-white flex items-center gap-2">
+                  <HelpCircle className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
+                  <span>{item.q}</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed pl-6">{item.a}</p>
+              </Card>
+            ))}
           </div>
+        </div>
+      </section>
+
+      {/* Bottom Royal-Blue Callout Band (Matching Reference First Image) */}
+      <section className="bg-[#1f2c8c] py-12 sm:py-16 px-4 sm:px-6 text-center text-white dark:bg-[#0d1c4a]">
+        <div className="mx-auto max-w-2xl space-y-5">
+          <div className="space-y-2.5">
+            <h2
+              className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white"
+              style={{ textWrap: 'balance' }}
+            >
+              Join EDUGAP Today
+            </h2>
+            <p className="text-sm sm:text-base text-blue-100/95 leading-relaxed">
+              Academics, fee accounting, and a school community that cares. There is a place for your institution here.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-center gap-3.5 pt-1">
+            <a
+              href="#about-edugap"
+              aria-label="Contact Phone Desk"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <Phone className="h-4 w-4" />
+            </a>
+            <button
+              type="button"
+              onClick={() => openInquiryWithPlan('STANDARD')}
+              aria-label="Request WhatsApp or Setup Support"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 cursor-pointer"
+            >
+              <MessageCircle className="h-4 w-4" />
+            </button>
+            <a
+              href="mailto:godsentbuz@gmail.com"
+              aria-label="Email G'GAP Business Enterprise"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <Mail className="h-4 w-4" />
+            </a>
+            <a
+              href="#application-status"
+              aria-label="Track School Application Online"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <Globe className="h-4 w-4" />
+            </a>
+          </div>
+
+          <div className="mx-auto flex w-full max-w-xs sm:max-w-none flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-3.5 pt-2">
+            <button
+              type="button"
+              onClick={openSchoolRegistration}
+              className="inline-flex h-11 items-center justify-center rounded-xl bg-white px-7 text-sm font-semibold text-[#1b2f80] shadow-md transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+            >
+              Create an Account
+            </button>
+            <button
+              type="button"
+              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
+              className="inline-flex h-11 items-center justify-center rounded-xl border border-white/55 bg-white/10 px-7 text-sm font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer whitespace-nowrap"
+            >
+              {isSignedIn ? 'Open Workspace' : 'Log In'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Clean Centered Copyright & Privacy Policy Bar */}
+      <footer className="border-t border-slate-200 bg-white py-4 px-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          <span>© {new Date().getFullYear()} EDUGAP · G’GAP Business Enterprise</span>
+          <button
+            type="button"
+            onClick={() => setPrivacyModalOpen(true)}
+            className="font-semibold text-[#1f2c8c] hover:underline dark:text-emerald-400 cursor-pointer"
+          >
+            Privacy Policy
+          </button>
         </div>
       </footer>
 
+      <PrivacyPolicyModal
+        open={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        title={pricingRules.privacyPolicyTitle}
+        text={pricingRules.privacyPolicyText}
+        updatedAt={pricingRules.privacyPolicyUpdatedAt}
+      />
     </div>
   );
 };

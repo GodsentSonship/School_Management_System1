@@ -8,6 +8,7 @@ import {
   Database,
   Eye,
   FileCheck2,
+  FileText,
   KeyRound,
   Megaphone,
   MessageSquare,
@@ -46,6 +47,8 @@ import {
   approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
   createPortalInvite,
+  DEFAULT_PRIVACY_POLICY_TEXT,
+  DEFAULT_PRIVACY_POLICY_TITLE,
   DEFAULT_SMS_TOPUP_PACKAGES,
   fetchPlatformAggregateCounts,
   getPlatformGatewaySettings,
@@ -104,6 +107,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'packages'
     | 'tickets'
     | 'announcements'
+    | 'privacy'
     | 'activities'
     | 'gateways'
     | 'migration'
@@ -155,6 +159,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [editablePricing, setEditablePricing] = useState<PlatformPricingRules>(pricingRules);
   const [trialDays, setTrialDays] = useState(defaultTrialDays);
   const [newAnnouncement, setNewAnnouncement] = useState({ title: '', body: '' });
+  const [privacyPolicyTitle, setPrivacyPolicyTitle] = useState(
+    pricingRules.privacyPolicyTitle || DEFAULT_PRIVACY_POLICY_TITLE
+  );
+  const [privacyPolicyText, setPrivacyPolicyText] = useState(
+    pricingRules.privacyPolicyText || DEFAULT_PRIVACY_POLICY_TEXT
+  );
+  const [savingPrivacyPolicy, setSavingPrivacyPolicy] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
   // Custom school price override modal
@@ -560,6 +571,32 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setStatusMessage('Platform announcement published.');
   };
 
+  const handleSavePrivacyPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!privacyPolicyTitle.trim() || !privacyPolicyText.trim()) return;
+    setSavingPrivacyPolicy(true);
+    try {
+      const updatedAt = new Date().toISOString().slice(0, 10);
+      const nextPricing: PlatformPricingRules = {
+        ...editablePricing,
+        privacyPolicyTitle: privacyPolicyTitle.trim(),
+        privacyPolicyText: privacyPolicyText.trim(),
+        privacyPolicyUpdatedAt: updatedAt,
+      };
+      setEditablePricing(nextPricing);
+      await savePlatformConfig({
+        plans: editablePlans,
+        pricingRules: nextPricing,
+        announcements,
+        defaultTrialDays: trialDays,
+      });
+      await onRefreshConfig();
+      setStatusMessage('EDUGAP Privacy Policy updated and published for all portal signups and the front page.');
+    } finally {
+      setSavingPrivacyPolicy(false);
+    }
+  };
+
   const filteredSchools = schools.filter(
     (s) =>
       s.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -600,7 +637,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   }, 0);
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-8 space-y-6">
+    <div className="mx-auto max-w-7xl px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">
@@ -648,7 +685,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Input readOnly value={approvedResult.activationUrl} className="font-mono text-[11px] h-8 flex-1 min-w-[240px]" />
+            <Input readOnly value={approvedResult.activationUrl} className="font-mono text-[11px] h-8 flex-1 min-w-0 w-full sm:min-w-[240px]" />
             <Button size="sm" variant="outline" onClick={() => navigator.clipboard?.writeText(approvedResult.activationUrl)}>
               <Copy className="h-3.5 w-3.5" /> Copy Admin Link
             </Button>
@@ -711,7 +748,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900 w-fit">
+      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900 w-full sm:w-fit max-w-full">
         {[
           { key: 'applications', label: `School Registration Requests (${pendingAppsCount}/${applications.length})`, icon: FileCheck2 },
           { key: 'schools', label: `School Tenants (${schools.length})`, icon: Building2 },
@@ -719,6 +756,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           { key: 'packages', label: 'Pricing & Packages', icon: Shield },
           { key: 'tickets', label: `Support (${tickets.length})`, icon: Ticket },
           { key: 'announcements', label: 'Announcements', icon: Megaphone },
+          { key: 'privacy', label: 'Privacy Policy', icon: FileText },
           { key: 'activities', label: `Activities (${activities.length})`, icon: Activity },
           { key: 'gateways', label: 'Gateways', icon: CheckCircle2 },
           { key: 'migration', label: 'Data Migration', icon: Database },
@@ -1562,6 +1600,79 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 ))}
               </div>
             )}
+          </Card>
+        </div>
+      )}
+
+      {tab === 'privacy' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card className="lg:col-span-7 p-6">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-950 dark:text-white">
+                  System Privacy Policy Editor
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Every user must read and accept this policy before creating an account or registering a school.
+                </p>
+              </div>
+              {editablePricing.privacyPolicyUpdatedAt && (
+                <span className="text-[11px] font-mono text-slate-500">
+                  Updated: {editablePricing.privacyPolicyUpdatedAt}
+                </span>
+              )}
+            </div>
+            <form onSubmit={handleSavePrivacyPolicy} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium mb-1">Policy Title</label>
+                <Input
+                  required
+                  value={privacyPolicyTitle}
+                  onChange={(e) => setPrivacyPolicyTitle(e.target.value)}
+                  placeholder="EDUGAP Privacy Policy & Data Protection Notice"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Policy Content</label>
+                <Textarea
+                  required
+                  className="min-h-[320px] font-sans text-xs leading-relaxed"
+                  value={privacyPolicyText}
+                  onChange={(e) => setPrivacyPolicyText(e.target.value)}
+                  placeholder="Enter clear sections covering school data isolation, user accounts, student records, and inquiries..."
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPrivacyPolicyTitle(DEFAULT_PRIVACY_POLICY_TITLE);
+                    setPrivacyPolicyText(DEFAULT_PRIVACY_POLICY_TEXT);
+                  }}
+                >
+                  Restore Default Template
+                </Button>
+                <Button type="submit" disabled={savingPrivacyPolicy}>
+                  {savingPrivacyPolicy ? 'Saving Policy...' : 'Publish Privacy Policy'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="lg:col-span-5 p-6 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
+              Live Policy Preview (Shown on Signup &amp; Footer)
+            </h3>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950 max-h-[420px] overflow-y-auto space-y-2">
+              <div className="font-display text-sm font-bold text-[#14356b] dark:text-emerald-400">
+                {privacyPolicyTitle || DEFAULT_PRIVACY_POLICY_TITLE}
+              </div>
+              <div className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                {privacyPolicyText || DEFAULT_PRIVACY_POLICY_TEXT}
+              </div>
+            </div>
           </Card>
         </div>
       )}

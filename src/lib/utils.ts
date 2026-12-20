@@ -43,10 +43,48 @@ export function toIsoString(value: unknown): string {
   return String(value);
 }
 
+export interface ParsedExcelSheet {
+  sheetName: string;
+  rows: Record<string, unknown>[];
+  grid: unknown[][];
+}
+
+export function sanitizeExcelSheetName(name: string, usedNames?: Set<string>): string {
+  const cleaned = String(name || 'Sheet')
+    .replace(/[:\\/?*[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 31) || 'Sheet';
+  if (!usedNames) return cleaned;
+  let candidate = cleaned;
+  let suffix = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    const tag = ` (${suffix})`;
+    candidate = `${cleaned.slice(0, Math.max(1, 31 - tag.length))}${tag}`;
+    suffix += 1;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
 export function exportToExcel(rows: Record<string, unknown>[], filename: string, sheetName = 'Sheet1') {
   const worksheet = XLSX.utils.json_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+  XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeExcelSheetName(sheetName));
+  XLSX.writeFile(workbook, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+}
+
+export function exportMultiSheetExcel(
+  sheets: { sheetName: string; rows: Record<string, unknown>[] }[],
+  filename: string
+) {
+  const workbook = XLSX.utils.book_new();
+  const used = new Set<string>();
+  sheets.forEach((entry) => {
+    const safeRows = entry.rows.length > 0 ? entry.rows : [{ Info: 'No rows' }];
+    const worksheet = XLSX.utils.json_to_sheet(safeRows);
+    XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeExcelSheetName(entry.sheetName, used));
+  });
   XLSX.writeFile(workbook, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
@@ -56,6 +94,40 @@ export async function parseExcelFile(file: File): Promise<Record<string, unknown
   const firstSheet = workbook.SheetNames[0];
   if (!firstSheet) return [];
   return XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet]);
+}
+
+export async function parseExcelWorkbook(file: File): Promise<ParsedExcelSheet[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  return workbook.SheetNames.map((sheetName) => {
+    const ws = workbook.Sheets[sheetName];
+    return {
+      sheetName: String(sheetName || '').trim(),
+      rows: XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' }),
+      grid: XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' }),
+    };
+  });
+}
+
+export function normalizeExcelDateString(value: unknown, fallback = '2012-01-01'): string {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 1000 && value < 100000) {
+    try {
+      const parsed = XLSX.SSF.parse_date_code(value);
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        return `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const raw = String(value ?? '').trim();
+  if (!raw) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const parsedMs = Date.parse(raw);
+  if (!Number.isNaN(parsedMs)) {
+    return new Date(parsedMs).toISOString().slice(0, 10);
+  }
+  return fallback;
 }
 
 export function getInitials(name: string): string {

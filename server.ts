@@ -1,8 +1,10 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { attachClassroomWebSocketServer } from './server/classroomWs';
 import {
   DEFAULT_SMS_TOPUP_PACKAGES,
   isMissingTableErr,
@@ -16,6 +18,7 @@ import {
   authenticateBearer,
   getSupabaseAdminClient,
   registerSupabaseRoutes,
+  settleSchoolFeePaymentOnServer,
   verifySchoolAdminAccess,
   verifySchoolMemberAccess,
 } from './server/supabaseRoutes';
@@ -40,7 +43,7 @@ interface RawBodyRequest extends express.Request {
 
 app.use(
   express.json({
-    limit: '2mb',
+    limit: '10mb',
     verify: (req, _res, buf) => {
       (req as RawBodyRequest).rawBody = buf;
     },
@@ -69,6 +72,8 @@ const SMS_AUTHORIZED_ROLES = new Set([
   'Assistant Administrator',
   'Accountant',
   'Bursar',
+  'Financial Officer',
+  'Account Officer',
 ]);
 
 const FEE_FINANCE_ROLES = new Set([
@@ -79,6 +84,8 @@ const FEE_FINANCE_ROLES = new Set([
   'Assistant Administrator',
   'Accountant',
   'Bursar',
+  'Financial Officer',
+  'Account Officer',
 ]);
 
 function isSmsAuthorizedRole(role?: string): boolean {
@@ -1340,6 +1347,32 @@ app.post('/api/payments/verify', async (req, res) => {
       reference,
       providerReference,
     });
+    if (
+      effectiveContext === 'school_fees' &&
+      schoolId &&
+      adminClient &&
+      (result.body.verified ||
+        result.body.transactionStatus === 'verified' ||
+        result.body.transactionStatus === 'failed')
+    ) {
+      const settlement = await settleSchoolFeePaymentOnServer({
+        adminClient,
+        schoolId,
+        reference,
+        providerReference,
+        nextStatus:
+          result.body.verified || result.body.transactionStatus === 'verified'
+            ? 'verified'
+            : 'failed',
+        gatewayMessage: result.body.gatewayMessage,
+      });
+      return res.status(result.httpStatus).json({
+        ...result.body,
+        settledOnServer: settlement.settledNow,
+        ...(settlement.payment ? { payment: settlement.payment } : {}),
+        ...(settlement.invoice ? { invoice: settlement.invoice } : {}),
+      });
+    }
     return res.status(result.httpStatus).json(result.body);
   } catch (err) {
     return res.status(502).json({ error: err instanceof Error ? err.message : 'Payment verification failed' });
@@ -1434,7 +1467,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  attachClassroomWebSocketServer(server);
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`EDUGAP server listening on http://0.0.0.0:${PORT}`);
   });
 }

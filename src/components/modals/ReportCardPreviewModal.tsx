@@ -1,13 +1,28 @@
 import React, { useState } from 'react';
 import { FileDown, GraduationCap, Printer } from 'lucide-react';
-import type { Exam, School, Student, StudentMark, Subject } from '../../types/edugap';
+import type {
+  ClassRoom,
+  Exam,
+  FeeStructure,
+  Invoice,
+  PaymentRecord,
+  School,
+  Student,
+  StudentMark,
+  Subject,
+} from '../../types/edugap';
 import { downloadReportCardPdf } from '../../lib/pdfService';
 import { getReportCardConfig, getReportCardTemplateId } from '../../lib/documentTemplates';
+import {
+  computeStudentFeeBillSummary,
+  type StudentFeeBillSummary,
+} from '../../lib/feeScheduleUtils';
 import {
   getContrastTextColor,
   getReportCardPalette,
   type ReportCardAttendanceSummary,
 } from '../../lib/reportCardTheme';
+import { formatMoney } from '../../lib/utils';
 import { Button, Modal } from '../ui/Primitives';
 
 export interface ReportCardSheetProps {
@@ -25,6 +40,13 @@ export interface ReportCardSheetProps {
   headteacherComment?: string;
   classTeacherComment?: string;
   compact?: boolean;
+  feeBill?: StudentFeeBillSummary;
+  feeStructures?: FeeStructure[];
+  invoices?: Invoice[];
+  payments?: PaymentRecord[];
+  classes?: ClassRoom[];
+  currentTermId?: string;
+  currentAcademicYearId?: string;
 }
 
 export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
@@ -42,12 +64,164 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
   headteacherComment,
   classTeacherComment,
   compact = false,
+  feeBill,
+  feeStructures,
+  invoices,
+  payments,
+  classes,
+  currentTermId,
+  currentAcademicYearId,
 }) => {
   const tplId = getReportCardTemplateId(school);
   const rcCfg = getReportCardConfig(school);
   const palette = getReportCardPalette(school);
   const primaryText = getContrastTextColor(palette.primary);
   const secondaryText = getContrastTextColor(palette.secondary);
+
+  const resolvedFeeBill =
+    feeBill ||
+    (feeStructures?.length || invoices?.length
+      ? computeStudentFeeBillSummary({
+          school,
+          student,
+          feeStructures,
+          invoices,
+          payments,
+          classes,
+          currentTermId: currentTermId || exam.termId || school.activeTermId,
+          currentAcademicYearId:
+            currentAcademicYearId || exam.academicYearId || school.activeAcademicYearId,
+        })
+      : null);
+
+  const showFeeSection =
+    rcCfg.showFeeSchedule !== false &&
+    Boolean(resolvedFeeBill) &&
+    ((resolvedFeeBill?.items.length || 0) > 0 ||
+      (resolvedFeeBill?.previousTermArrears || 0) > 0 ||
+      (resolvedFeeBill?.currentTermBilledTotal || 0) > 0);
+
+  const feeScheduleBlock =
+    showFeeSection && resolvedFeeBill ? (
+      <div
+        className={`rounded-lg border overflow-hidden ${compact ? 'text-[10px]' : 'text-[11px]'}`}
+        style={{ borderColor: palette.primary }}
+      >
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 font-bold"
+          style={{ backgroundColor: palette.primary, color: primaryText }}
+        >
+          <span>Termly School Fee Bill &amp; Arrears Schedule</span>
+          <span className="font-mono text-[10px] opacity-90">
+            {resolvedFeeBill.collectionMode === 'daily'
+              ? `Daily Collection (${resolvedFeeBill.termSchoolDays} term days)`
+              : resolvedFeeBill.collectionMode === 'weekly'
+                ? 'Weekly Collection Plan'
+                : 'Termly Bill'}
+          </span>
+        </div>
+        <div className="bg-white/85 overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr
+                className="border-b text-[10px] font-semibold"
+                style={{
+                  borderColor: palette.primary,
+                  backgroundColor: palette.secondary,
+                  color: secondaryText,
+                }}
+              >
+                <th className="px-3 py-1.5">Fee Item</th>
+                <th className="px-2 py-1.5 text-center">Mode</th>
+                {resolvedFeeBill.collectionMode === 'daily' && (
+                  <th className="px-2 py-1.5 text-right">Daily (÷ {resolvedFeeBill.termSchoolDays}d)</th>
+                )}
+                <th className="px-3 py-1.5 text-right">Termly Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {resolvedFeeBill.items.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={resolvedFeeBill.collectionMode === 'daily' ? 4 : 3}
+                    className="px-3 py-2 text-slate-600"
+                  >
+                    Termly Tuition &amp; Academic Bill
+                  </td>
+                </tr>
+              ) : (
+                resolvedFeeBill.items.map((item) => (
+                  <tr key={item.id}>
+                    <td className="px-3 py-1.5 font-medium">
+                      {item.name}{' '}
+                      <span className="opacity-65 text-[9.5px]">({item.category})</span>
+                    </td>
+                    <td className="px-2 py-1.5 text-center capitalize opacity-75">
+                      {item.billingFrequency.replace('_', ' ')}
+                    </td>
+                    {resolvedFeeBill.collectionMode === 'daily' && (
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                        {formatMoney(item.dailyAmount, school.currency)}
+                      </td>
+                    )}
+                    <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">
+                      {formatMoney(item.termlyAmount, school.currency)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            <tfoot
+              className="border-t font-semibold"
+              style={{ borderColor: palette.primary, backgroundColor: palette.secondary, color: secondaryText }}
+            >
+              <tr>
+                <td colSpan={resolvedFeeBill.collectionMode === 'daily' ? 2 : 2} className="px-3 py-1">
+                  Current Term Fee Subtotal
+                </td>
+                {resolvedFeeBill.collectionMode === 'daily' && (
+                  <td className="px-2 py-1 text-right font-mono tabular-nums">
+                    {formatMoney(resolvedFeeBill.dailyPayableRate, school.currency)}/day
+                  </td>
+                )}
+                <td className="px-3 py-1 text-right font-mono tabular-nums">
+                  {formatMoney(resolvedFeeBill.currentTermBilledTotal, school.currency)}
+                </td>
+              </tr>
+              <tr>
+                <td colSpan={resolvedFeeBill.collectionMode === 'daily' ? 3 : 2} className="px-3 py-1">
+                  Arrears from Previous Term
+                </td>
+                <td className="px-3 py-1 text-right font-mono tabular-nums">
+                  {formatMoney(resolvedFeeBill.previousTermArrears, school.currency)}
+                </td>
+              </tr>
+              {resolvedFeeBill.paidAmount > 0 && (
+                <tr>
+                  <td colSpan={resolvedFeeBill.collectionMode === 'daily' ? 3 : 2} className="px-3 py-1">
+                    Less Payments Verified / Paid
+                  </td>
+                  <td className="px-3 py-1 text-right font-mono tabular-nums text-emerald-700">
+                    -{formatMoney(resolvedFeeBill.paidAmount, school.currency)}
+                  </td>
+                </tr>
+              )}
+              <tr
+                className="border-t font-bold"
+                style={{ borderColor: palette.primary, backgroundColor: palette.primary, color: primaryText }}
+              >
+                <td colSpan={resolvedFeeBill.collectionMode === 'daily' ? 3 : 2} className="px-3 py-1.5">
+                  Net Fee Balance Due
+                </td>
+                <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                  {formatMoney(resolvedFeeBill.netBalanceDue, school.currency)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    ) : null;
 
   const components = school.assessmentComponents?.length
     ? school.assessmentComponents
@@ -79,11 +253,12 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
   const minRows = compact ? Math.max(marks.length, 4) : Math.max(marks.length, 8);
   const emptyFillerCount = Math.max(0, minRows - marks.length);
 
-  const WatermarkLayer = (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none select-none absolute inset-0 z-20 flex items-center justify-center p-10"
-    >
+  const WatermarkLayer =
+    rcCfg.showLogoWatermark === false ? null : (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute inset-0 z-20 flex items-center justify-center p-10"
+      >
       {school.logoUrl ? (
         <img
           src={school.logoUrl}
@@ -117,27 +292,27 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
     return (
       <div
         className={`report-card-printable relative overflow-hidden rounded-xl border-2 shadow-sm ${
-          compact ? 'p-4 text-[11px]' : 'p-6 sm:p-8 text-xs'
+          compact ? 'p-4 text-[11px]' : 'p-3.5 sm:p-8 text-xs'
         }`}
         style={{ backgroundColor: palette.surface, color: palette.text, borderColor: palette.primary }}
       >
         {WatermarkLayer}
         <div className="relative z-10 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 pb-3" style={{ borderColor: palette.primary }}>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               {school.logoUrl ? (
-                <img src={school.logoUrl} alt={school.name} referrerPolicy="no-referrer" className={`${compact ? 'h-10 w-10' : 'h-14 w-14'} object-contain`} />
+                <img src={school.logoUrl} alt={school.name} referrerPolicy="no-referrer" className={`${compact ? 'h-10 w-10' : 'h-14 w-14'} object-contain shrink-0`} />
               ) : (
-                <GraduationCap className="h-10 w-10" style={{ color: palette.primary }} />
+                <GraduationCap className="h-10 w-10 shrink-0" style={{ color: palette.primary }} />
               )}
-              <div>
+              <div className="min-w-0">
                 <div className={`font-display font-extrabold uppercase ${compact ? 'text-sm' : 'text-lg'}`} style={{ color: palette.primary }}>
                   {school.name}
                 </div>
                 <div className="text-[10.5px] opacity-75">{school.address || school.town}, {school.country} · {school.phone}</div>
               </div>
             </div>
-            <div className="text-right">
+            <div className="text-left sm:text-right">
               <div className={`font-display font-extrabold uppercase tracking-wider ${compact ? 'text-sm' : 'text-lg'}`} style={{ color: palette.primary }}>
                 {rcCfg.titleText}
               </div>
@@ -208,11 +383,16 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
             </div>
           )}
 
+          {feeScheduleBlock}
+
           <div className="rounded-md p-3 space-y-1.5" style={{ backgroundColor: palette.secondary, color: secondaryText }}>
             <p><strong>Class Teacher:</strong> {classTeacherComment || 'Consistent effort demonstrated this term.'}</p>
             <p><strong>Headteacher:</strong> {headteacherComment || `Approved by ${school.headteacherName}`}</p>
             {rcCfg.showNextTermDate && school.reopeningDate && (
               <p className="font-semibold">Next Term Reopens: {school.reopeningDate}</p>
+            )}
+            {rcCfg.footerMotto && (
+              <p className="pt-1 text-center italic opacity-80">{rcCfg.footerMotto}</p>
             )}
           </div>
         </div>
@@ -243,13 +423,13 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
                 <div className="text-[11px] opacity-85">{academicYearName} · {termName} · {exam.title}</div>
               </div>
             </div>
-            <div className="text-right">
+            <div className="text-left sm:text-right">
               <div className="font-display text-xl font-extrabold uppercase tracking-wide">{rcCfg.titleText}</div>
               <div className="text-[11px] opacity-85">{student.firstName} {student.lastName} · {student.studentIdCode}</div>
             </div>
           </div>
 
-          <div className={`${compact ? 'p-4' : 'p-6'} space-y-4`}>
+          <div className={`${compact ? 'p-4' : 'p-4 sm:p-6'} space-y-4`}>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="rounded-lg p-3 bg-white/80 border border-slate-200">
                 <div className="text-[10px] opacity-65">Class &amp; Arm</div>
@@ -288,11 +468,16 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
               })}
             </div>
 
+            {feeScheduleBlock}
+
             <div className="rounded-lg p-3.5 space-y-1" style={{ backgroundColor: palette.secondary, color: secondaryText }}>
               <p><strong>Class Teacher ({resolvedTeacher}):</strong> {classTeacherComment || 'Consistent effort demonstrated this term.'}</p>
               <p><strong>Headteacher:</strong> {headteacherComment || `Approved by ${school.headteacherName}`}</p>
               {rcCfg.showNextTermDate && school.reopeningDate && (
                 <p className="font-semibold pt-1">Next Term Reopens: {school.reopeningDate}</p>
+              )}
+              {rcCfg.footerMotto && (
+                <p className="pt-1 text-center italic opacity-80">{rcCfg.footerMotto}</p>
               )}
             </div>
           </div>
@@ -306,14 +491,14 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
     return (
       <div
         className={`report-card-printable relative overflow-hidden rounded-xl border border-slate-300 shadow-sm ${
-          compact ? 'p-4 text-[10.5px]' : 'p-6 text-xs'
+          compact ? 'p-4 text-[10.5px]' : 'p-3.5 sm:p-6 text-xs'
         }`}
         style={{ backgroundColor: palette.surface, color: palette.text }}
       >
         {WatermarkLayer}
         <div className="relative z-10 space-y-3">
-          <div className="flex items-center justify-between border-b pb-2.5" style={{ borderColor: palette.primary }}>
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" style={{ borderColor: palette.primary }}>
+            <div className="min-w-0">
               <div className="font-display text-sm font-extrabold uppercase" style={{ color: palette.primary }}>
                 {school.name} — {rcCfg.titleText}
               </div>
@@ -322,41 +507,45 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
               </div>
             </div>
             {school.logoUrl && (
-              <img src={school.logoUrl} alt={school.name} referrerPolicy="no-referrer" className="h-10 w-10 object-contain" />
+              <img src={school.logoUrl} alt={school.name} referrerPolicy="no-referrer" className="h-10 w-10 object-contain shrink-0" />
             )}
           </div>
 
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr style={{ backgroundColor: palette.primary, color: primaryText }}>
-                <th className="px-2 py-1.5">Subject</th>
-                {components.map((c) => (
-                  <th key={c.id} className="px-2 py-1.5 text-center">{c.name} ({c.weight}%)</th>
-                ))}
-                <th className="px-2 py-1.5 text-center">Total</th>
-                <th className="px-2 py-1.5 text-center">Grade</th>
-                <th className="px-2 py-1.5">Standing</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {marks.map((m, idx) => (
-                <tr key={m.id} style={idx % 2 === 1 ? { backgroundColor: palette.secondary, color: secondaryText } : undefined}>
-                  <td className="px-2 py-1.5 font-semibold">{subjects.find((s) => s.id === m.subjectId)?.name || m.subjectId}</td>
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full min-w-[460px] text-left border-collapse">
+              <thead>
+                <tr style={{ backgroundColor: palette.primary, color: primaryText }}>
+                  <th className="px-2 py-1.5">Subject</th>
                   {components.map((c) => (
-                    <td key={c.id} className="px-2 py-1.5 text-center font-mono">{m.componentScores[c.id] ?? 0}</td>
+                    <th key={c.id} className="px-2 py-1.5 text-center">{c.name} ({c.weight}%)</th>
                   ))}
-                  <td className="px-2 py-1.5 text-center font-mono font-bold">{m.totalScore.toFixed(1)}%</td>
-                  <td className="px-2 py-1.5 text-center font-bold">{m.grade}</td>
-                  <td className="px-2 py-1.5">{m.remark}</td>
+                  <th className="px-2 py-1.5 text-center">Total</th>
+                  <th className="px-2 py-1.5 text-center">Grade</th>
+                  <th className="px-2 py-1.5">Standing</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {marks.map((m, idx) => (
+                  <tr key={m.id} style={idx % 2 === 1 ? { backgroundColor: palette.secondary, color: secondaryText } : undefined}>
+                    <td className="px-2 py-1.5 font-semibold">{subjects.find((s) => s.id === m.subjectId)?.name || m.subjectId}</td>
+                    {components.map((c) => (
+                      <td key={c.id} className="px-2 py-1.5 text-center font-mono">{m.componentScores[c.id] ?? 0}</td>
+                    ))}
+                    <td className="px-2 py-1.5 text-center font-mono font-bold">{m.totalScore.toFixed(1)}%</td>
+                    <td className="px-2 py-1.5 text-center font-bold">{m.grade}</td>
+                    <td className="px-2 py-1.5">{m.remark}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           <div className="flex flex-wrap justify-between gap-2 border-t pt-2 text-[10.5px]" style={{ borderColor: palette.primary }}>
             <span>Average: <strong>{avgScore}%</strong> · Attendance: <strong>{presentDays}/{totalDays}</strong></span>
             <span>Teacher: {resolvedTeacher} · Next Term: {school.reopeningDate || 'TBA'}</span>
           </div>
+
+          {feeScheduleBlock}
         </div>
       </div>
     );
@@ -366,7 +555,7 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
   return (
     <div
       className={`report-card-printable relative overflow-hidden rounded-xl border border-slate-200 shadow-sm ${
-        compact ? 'p-4 text-[11px]' : 'p-6 sm:p-9 text-xs'
+        compact ? 'p-4 text-[11px]' : 'p-3.5 sm:p-9 text-xs'
       }`}
       style={{
         backgroundColor: palette.surface,
@@ -567,12 +756,17 @@ export const ReportCardSheet: React.FC<ReportCardSheetProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-4 pt-2 text-[10px]">
-                <div className="border-t border-black/30 pt-1">Class Teacher Signature</div>
-                <div className="border-t border-black/30 pt-1">Headteacher Signature</div>
+                <div className="border-t border-black/30 pt-1 truncate">{rcCfg.classTeacherSignatureLabel || 'Class Teacher Signature'}</div>
+                <div className="border-t border-black/30 pt-1 truncate">{rcCfg.headteacherSignatureLabel || 'Headteacher Signature'}</div>
               </div>
+              {rcCfg.footerMotto && (
+                <div className="text-center text-[10px] italic opacity-75 pt-0.5">{rcCfg.footerMotto}</div>
+              )}
             </div>
           </div>
         </div>
+
+        {feeScheduleBlock}
       </div>
     </div>
   );

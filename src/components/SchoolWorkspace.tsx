@@ -1,52 +1,44 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  AlertTriangle,
   Award,
   Bell,
   BookMarked,
   BookOpen,
   Briefcase,
-  Building2,
   Bus,
   Calendar,
   CalendarCheck,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
-  Coins,
   CreditCard,
   FileSpreadsheet,
   GraduationCap,
   HeartPulse,
   Home,
+  Inbox,
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Megaphone,
+  Mail,
   Menu,
   MessageSquare,
   MessageSquareWarning,
   MessagesSquare,
   Moon,
   Package,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Receipt,
+  Search,
   Settings,
   ShieldAlert,
   Sun,
   UserCheck,
-  UserPlus,
+  UserCog,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   AcademicYear,
@@ -98,19 +90,31 @@ import {
 } from '../services/edugapService';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, getInitials } from '../lib/utils';
+import {
+  getClassDepartment,
+  getHeadedDepartmentsForEmployee,
+  normalizeDepartmentName,
+} from '../lib/departmentUtils';
 import { Button, Card, Input, Modal, PWAInstallButton, Select } from './ui/Primitives';
 import { StudentsModule } from './modules/StudentsModule';
 import { AcademicsExamsModule } from './modules/AcademicsExamsModule';
 import { FeesAccountingModule } from './modules/FeesAccountingModule';
 import { CommunicationAttendanceModule } from './modules/CommunicationAttendanceModule';
 import { HrPayrollOperationsModule } from './modules/HrPayrollOperationsModule';
-import { ParentStudentPortalModule, type ParentPortalTab } from './modules/ParentStudentPortalModule';
+import {
+  ParentStudentPortalModule,
+  type ParentPortalTab,
+  type StudentPortalTab,
+} from './modules/ParentStudentPortalModule';
 import { TeacherPortalModule, type TeacherTab } from './modules/TeacherPortalModule';
 import { ComplaintsInboxModule } from './modules/ComplaintsInboxModule';
 import { ChatRoomModule } from './modules/ChatRoomModule';
 import { SmsTopUpModal } from './modals/SmsTopUpModal';
+import { DocumentTemplateStudio } from './DocumentTemplateStudio';
 import { AccountantDashboard } from './dashboards/AccountantDashboard';
+import { AdminDashboardOverview, handleAdminCompleteActivation } from './dashboards/AdminDashboardOverview';
 import { HrDashboard } from './dashboards/HrDashboard';
+import { StaffPayslipsModule } from './modules/StaffPayslipsModule';
 
 type NavKey =
   | 'dashboard'
@@ -136,7 +140,10 @@ type NavKey =
   | 'teacher_attendance'
   | 'teacher_marks'
   | 'teacher_materials'
+  | 'teacher_dept_timetable'
   | 'teacher_messages'
+  | 'teacher_payslips'
+  | 'my_payslips'
   | 'parent_portal'
   | 'parent_dashboard'
   | 'parent_wards'
@@ -147,6 +154,11 @@ type NavKey =
   | 'parent_financials'
   | 'parent_messages'
   | 'student_portal'
+  | 'student_dashboard'
+  | 'student_learning'
+  | 'student_reopening'
+  | 'student_profile'
+  | 'document_designer'
   | 'settings';
 
 type AdminWorkspaceMode =
@@ -170,16 +182,6 @@ interface NavItemConfig {
   icon: React.ComponentType<{ className?: string }>;
   badge?: number;
 }
-
-const CLASS_BAR_COLORS = [
-  'bg-sky-500',
-  'bg-teal-500',
-  'bg-amber-400',
-  'bg-emerald-500',
-  'bg-violet-500',
-  'bg-orange-400',
-  'bg-rose-500',
-];
 
 interface SchoolWorkspaceProps {
   school: School;
@@ -236,8 +238,15 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
 
   const isParentRole = effectiveRole === 'Parent';
   const isStudentRole = effectiveRole === 'Student';
-  const isTeacherRole = effectiveRole === 'Teacher' || effectiveRole === 'Class Teacher';
-  const isAccountantRole = effectiveRole === 'Accountant' || effectiveRole === 'Bursar';
+  const isTeacherRole =
+    effectiveRole === 'Teacher' ||
+    effectiveRole === 'Class Teacher' ||
+    effectiveRole === 'Departmental Head';
+  const isAccountantRole =
+    effectiveRole === 'Accountant' ||
+    effectiveRole === 'Bursar' ||
+    effectiveRole === 'Financial Officer' ||
+    effectiveRole === 'Account Officer';
   const isHrRole = effectiveRole === 'Human Resource Manager';
   const isExamOfficerRole = effectiveRole === 'Examination Officer';
   const isLibrarianRole = effectiveRole === 'Librarian';
@@ -255,72 +264,30 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     ].includes(effectiveRole);
   const isFinanceRole = isAdminOrOwner || isAccountantRole;
 
-  const showSidebar = !isStudentRole;
+  const showSidebar = true;
 
-  const shellTheme = isParentRole
-    ? {
-        sidebarBg: 'bg-[#072347]',
-        sidebarBorder: 'border-[#0e3463]',
-        roleCardBg: 'bg-[#0c2f59] border-[#19467c]',
-        badgeBg: 'bg-[#f59e0b]',
-        activeBtn: 'bg-[#0e4a8f] text-white font-semibold',
-        inactiveBtn: 'text-slate-200/85 hover:bg-[#0c2f59] hover:text-white',
-        sectionLabel: 'text-amber-300/75',
-        subtitleText: 'text-sky-200/80',
-        canvasBg: 'bg-[#f1f4f9]',
-        workspaceTag: 'Parent Portal',
-      }
-    : isAccountantRole
-    ? {
-        sidebarBg: 'bg-[#0f172a]',
-        sidebarBorder: 'border-[#1e293b]',
-        roleCardBg: 'bg-[#1e293b] border-[#334155]',
-        badgeBg: 'bg-[#0284c7]',
-        activeBtn: 'bg-[#0284c7] text-white font-semibold',
-        inactiveBtn: 'text-slate-300 hover:bg-[#1e293b] hover:text-white',
-        sectionLabel: 'text-slate-400',
-        subtitleText: 'text-sky-300/80',
-        canvasBg: 'bg-[#f1f5f9]',
-        workspaceTag: 'Treasury & Accounts',
-      }
-    : isHrRole
-      ? {
-          sidebarBg: 'bg-[#1f162b]',
-          sidebarBorder: 'border-[#332447]',
-          roleCardBg: 'bg-[#2a1f3a] border-[#3f2f57]',
-          badgeBg: 'bg-[#7c3aed]',
-          activeBtn: 'bg-[#7c3aed] text-white font-semibold',
-          inactiveBtn: 'text-purple-100/80 hover:bg-[#2a1f3a] hover:text-white',
-          sectionLabel: 'text-purple-300/60',
-          subtitleText: 'text-purple-200/75',
-          canvasBg: 'bg-[#f6f5fa]',
-          workspaceTag: 'People & Payroll',
-        }
-      : isTeacherRole
-        ? {
-            sidebarBg: 'bg-[#081B5E]',
-            sidebarBorder: 'border-[#162d7a]',
-            roleCardBg: 'bg-[#0f2673] border-[#1f3d99]',
-            badgeBg: 'bg-[#2563eb]',
-            activeBtn: 'bg-[#2563eb] text-white font-semibold',
-            inactiveBtn: 'text-blue-100/80 hover:bg-[#10297a] hover:text-white',
-            sectionLabel: 'text-blue-200/55',
-            subtitleText: 'text-blue-200/75',
-            canvasBg: 'bg-[#f6f8fc]',
-            workspaceTag: 'Teacher Studio',
-          }
-        : isExamOfficerRole || isLibrarianRole || isStorekeeperRole || isTransportRole || isNonTeachingRole
-          ? {
-              sidebarBg: 'bg-[#14222b]',
-              sidebarBorder: 'border-[#203645]',
-              roleCardBg: 'bg-[#1b2f3b] border-[#294455]',
-              badgeBg: 'bg-[#0d9488]',
-              activeBtn: 'bg-[#0d9488] text-white font-semibold',
-              inactiveBtn: 'text-slate-200/85 hover:bg-[#1b2f3b] hover:text-white',
-              sectionLabel: 'text-teal-200/55',
-              subtitleText: 'text-teal-200/75',
-              canvasBg: 'bg-[#f4f7f8]',
-              workspaceTag: isExamOfficerRole
+  const shellTheme = {
+    sidebarBg: 'bg-[#140a13]',
+    sidebarBorder: 'border-white/10',
+    roleCardBg: 'bg-white/[0.04] border-white/10',
+    badgeBg: 'bg-gradient-to-br from-rose-500 to-pink-700 text-white',
+    activeBtn: 'sidebar-active-cutout font-semibold',
+    activeCollapsedBtn: 'bg-white text-[#160a14] font-semibold rounded-xl shadow-xs',
+    inactiveBtn: 'text-rose-100/70 hover:bg-white/[0.06] hover:text-white rounded-xl',
+    sectionLabel: 'text-rose-200/45',
+    subtitleText: 'text-rose-200/60',
+    canvasBg: 'bg-[#faf8fa] dark:bg-[#0f070e]',
+    workspaceTag: isParentRole
+      ? 'Parent Portal'
+      : isStudentRole
+        ? 'Student Portal'
+        : isTeacherRole
+          ? 'Teacher Studio'
+          : isAccountantRole
+            ? 'Treasury & Accounts'
+            : isHrRole
+              ? 'People & Payroll'
+              : isExamOfficerRole
                 ? 'Examinations'
                 : isLibrarianRole
                   ? 'Library Desk'
@@ -328,24 +295,14 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                     ? 'Stores & Assets'
                     : isTransportRole
                       ? 'Fleet & Transport'
-                      : 'Staff Workspace',
-            }
-          : {
-              sidebarBg: 'bg-[#082926]',
-              sidebarBorder: 'border-[#13423d]',
-              roleCardBg: 'bg-[#0d3531] border-[#144640]',
-              badgeBg: 'bg-[#0f8c6c]',
-              activeBtn: 'bg-[#0f8c6c] text-white font-semibold',
-              inactiveBtn: 'text-emerald-100/80 hover:bg-[#0e3935] hover:text-white',
-              sectionLabel: 'text-emerald-200/50',
-              subtitleText: 'text-emerald-200/70',
-              canvasBg: 'bg-[#f4f7f6]',
-              workspaceTag: 'Management',
-            };
+                      : isAdminOrOwner
+                        ? 'Administration'
+                        : 'Staff Workspace',
+  };
 
   const getDefaultNavForRole = (): NavKey => {
     if (isParentRole) return 'parent_dashboard';
-    if (isStudentRole) return 'student_portal';
+    if (isStudentRole) return 'student_dashboard';
     if (isTeacherRole) return 'teacher_dashboard';
     if (isExamOfficerRole) return 'examinations';
     if (isLibrarianRole) return 'library';
@@ -359,7 +316,17 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   const [activeNav, setActiveNav] = useState<NavKey>(getDefaultNavForRole);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState(false);
+  const [expandedSections, setExpandedSections] = useState<Record<NavSectionKey, boolean>>({
+    MAIN: true,
+    STUDENTS: true,
+    FEES: true,
+    ACADEMICS: false,
+    OPERATIONS: false,
+    ADMIN: false,
+  });
   const [showNotifs, setShowNotifs] = useState(false);
+  const [headerQuery, setHeaderQuery] = useState('');
+  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [liveSchool, setLiveSchool] = useState<School>(school);
   const [completingActivation, setCompletingActivation] = useState(false);
@@ -527,7 +494,8 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   useEffect(() => {
     if (isLiveSchoolLocked) return;
     const viewingParentSide = isParentRole || activeNav === 'parent_portal';
-    const viewingStudentSide = isStudentRole || activeNav === 'student_portal';
+    const viewingStudentSide =
+      isStudentRole || activeNav === 'student_portal' || activeNav.startsWith('student_');
     const shouldFetchWardContext =
       viewingParentSide || viewingStudentSide;
     if (!shouldFetchWardContext) return;
@@ -624,13 +592,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         subscribeSchoolSubcollection<Subject>(school.id, 'subjects', setSubjects),
         subscribeSchoolSubcollection<TimetableSlot>(school.id, 'timetables', setTimetables),
         subscribeSchoolSubcollection<Exam>(school.id, 'exams', setExams),
+        subscribeSchoolSubcollection<FeeStructure>(school.id, 'feeStructures', setFeeStructures),
         subscribeScopedEmployees<Employee>(school.id, setEmployees, { stripCompensation: true }),
         subscribeSchoolSubcollection<ChatMessage>(school.id, 'chatMessages', setChatMessages)
       );
       fetchTeacherMessages(school.id)
         .then(setComplaints)
         .catch(() => setComplaints([]));
-      setFeeStructures([]);
       setGuardians([]);
       setInvoices([]);
       setPayments([]);
@@ -924,14 +892,29 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     );
   }, [employees, linkedEmployeeId, actorEmail]);
 
+  const headedDepartments = useMemo(
+    () =>
+      getHeadedDepartmentsForEmployee(
+        currentSchool,
+        matchedTeacherEmp,
+        actorEmail,
+        effectiveRole,
+        classes
+      ),
+    [currentSchool, matchedTeacherEmp, actorEmail, effectiveRole, classes]
+  );
+
   const teacherAssignedClassIds = useMemo(() => {
     if (!isTeacherRole || !matchedTeacherEmp) return [] as string[];
     const assignedClassIds = new Set<string>();
+    const headedDeptNames = new Set(headedDepartments.map((d) => d.name.toLowerCase()));
     classes.forEach((cls) => {
       if (
         cls.classTeacherId === matchedTeacherEmp.id ||
         cls.classTeacherIds?.includes(matchedTeacherEmp.id) ||
-        matchedTeacherEmp.assignedClassIds?.includes(cls.id)
+        matchedTeacherEmp.assignedClassIds?.includes(cls.id) ||
+        (headedDeptNames.size > 0 &&
+          headedDeptNames.has(getClassDepartment(cls, currentSchool).toLowerCase()))
       ) {
         assignedClassIds.add(cls.id);
       }
@@ -952,7 +935,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         }
       });
     return Array.from(assignedClassIds).sort();
-  }, [isTeacherRole, matchedTeacherEmp, classes, timetables, subjects]);
+  }, [isTeacherRole, matchedTeacherEmp, headedDepartments, currentSchool, classes, timetables, subjects]);
 
   const teacherAssignedClassIdsKey = teacherAssignedClassIds.join(',');
   const childClassIdsKey = useMemo(
@@ -1055,7 +1038,18 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     }
 
     const assignedClassIds = new Set(teacherAssignedClassIds);
-    const empTimetables = timetables.filter((slot) => slot.teacherId === matchedTeacherEmp.id);
+    const headedDeptNames = new Set(headedDepartments.map((d) => d.name.toLowerCase()));
+    const headedDeptClassIds = new Set(
+      classes
+        .filter((c) => headedDeptNames.has(getClassDepartment(c, currentSchool).toLowerCase()))
+        .map((c) => c.id)
+    );
+    const empTimetables = timetables.filter(
+      (slot) =>
+        slot.teacherId === matchedTeacherEmp.id ||
+        headedDeptClassIds.has(slot.classId) ||
+        (slot.department && headedDeptNames.has(normalizeDepartmentName(slot.department).toLowerCase()))
+    );
     const empSubjects = subjects.filter(
       (sub) =>
         sub.teacherId === matchedTeacherEmp.id ||
@@ -1134,102 +1128,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     learningMaterials,
   ]);
 
-  // Real-time Dashboard calculations (zero hardcoded values)
-  const scopedStudents = useMemo(
-    () => (classFilter === 'all' ? students : students.filter((s) => s.classId === classFilter)),
-    [students, classFilter]
-  );
-  const activeScopedStudents = useMemo(
-    () => scopedStudents.filter((s) => s.status === 'active'),
-    [scopedStudents]
-  );
-  const maleCount = scopedStudents.filter((s) => s.gender === 'Male').length;
-  const femaleCount = scopedStudents.filter((s) => s.gender === 'Female').length;
-  const today = new Date().toISOString().slice(0, 10);
-
-  const totalBilled = invoices.reduce((s, i) => s + Number(i.totalAmount || 0), 0);
-  const totalCollected = invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
-  const todayCollected = payments
-    .filter((p) => (p.paidAt || '').slice(0, 10) === today)
-    .reduce((s, p) => s + Number(p.amount || 0), 0);
-  const totalOutstanding = invoices.reduce((s, i) => s + Math.max(0, Number(i.balance || 0)), 0);
-  const unpaidInvoicesCount = invoices.filter((i) => Number(i.balance || 0) > 0).length;
-  const totalExpenses = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-
-  const classEnrollmentBars = useMemo(() => {
-    const rows = classes.map((c, idx) => ({
-      id: c.id,
-      name: c.name,
-      count: students.filter((s) => s.classId === c.id && s.status === 'active').length,
-      colorClass: CLASS_BAR_COLORS[idx % CLASS_BAR_COLORS.length],
-    }));
-    const maxCount = Math.max(1, ...rows.map((r) => r.count));
-    return rows.map((r) => ({
-      ...r,
-      pct: r.count > 0 ? Math.max(6, Math.round((r.count / maxCount) * 100)) : 0,
-    }));
-  }, [classes, students]);
-
-  const monthlyCollectionChart = useMemo(() => {
-    if (payments.length === 0) {
-      return [
-        { label: 'Billed', Amount: totalBilled },
-        { label: 'Collected', Amount: totalCollected },
-        { label: 'Pending', Amount: totalOutstanding },
-        { label: 'Expenses', Amount: totalExpenses },
-      ];
-    }
-    const grouped = new Map<string, number>();
-    payments.forEach((p) => {
-      const iso = (p.paidAt || '').slice(0, 7);
-      if (!iso) return;
-      grouped.set(iso, (grouped.get(iso) || 0) + Number(p.amount || 0));
-    });
-    const sortedKeys = Array.from(grouped.keys()).sort().slice(-6);
-    if (sortedKeys.length === 0) {
-      return [{ label: 'Collected', Amount: totalCollected }];
-    }
-    return sortedKeys.map((ym) => {
-      const [y, m] = ym.split('-');
-      return {
-        label: m && y ? `${m}/${y}` : ym,
-        Amount: grouped.get(ym) || 0,
-      };
-    });
-  }, [payments, totalBilled, totalCollected, totalOutstanding, totalExpenses]);
-
-  const topFeeDefaulters = useMemo(() => {
-    return invoices
-      .filter((inv) => Number(inv.balance || 0) > 0)
-      .sort((a, b) => Number(b.balance || 0) - Number(a.balance || 0))
-      .slice(0, 5)
-      .map((inv) => {
-        const student = students.find((s) => s.id === inv.studentId);
-        const cls = classes.find((c) => c.id === student?.classId);
-        return {
-          id: inv.id,
-          studentName: student ? `${student.firstName} ${student.lastName}` : inv.studentId,
-          className: cls?.name || 'Unassigned',
-          balance: Number(inv.balance || 0),
-        };
-      });
-  }, [invoices, students, classes]);
-
-  const recentPaymentsList = useMemo(() => {
-    return [...payments]
-      .sort((a, b) => (b.paidAt || '').localeCompare(a.paidAt || ''))
-      .slice(0, 5)
-      .map((p) => {
-        const student = students.find((s) => s.id === p.studentId);
-        return {
-          id: p.id,
-          reference: p.reference,
-          method: p.method,
-          studentName: student ? `${student.firstName} ${student.lastName}` : p.studentId,
-          amount: Number(p.amount || 0),
-        };
-      });
-  }, [payments, students]);
+  // Real-time header search helpers & notice count
 
   const visibleNotifications = useMemo(() => {
     return notifications.filter((n) => {
@@ -1250,7 +1149,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         return !target || ['All', 'Human Resource Manager'].includes(target);
       }
       if (isAccountantRole) {
-        return !target || ['All', 'Accountant', 'Bursar'].includes(target);
+        return !target || ['All', 'Accountant', 'Bursar', 'Financial Officer', 'Account Officer'].includes(target);
       }
       if (!isAdminOrOwner) {
         return !target || target === 'All' || target === memberRole;
@@ -1272,8 +1171,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'dashboard', label: 'Dashboard', section: 'MAIN', icon: LayoutDashboard },
     { key: 'teacher_dashboard', label: "Teacher's Dashboard", section: 'MAIN', icon: LayoutDashboard },
     { key: 'parent_dashboard', label: 'Dashboard', section: 'MAIN', icon: LayoutDashboard },
+    { key: 'student_dashboard', label: 'Dashboard', section: 'MAIN', icon: LayoutDashboard },
     { key: 'students', label: 'All Students', section: 'STUDENTS', icon: Users },
     { key: 'parent_wards', label: 'Wards & Welfare', section: 'STUDENTS', icon: Users },
+    { key: 'student_reopening', label: 'Reopening Registration', section: 'STUDENTS', icon: CalendarCheck },
     { key: 'attendance', label: 'Attendance', section: 'STUDENTS', icon: CalendarCheck },
     { key: 'fees', label: 'Fee Collection', section: 'FEES', icon: CreditCard },
     { key: 'parent_financials', label: 'Financial Reports', section: 'FEES', icon: CreditCard },
@@ -1281,6 +1182,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'academics', label: 'Academics & Classes', section: 'ACADEMICS', icon: BookOpen },
     { key: 'examinations', label: 'Exams & Marks', section: 'ACADEMICS', icon: Award },
     { key: 'elearning', label: 'E-Learning', section: 'ACADEMICS', icon: GraduationCap },
+    { key: 'student_learning', label: 'Online Class & Timetable', section: 'ACADEMICS', icon: BookOpen },
     { key: 'parent_teachers', label: 'Class Teacher', section: 'ACADEMICS', icon: UserCheck },
     { key: 'parent_academics', label: 'Academic Reports', section: 'ACADEMICS', icon: GraduationCap },
     { key: 'parent_assignments', label: 'Assignments & Online Class', section: 'ACADEMICS', icon: ClipboardList },
@@ -1289,7 +1191,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'teacher_attendance', label: 'Class Attendance', section: 'ACADEMICS', icon: CalendarCheck },
     { key: 'teacher_marks', label: 'Marks & Assessments', section: 'ACADEMICS', icon: Award },
     { key: 'teacher_materials', label: 'Online Class & Tasks', section: 'ACADEMICS', icon: BookOpen },
+    { key: 'teacher_dept_timetable', label: 'Department Timetable', section: 'ACADEMICS', icon: Calendar },
     { key: 'teacher_messages', label: 'Parent Messages', section: 'OPERATIONS', icon: MessageSquareWarning, badge: openTeacherMessagesCount },
+    { key: 'teacher_payslips', label: 'My Payslips', section: 'OPERATIONS', icon: Receipt },
     { key: 'teacher_portal', label: 'Teacher Portal', section: 'ACADEMICS', icon: Briefcase },
     { key: 'parent_portal', label: 'Parent Portal', section: 'ACADEMICS', icon: Users },
     { key: 'student_portal', label: 'Student Portal', section: 'ACADEMICS', icon: GraduationCap },
@@ -1298,11 +1202,14 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'parent_messages', label: 'Messages (Teacher / Admin)', section: 'OPERATIONS', icon: MessageSquareWarning },
     { key: 'complaints', label: 'Parent Complaints', section: 'OPERATIONS', icon: MessageSquareWarning, badge: openComplaintsCount },
     { key: 'hr_payroll', label: 'Staff & Payroll', section: 'OPERATIONS', icon: UserCheck },
+    { key: 'my_payslips', label: 'My Payslips', section: 'OPERATIONS', icon: Receipt },
     { key: 'library', label: 'Library', section: 'OPERATIONS', icon: BookOpen },
     { key: 'inventory', label: 'Inventory', section: 'OPERATIONS', icon: Package },
     { key: 'transport', label: 'Transport', section: 'OPERATIONS', icon: Bus },
     { key: 'boarding', label: 'Boarding', section: 'OPERATIONS', icon: Home },
     { key: 'welfare_clinic', label: 'Clinic & Welfare', section: 'OPERATIONS', icon: HeartPulse },
+    { key: 'student_profile', label: 'My Profile', section: 'ADMIN', icon: UserCog },
+    { key: 'document_designer', label: 'Receipts & Reports Designer', section: 'ADMIN', icon: Palette },
     { key: 'settings', label: 'Settings & Audit', section: 'ADMIN', icon: Settings },
   ];
 
@@ -1322,58 +1229,67 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       );
     }
     if (isStudentRole) {
-      return allNavItems.filter((n) => n.key === 'student_portal');
+      return allNavItems.filter((n) =>
+        ['student_dashboard', 'student_learning', 'student_reopening', 'student_profile'].includes(
+          n.key
+        )
+      );
     }
     if (isTeacherRole) {
-      return allNavItems.filter((n) =>
-        [
-          'teacher_dashboard',
-          'teacher_classes',
-          'teacher_attendance',
-          'teacher_marks',
-          'teacher_materials',
-          'teacher_messages',
-          'chat_room',
-        ].includes(n.key)
-      );
+      const teacherAllowedKeys = [
+        'teacher_dashboard',
+        'teacher_classes',
+        'teacher_attendance',
+        'teacher_marks',
+        'teacher_materials',
+        ...(headedDepartments.length > 0 || effectiveRole === 'Departmental Head'
+          ? ['teacher_dept_timetable']
+          : []),
+        'teacher_messages',
+        'teacher_payslips',
+        'chat_room',
+      ];
+      return allNavItems.filter((n) => teacherAllowedKeys.includes(n.key));
     }
     if (isHrRole) {
       return allNavItems.filter((n) =>
-        ['dashboard', 'hr_payroll', 'attendance', 'chat_room'].includes(n.key)
+        ['dashboard', 'hr_payroll', 'attendance', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isAccountantRole) {
       return allNavItems.filter((n) =>
-        ['dashboard', 'fees', 'accounting', 'students', 'chat_room'].includes(n.key)
+        ['dashboard', 'fees', 'accounting', 'students', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isExamOfficerRole) {
       return allNavItems.filter((n) =>
-        ['examinations', 'academics', 'elearning', 'chat_room'].includes(n.key)
+        ['examinations', 'academics', 'elearning', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isLibrarianRole) {
-      return allNavItems.filter((n) => ['library', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['library', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isStorekeeperRole) {
-      return allNavItems.filter((n) => ['inventory', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['inventory', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isTransportRole) {
-      return allNavItems.filter((n) => ['transport', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['transport', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isNonTeachingRole) {
-      return allNavItems.filter((n) => ['attendance', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['attendance', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isAdminOrOwner) {
       return adminHasAdmittedChild
-        ? allNavItems
-        : allNavItems.filter((n) => n.key !== 'parent_portal');
+        ? allNavItems.filter((n) => n.key !== 'teacher_payslips')
+        : allNavItems.filter((n) => n.key !== 'parent_portal' && n.key !== 'teacher_payslips');
     }
-    return allNavItems.filter((n) => n.key === 'chat_room');
+    return allNavItems.filter((n) => ['my_payslips', 'chat_room'].includes(n.key));
   }, [
     isParentRole,
     isStudentRole,
     isTeacherRole,
+    headedDepartments.length,
+    effectiveRole,
     isHrRole,
     isAccountantRole,
     isExamOfficerRole,
@@ -1396,26 +1312,123 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   }, [allowedNavSet, activeNav, effectiveRole, school.id]);
 
   const navSections = useMemo(() => {
-    const sectionOrder: { key: NavSectionKey; title: string }[] = [
-      { key: 'MAIN', title: 'MAIN' },
-      { key: 'STUDENTS', title: 'STUDENTS' },
-      { key: 'FEES', title: 'FEES & FINANCE' },
-      { key: 'ACADEMICS', title: 'ACADEMICS' },
-      { key: 'OPERATIONS', title: 'OPERATIONS' },
-      { key: 'ADMIN', title: 'ADMIN' },
+    const sectionMeta: {
+      key: NavSectionKey;
+      title: string;
+      icon: React.ComponentType<{ className?: string }>;
+    }[] = [
+      { key: 'MAIN', title: 'Overview', icon: LayoutDashboard },
+      { key: 'STUDENTS', title: 'People', icon: Users },
+      { key: 'FEES', title: 'Finance', icon: CreditCard },
+      { key: 'ACADEMICS', title: 'Academics', icon: BookOpen },
+      { key: 'OPERATIONS', title: 'Operations', icon: Briefcase },
+      { key: 'ADMIN', title: 'System', icon: Settings },
     ];
-    return sectionOrder
+    return sectionMeta
       .map((sec) => ({
         ...sec,
         items: navItems.filter((item) => item.section === sec.key),
+        badgeTotal: navItems
+          .filter((item) => item.section === sec.key)
+          .reduce((acc, it) => acc + Number(it.badge || 0), 0),
       }))
       .filter((sec) => sec.items.length > 0);
   }, [navItems]);
+
+  useEffect(() => {
+    const currentItem = navItems.find((n) => n.key === activeNav);
+    if (!currentItem) return;
+    setExpandedSections((prev) =>
+      prev[currentItem.section] ? prev : { ...prev, [currentItem.section]: true }
+    );
+  }, [activeNav, navItems]);
 
   const activeNavLabel =
     navItems.find((n) => n.key === activeNav)?.label ||
     allNavItems.find((n) => n.key === activeNav)?.label ||
     'Dashboard';
+
+  const headerSearchResults = useMemo(() => {
+    const q = headerQuery.trim().toLowerCase();
+    if (!q) return [];
+    const results: { id: string; title: string; subtitle: string; nav: NavKey }[] = [];
+    navItems.forEach((n) => {
+      if (n.label.toLowerCase().includes(q)) {
+        results.push({ id: `nav-${n.key}`, title: n.label, subtitle: 'Navigation Section', nav: n.key });
+      }
+    });
+    if (allowedNavSet.has('students')) {
+      students
+        .filter((s) => `${s.firstName} ${s.lastName} ${s.studentIdCode}`.toLowerCase().includes(q))
+        .slice(0, 4)
+        .forEach((s) =>
+          results.push({
+            id: `stu-${s.id}`,
+            title: `${s.firstName} ${s.lastName}`,
+            subtitle: `Student · ${s.studentIdCode}`,
+            nav: 'students',
+          })
+        );
+    }
+    if (allowedNavSet.has('fees')) {
+      invoices
+        .filter((i) => i.invoiceNumber.toLowerCase().includes(q))
+        .slice(0, 3)
+        .forEach((i) =>
+          results.push({
+            id: `inv-${i.id}`,
+            title: i.invoiceNumber,
+            subtitle: `Invoice · Balance ${formatMoney(i.balance, currentSchool.currency)}`,
+            nav: 'fees',
+          })
+        );
+    }
+    return results.slice(0, 8);
+  }, [headerQuery, navItems, allowedNavSet, students, invoices, currentSchool.currency]);
+
+  const headerMessageNav: NavKey | null = useMemo(() => {
+    if (allowedNavSet.has('complaints')) return 'complaints';
+    if (allowedNavSet.has('parent_messages')) return 'parent_messages';
+    if (allowedNavSet.has('teacher_messages')) return 'teacher_messages';
+    if (allowedNavSet.has('chat_room')) return 'chat_room';
+    return null;
+  }, [allowedNavSet]);
+
+  const headerMessageBadge = isAdminOrOwner
+    ? openComplaintsCount
+    : isTeacherRole
+      ? openTeacherMessagesCount
+      : 0;
+
+  const actorDisplayName = useMemo(() => {
+    if (isParentRole) {
+      return (
+        (isTrueAdminOrOwner ? adminChildStudents[0]?.guardianName : students[0]?.guardianName) ||
+        actorEmail.split('@')[0] ||
+        'Parent'
+      );
+    }
+    if (isStudentRole) {
+      return students[0] ? `${students[0].firstName} ${students[0].lastName}` : actorEmail.split('@')[0];
+    }
+    return matchedTeacherEmp?.fullName || actorEmail.split('@')[0] || effectiveRole;
+  }, [isParentRole, isStudentRole, isTrueAdminOrOwner, adminChildStudents, students, matchedTeacherEmp, actorEmail, effectiveRole]);
+
+  const breadcrumbRoleTitle = isParentRole
+    ? 'Parents'
+    : isStudentRole
+      ? 'Student'
+      : isAdminOrOwner && !isAccountantRole && !isHrRole
+        ? 'Administrator'
+        : effectiveRole;
+
+  const breadcrumbLabel =
+    activeNav === 'dashboard' ||
+    activeNav === 'parent_dashboard' ||
+    activeNav === 'student_dashboard' ||
+    activeNav === 'teacher_dashboard'
+      ? breadcrumbRoleTitle
+      : activeNavLabel;
 
   const handleSeedDemo = async () => {
     setSeeding(true);
@@ -1459,217 +1472,320 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     }
   };
 
-  const renderSidebarContent = () => (
-    <div className={`flex h-full flex-col ${shellTheme.sidebarBg} text-slate-100`}>
-      <div
-        className={`flex items-center justify-between gap-2 border-b ${
-          isParentRole ? 'bg-[#f59e0b] border-[#d97706] text-slate-950' : `${shellTheme.sidebarBorder}`
-        } px-4 py-3.5`}
-      >
-        {!collapsed && (
-          <div className="flex items-center gap-2.5 min-w-0">
-            {currentSchool.logoUrl ? (
-              <img
-                src={currentSchool.logoUrl}
-                alt={currentSchool.name}
-                referrerPolicy="no-referrer"
-                className="h-9 w-9 rounded-lg object-contain bg-white p-0.5 shrink-0"
-              />
-            ) : (
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                  isParentRole ? 'bg-[#072347]' : shellTheme.badgeBg
-                } text-xs font-bold text-white`}
-              >
-                {getInitials(currentSchool.name)}
-              </div>
-            )}
-            <div className="min-w-0">
-              <div
-                className={`font-display text-sm font-bold tracking-tight truncate ${
-                  isParentRole ? 'text-slate-950' : 'text-white'
-                }`}
-              >
-                {currentSchool.name}
-              </div>
-              <div
-                className={`font-mono text-[11px] truncate ${
-                  isParentRole ? 'text-slate-900/80 font-semibold' : shellTheme.subtitleText
-                }`}
-              >
-                {currentSchool.schoolCode} · {shellTheme.workspaceTag}
-              </div>
-            </div>
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={() => setCollapsed(!collapsed)}
-          className={`hidden lg:inline-flex rounded-lg p-1.5 cursor-pointer shrink-0 ${
-            isParentRole ? 'text-slate-950 hover:bg-amber-400/60' : shellTheme.inactiveBtn
-          }`}
-          aria-label="Toggle sidebar"
-        >
-          {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-        </button>
-      </div>
+  const renderSidebarContent = () => {
+    const primaryOverviewItem = navItems.find((item) => item.section === 'MAIN');
+    const groupedSections = navSections.filter((sec) => sec.key !== 'MAIN');
+    const compactRoleShell = navItems.length <= 8;
 
-      {!collapsed && (
-        isTeacherRole ? (
-          <div className={`mx-3 mt-3 rounded-xl border px-3 py-3 text-center space-y-2 ${shellTheme.roleCardBg}`}>
-            {matchedTeacherEmp?.photoUrl ? (
-              <img
-                src={matchedTeacherEmp.photoUrl}
-                alt={matchedTeacherEmp.fullName}
-                referrerPolicy="no-referrer"
-                className="mx-auto h-14 w-14 rounded-full object-cover border-2 border-white/30"
-              />
-            ) : (
-              <div className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full ${shellTheme.badgeBg} text-base font-bold text-white border-2 border-white/25`}>
-                {getInitials(matchedTeacherEmp?.fullName || actorEmail)}
-              </div>
-            )}
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white truncate">
-                Hello, {(matchedTeacherEmp?.fullName || actorEmail.split('@')[0]).split(' ')[0]}
-              </div>
-              <div className={`text-[11px] ${shellTheme.subtitleText} truncate`}>
-                {matchedTeacherEmp?.roleTitle || effectiveRole}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className={`mx-3 mt-3 rounded-xl border px-3 py-2.5 ${shellTheme.roleCardBg}`}>
-            <div className="flex items-center gap-2.5">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${shellTheme.badgeBg} text-xs font-bold text-white`}>
-                {getInitials(
-                  isParentRole
-                    ? ((isTrueAdminOrOwner ? adminChildStudents[0]?.guardianName : students[0]?.guardianName) || effectiveRole)
-                    : effectiveRole
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">
-                  {isParentRole
-                    ? ((isTrueAdminOrOwner ? adminChildStudents[0]?.guardianName : students[0]?.guardianName) || 'Parent / Guardian')
-                    : effectiveRole}
-                </div>
-                <div className="text-[11px] text-amber-300/90 truncate">
-                  {isParentRole
-                    ? `${(isTrueAdminOrOwner ? adminChildStudents : students).length} Admitted Ward${(isTrueAdminOrOwner ? adminChildStudents : students).length === 1 ? '' : 's'}`
-                    : `${currentSchool.subscriptionPlan} Plan`}
-                </div>
-              </div>
-            </div>
-          </div>
-        )
-      )}
-
-      {!collapsed && isTrueAdminOrOwner && (
-        <div className="mx-3 mt-2.5 space-y-1">
-          <label
-            htmlFor="admin-workspace-mode-select"
-            className={`block px-0.5 text-[10px] font-semibold uppercase tracking-wider ${shellTheme.sectionLabel}`}
-          >
-            Workspace Mode
-          </label>
-          <select
-            id="admin-workspace-mode-select"
-            value={adminViewMode}
-            onChange={(e) => setAdminViewMode(e.target.value as AdminWorkspaceMode)}
-            className="w-full rounded-lg border border-white/15 bg-black/25 px-2.5 py-1.5 text-xs font-medium text-white outline-none focus:border-white/40 cursor-pointer"
-          >
-            <option value="Administrator" className="text-slate-900 bg-white">Administrator (Full School)</option>
-            <option value="Teacher" className="text-slate-900 bg-white">Teacher Mode</option>
-            <option value="Accountant" className="text-slate-900 bg-white">Accountant Mode</option>
-            <option value="Human Resource Manager" className="text-slate-900 bg-white">HR Manager Mode</option>
-            <option value="Examination Officer" className="text-slate-900 bg-white">Examination Officer Mode</option>
-            <option value="Librarian" className="text-slate-900 bg-white">Librarian Mode</option>
-            <option value="Storekeeper" className="text-slate-900 bg-white">Storekeeper Mode</option>
-            <option value="Transport Manager" className="text-slate-900 bg-white">Transport Mode</option>
-            <option value="Student" className="text-slate-900 bg-white">Student Mode</option>
-            {adminHasAdmittedChild && (
-              <option value="Parent" className="text-slate-900 bg-white">
-                Parent Mode ({adminChildStudents.length} Ward{adminChildStudents.length === 1 ? '' : 's'})
-              </option>
-            )}
-          </select>
-        </div>
-      )}
-
-      <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
-        {navSections.map((sec) => (
-          <div key={sec.key} className="space-y-1">
-            {!collapsed && (
-              <div className={`px-3 pb-1 text-[10px] font-semibold tracking-wider ${shellTheme.sectionLabel} uppercase`}>
-                {sec.title}
-              </div>
-            )}
-            {sec.items.map((item) => {
-              const active = activeNav === item.key;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => {
-                    setActiveNav(item.key);
-                    setMobileDrawer(false);
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    active ? shellTheme.activeBtn : shellTheme.inactiveBtn
-                  }`}
-                  title={item.label}
-                >
-                  <item.icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && (
-                    <span className="flex flex-1 items-center justify-between gap-2 truncate">
-                      <span className="truncate">{item.label}</span>
-                      {Boolean(item.badge && item.badge > 0) && (
-                        <span className="font-mono text-[11px] font-bold tabular-nums text-amber-300">
-                          {item.badge}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ))}
-
-        <div className={`space-y-1 border-t ${shellTheme.sidebarBorder} pt-3`}>
+    return (
+      <div className={`flex h-full min-h-0 flex-col ${shellTheme.sidebarBg} text-rose-50 select-none`}>
+        {/* Top Brand Lockup */}
+        <div className={`shrink-0 flex items-center justify-between gap-2 border-b ${shellTheme.sidebarBorder} px-4 py-4`}>
           {!collapsed && (
-            <div className={`px-3 pb-1 text-[10px] font-semibold tracking-wider ${shellTheme.sectionLabel} uppercase`}>
-              ACCOUNT
+            <div className="flex items-center gap-2.5 min-w-0">
+              {currentSchool.logoUrl ? (
+                <img
+                  src={currentSchool.logoUrl}
+                  alt={currentSchool.name}
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 rounded-xl object-contain bg-white p-0.5 shrink-0 shadow-xs"
+                />
+              ) : (
+                <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${shellTheme.badgeBg} text-xs font-bold shadow-md shadow-rose-950/50`}>
+                  {getInitials(currentSchool.name)}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="font-display text-sm font-bold tracking-tight text-white truncate">
+                  {currentSchool.name}
+                </div>
+                <div className={`text-[11px] truncate ${shellTheme.subtitleText}`}>
+                  {currentSchool.schoolCode} · {shellTheme.workspaceTag}
+                </div>
+              </div>
             </div>
           )}
           <button
             type="button"
-            onClick={() => {
-              setPasswordError('');
-              setPasswordSuccess('');
-              setPasswordModalOpen(true);
-              setMobileDrawer(false);
-            }}
-            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${shellTheme.inactiveBtn}`}
-            title="Password Change"
+            onClick={() => setCollapsed(!collapsed)}
+            className="hidden lg:inline-flex rounded-lg p-1.5 text-rose-200/60 hover:bg-white/[0.08] hover:text-white cursor-pointer shrink-0 transition-colors"
+            aria-label="Toggle sidebar"
           >
-            <KeyRound className="h-4 w-4 shrink-0" />
-            {!collapsed && <span className="truncate">Password Change</span>}
-          </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-950/50 hover:text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
-            title="Logout"
-          >
-            <LogOut className="h-4 w-4 shrink-0" />
-            {!collapsed && <span className="truncate">Logout</span>}
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
           </button>
         </div>
-      </nav>
-    </div>
-  );
+
+        {/* Navigation Area */}
+        <nav className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden sidebar-scroll ${collapsed ? 'px-2' : 'pl-3 pr-0'} py-3 space-y-3`}>
+          {/* Top Primary Links: Overview & Inbox */}
+          <div className="space-y-1">
+            {primaryOverviewItem && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNav(primaryOverviewItem.key);
+                  setMobileDrawer(false);
+                }}
+                className={`flex w-full items-center gap-3 py-2.5 text-xs transition-all cursor-pointer whitespace-nowrap ${
+                  activeNav === primaryOverviewItem.key
+                    ? collapsed
+                      ? `${shellTheme.activeCollapsedBtn} px-3 justify-center`
+                      : `${shellTheme.activeBtn} px-3.5 pr-4`
+                    : `${shellTheme.inactiveBtn} ${collapsed ? 'px-3 justify-center' : 'px-3.5 mr-3'}`
+                }`}
+                title="Overview"
+              >
+                <primaryOverviewItem.icon className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="truncate">Overview</span>}
+              </button>
+            )}
+
+            {headerMessageNav && headerMessageNav !== primaryOverviewItem?.key && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNav(headerMessageNav);
+                  setMobileDrawer(false);
+                }}
+                className={`flex w-full items-center gap-3 py-2.5 text-xs transition-all cursor-pointer whitespace-nowrap ${
+                  activeNav === headerMessageNav
+                    ? collapsed
+                      ? `${shellTheme.activeCollapsedBtn} px-3 justify-center`
+                      : `${shellTheme.activeBtn} px-3.5 pr-4`
+                    : `${shellTheme.inactiveBtn} ${collapsed ? 'px-3 justify-center' : 'px-3.5 mr-3'}`
+                }`}
+                title="Inbox & Messages"
+              >
+                <Inbox className="h-4 w-4 shrink-0" />
+                {!collapsed && (
+                  <span className="flex flex-1 items-center justify-between gap-2 truncate">
+                    <span className="truncate">Inbox</span>
+                    {headerMessageBadge > 0 && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                          activeNav === headerMessageNav
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-rose-500 text-white'
+                        }`}
+                      >
+                        {headerMessageBadge}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          <div className={`${collapsed ? 'mx-1' : 'mr-3'} border-t border-white/10`} />
+
+          {/* Accordion Parent Categories + Vertical Tree Sub-Items */}
+          <div className="space-y-1.5">
+            {groupedSections.map((sec) => {
+              const SectionIcon = sec.icon;
+              const isOpen = compactRoleShell || Boolean(expandedSections[sec.key]);
+              const hasActiveChild = sec.items.some((it) => it.key === activeNav);
+
+              if (collapsed) {
+                return (
+                  <div key={sec.key} className="space-y-1">
+                    {sec.items.map((item) => {
+                      const active = activeNav === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => {
+                            setActiveNav(item.key);
+                            setMobileDrawer(false);
+                          }}
+                          className={`flex w-full items-center justify-center py-2.5 px-2 text-xs transition-colors cursor-pointer ${
+                            active ? shellTheme.activeCollapsedBtn : shellTheme.inactiveBtn
+                          }`}
+                          title={item.label}
+                        >
+                          <item.icon className="h-4 w-4 shrink-0" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              }
+
+              return (
+                <div key={sec.key} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSections((prev) => ({ ...prev, [sec.key]: !isOpen }))
+                    }
+                    className={`flex w-[calc(100%-0.75rem)] items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                      hasActiveChild
+                        ? 'text-white bg-white/[0.04]'
+                        : 'text-rose-100/75 hover:bg-white/[0.05] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <SectionIcon className="h-4 w-4 shrink-0 text-rose-300/75" />
+                      <span className="truncate">{sec.title}</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {sec.badgeTotal > 0 && (
+                        <span className="rounded-md bg-rose-500/90 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white">
+                          {sec.badgeTotal}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 text-rose-200/50 transition-transform duration-200 ${
+                          isOpen ? 'rotate-0' : '-rotate-90'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="ml-4 pl-2.5 border-l border-white/12 space-y-0.5 py-0.5">
+                      {sec.items.map((item) => {
+                        const active = activeNav === item.key;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => {
+                              setActiveNav(item.key);
+                              setMobileDrawer(false);
+                            }}
+                            className={`flex w-full items-center gap-2.5 py-2 text-xs transition-all cursor-pointer whitespace-nowrap ${
+                              active
+                                ? `${shellTheme.activeBtn} pl-3 pr-4`
+                                : `${shellTheme.inactiveBtn} w-[calc(100%-0.75rem)] px-3`
+                            }`}
+                            title={item.label}
+                          >
+                            <item.icon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="flex flex-1 items-center justify-between gap-2 truncate">
+                              <span className="truncate">{item.label}</span>
+                              {Boolean(item.badge && item.badge > 0) && (
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                                    active
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : 'bg-rose-500/25 text-rose-200'
+                                  }`}
+                                >
+                                  {item.badge}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Bottom Workspace Switcher, Security & Profile Footer */}
+        <div className="shrink-0 border-t border-white/10 px-3 py-3 space-y-2">
+          {!collapsed && isTrueAdminOrOwner && (
+            <div className="space-y-1">
+              <label
+                htmlFor="admin-workspace-mode-select"
+                className={`block px-1 text-[10px] font-semibold uppercase tracking-wider ${shellTheme.sectionLabel}`}
+              >
+                Workspace Mode
+              </label>
+              <select
+                id="admin-workspace-mode-select"
+                value={adminViewMode}
+                onChange={(e) => setAdminViewMode(e.target.value as AdminWorkspaceMode)}
+                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-rose-50 outline-none focus:border-rose-400/50 cursor-pointer"
+              >
+                <option value="Administrator" className="text-slate-900 bg-white">Administrator (Full School)</option>
+                <option value="Teacher" className="text-slate-900 bg-white">Teacher Mode</option>
+                <option value="Accountant" className="text-slate-900 bg-white">Accountant Mode</option>
+                <option value="Human Resource Manager" className="text-slate-900 bg-white">HR Manager Mode</option>
+                <option value="Examination Officer" className="text-slate-900 bg-white">Examination Officer Mode</option>
+                <option value="Librarian" className="text-slate-900 bg-white">Librarian Mode</option>
+                <option value="Storekeeper" className="text-slate-900 bg-white">Storekeeper Mode</option>
+                <option value="Transport Manager" className="text-slate-900 bg-white">Transport Mode</option>
+                <option value="Student" className="text-slate-900 bg-white">Student Mode</option>
+                {adminHasAdmittedChild && (
+                  <option value="Parent" className="text-slate-900 bg-white">
+                    Parent Mode ({adminChildStudents.length} Ward{adminChildStudents.length === 1 ? '' : 's'})
+                  </option>
+                )}
+              </select>
+            </div>
+          )}
+
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordError('');
+                setPasswordSuccess('');
+                setPasswordModalOpen(true);
+                setMobileDrawer(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-rose-100/70 hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+              title="Password Change"
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Password &amp; Security</span>
+            </button>
+          )}
+
+          <div
+            className={`flex items-center ${
+              collapsed ? 'justify-center p-1.5' : 'justify-between gap-2 px-2.5 py-2'
+            } rounded-xl border ${shellTheme.roleCardBg}`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {isTeacherRole && matchedTeacherEmp?.photoUrl ? (
+                <img
+                  src={matchedTeacherEmp.photoUrl}
+                  alt={actorDisplayName}
+                  referrerPolicy="no-referrer"
+                  className="h-8 w-8 rounded-full object-cover border border-white/20 shrink-0"
+                />
+              ) : (
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${shellTheme.badgeBg} text-[11px] font-bold`}>
+                  {getInitials(actorDisplayName)}
+                </div>
+              )}
+              {!collapsed && (
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">{actorDisplayName}</div>
+                  <div className="text-[11px] text-rose-200/55 truncate">
+                    {isParentRole
+                      ? `${(isTrueAdminOrOwner ? adminChildStudents : students).length} Ward${(isTrueAdminOrOwner ? adminChildStudents : students).length === 1 ? '' : 's'}`
+                      : isStudentRole
+                        ? students[0]?.studentIdCode || 'Student'
+                        : effectiveRole}
+                  </div>
+                </div>
+              )}
+            </div>
+            {!collapsed && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="rounded-lg p-1.5 text-rose-200/60 hover:bg-rose-500/20 hover:text-rose-200 transition-colors cursor-pointer shrink-0"
+                title="Sign Out"
+                aria-label="Sign Out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   if (isLiveSchoolLocked) {
     return (
@@ -1721,14 +1837,18 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
 
   return (
     <div
-      className={`min-h-screen flex ${
-        showSidebar ? shellTheme.canvasBg : 'bg-[#fbf8f2]'
-      } text-slate-900 dark:bg-slate-950 dark:text-slate-100`}
+      className={`min-h-screen w-full max-w-full overflow-x-clip flex relative ${shellTheme.canvasBg} text-slate-900 dark:text-slate-100`}
     >
-      {/* Desktop Collapsible Sidebar (hidden for Parent/Student top-bar family layout) */}
+      {/* Subtle Ambient Top-Right Rose-Plum Glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 bg-[radial-gradient(ellipse_65%_45%_at_82%_-5%,rgba(232,121,168,0.14),transparent_65%)] dark:bg-[radial-gradient(ellipse_65%_45%_at_82%_-5%,rgba(219,39,119,0.22),transparent_68%)]"
+      />
+
+      {/* Desktop Fixed-Height Sticky Sidebar with Independent Scroll */}
       {showSidebar && (
         <aside
-          className={`hidden lg:block shrink-0 border-r ${shellTheme.sidebarBorder} ${shellTheme.sidebarBg} transition-all ${
+          className={`hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen lg:overflow-hidden shrink-0 z-20 border-r ${shellTheme.sidebarBorder} ${shellTheme.sidebarBg} transition-all ${
             collapsed ? 'w-16' : 'w-64'
           }`}
         >
@@ -1739,12 +1859,12 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       {/* Mobile Navigation Drawer */}
       {showSidebar && mobileDrawer && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-950/60" onClick={() => setMobileDrawer(false)} />
-          <div className={`relative z-10 w-64 ${shellTheme.sidebarBg} h-full shadow-xl`}>
+          <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={() => setMobileDrawer(false)} />
+          <div className={`relative z-10 w-64 ${shellTheme.sidebarBg} h-full overflow-hidden flex flex-col shadow-2xl border-r border-white/10`}>
             <button
               type="button"
               onClick={() => setMobileDrawer(false)}
-              className="absolute right-3 top-3 p-1.5 text-slate-200 hover:text-white"
+              className="absolute right-3 top-3 z-20 p-1.5 text-rose-200/70 hover:text-white cursor-pointer"
               aria-label="Close drawer"
             >
               <X className="h-4 w-4" />
@@ -1755,135 +1875,136 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header
-          className={`sticky top-0 z-30 flex items-center justify-between gap-4 border-b px-4 sm:px-6 py-3 ${
-            showSidebar
-              ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-              : 'border-amber-200/80 bg-[#fdfbf7] dark:border-slate-800 dark:bg-slate-900'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            {showSidebar ? (
-              <button
-                type="button"
-                onClick={() => setMobileDrawer(true)}
-                className="lg:hidden rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 shrink-0"
-                aria-label="Open menu"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
-            ) : currentSchool.logoUrl ? (
-              <img
-                src={currentSchool.logoUrl}
-                alt={currentSchool.name}
-                referrerPolicy="no-referrer"
-                className="h-9 w-9 rounded-lg object-contain bg-white border border-amber-200 p-0.5 shrink-0"
-              />
-            ) : (
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-700 text-xs font-bold text-white">
-                {getInitials(currentSchool.name)}
-              </div>
-            )}
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-bold text-slate-950 dark:text-white truncate">
-                  {activeNavLabel}
-                </h2>
-                {isSuperAdmin && allAccessibleSchools.length > 1 && (
-                  <Select
-                    className="h-8 text-xs w-48 shrink-0"
-                    value={currentSchool.id}
-                    onChange={(e) => {
-                      const found = allAccessibleSchools.find((s) => s.id === e.target.value);
-                      if (found) onSwitchSchool(found);
-                    }}
-                  >
-                    {allAccessibleSchools.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name} ({s.schoolCode})</option>
-                    ))}
-                  </Select>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {effectiveRole}
-                {isTrueAdminOrOwner && adminViewMode !== 'Administrator' ? ` (Admin Switch)` : ''} · {currentSchool.name}
-              </p>
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        {/* Sleek Top Header Bar */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 sm:gap-4 border-b border-slate-200/80 bg-white/85 backdrop-blur-md px-3 sm:px-6 py-2.5 dark:border-white/10 dark:bg-[#140a13]/85">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawer(true)}
+              className="lg:hidden rounded-lg p-1.5 sm:p-2 text-slate-600 hover:bg-slate-100 dark:text-rose-100/80 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0 flex items-center gap-3">
+              <h2 className="font-display text-sm sm:text-base font-bold text-slate-950 dark:text-white truncate">
+                {activeNavLabel === 'Dashboard' ? 'Overview' : activeNavLabel}
+              </h2>
+              {isSuperAdmin && allAccessibleSchools.length > 1 && (
+                <Select
+                  className="hidden sm:block h-8 text-xs w-44 shrink-0"
+                  value={currentSchool.id}
+                  onChange={(e) => {
+                    const found = allAccessibleSchools.find((s) => s.id === e.target.value);
+                    if (found) onSwitchSchool(found);
+                  }}
+                >
+                  {allAccessibleSchools.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.schoolCode})</option>
+                  ))}
+                </Select>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0">
-              <Calendar className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+          <div className="relative hidden md:block w-60 lg:w-80 shrink-0">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-rose-200/45" />
+            <input
+              type="text"
+              value={headerQuery}
+              onFocus={() => setHeaderSearchOpen(true)}
+              onBlur={() => setTimeout(() => setHeaderSearchOpen(false), 180)}
+              onChange={(e) => {
+                setHeaderQuery(e.target.value);
+                setHeaderSearchOpen(true);
+              }}
+              placeholder="Search students, receipts, or modules..."
+              className="h-9 w-full rounded-full border border-slate-200 bg-slate-100/80 pl-9 pr-4 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-rose-400 focus:bg-white dark:border-white/10 dark:bg-white/[0.05] dark:text-rose-50 dark:placeholder:text-rose-200/40 dark:focus:border-rose-400/60 dark:focus:bg-white/[0.08] transition-colors"
+            />
+            {headerSearchOpen && headerSearchResults.length > 0 && (
+              <div className="absolute left-0 right-0 top-10 z-50 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-white/10 dark:bg-[#190f18]">
+                {headerSearchResults.map((res) => (
+                  <button
+                    key={res.id}
+                    type="button"
+                    onMouseDown={() => {
+                      setActiveNav(res.nav);
+                      setHeaderQuery('');
+                      setHeaderSearchOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <span className="font-semibold text-slate-900 dark:text-white truncate">{res.title}</span>
+                    <span className="text-[11px] text-slate-500 dark:text-rose-200/55 shrink-0">{res.subtitle}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="hidden xl:flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100/85 whitespace-nowrap shrink-0">
+              <Calendar className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
               <span>{academicYears[0]?.name || 'Academic Year'}</span>
               {terms[0]?.name ? <span>· {terms[0].name}</span> : null}
             </div>
 
             <PWAInstallButton compact />
 
-            {!showSidebar && isTrueAdminOrOwner && (
-              <Button
-                size="sm"
-                onClick={() => setAdminViewMode('Administrator')}
-                className="whitespace-nowrap shrink-0"
-              >
-                Return to Admin Mode
-              </Button>
-            )}
-
-            {!showSidebar && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setPasswordError('');
-                  setPasswordSuccess('');
-                  setPasswordModalOpen(true);
-                }}
-                className="whitespace-nowrap shrink-0"
-              >
-                <KeyRound className="h-3.5 w-3.5" /> Password
-              </Button>
-            )}
-
             {isSuperAdmin && (
-              <Button size="sm" variant="outline" onClick={onRegisterNewSchool} className="whitespace-nowrap shrink-0">
+              <Button size="sm" variant="outline" onClick={onRegisterNewSchool} className="hidden sm:inline-flex whitespace-nowrap shrink-0">
                 + New School
               </Button>
+            )}
+
+            {headerMessageNav && (
+              <button
+                type="button"
+                onClick={() => setActiveNav(headerMessageNav)}
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100/80 dark:hover:bg-white/[0.08] cursor-pointer shrink-0 transition-colors"
+                aria-label="Messages"
+                title="Messages & Inbox"
+              >
+                <Mail className="h-4 w-4" />
+                {headerMessageBadge > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white tabular-nums">
+                    {headerMessageBadge}
+                  </span>
+                )}
+              </button>
             )}
 
             <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setShowNotifs(!showNotifs)}
-                className="relative rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100/80 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />
                 {unreadNotifs > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-slate-950">
+                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white tabular-nums">
                     {unreadNotifs}
                   </span>
                 )}
               </button>
 
               {showNotifs && (
-                <div className="absolute right-0 mt-2 w-80 rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50">
+                <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-auto sm:mt-2 w-[min(20rem,calc(100vw-1.5rem))] rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-white/10 dark:bg-[#190f18] z-50">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-xs font-semibold">Notification Centre</span>
                     <button
                       type="button"
-                      className="text-[11px] text-emerald-700 dark:text-emerald-400 cursor-pointer"
+                      className="text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer"
                       onClick={() => setShowNotifs(false)}
                     >
                       Close
                     </button>
                   </div>
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-64 overflow-y-auto">
+                  <div className="divide-y divide-slate-200 dark:divide-white/10 max-h-64 overflow-y-auto">
                     {visibleNotifications.length === 0 ? (
-                      <p className="py-4 text-xs text-slate-500 text-center">No notifications yet.</p>
+                      <p className="py-4 text-xs text-slate-500 dark:text-rose-200/50 text-center">No notifications yet.</p>
                     ) : (
                       visibleNotifications.map((n) => (
                         <div
@@ -1892,7 +2013,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                           className={`py-2.5 text-xs cursor-pointer ${n.read ? 'opacity-60' : ''}`}
                         >
                           <div className="font-semibold">{n.title}</div>
-                          <p className="text-slate-500">{n.body}</p>
+                          <p className="text-slate-500 dark:text-rose-200/60">{n.body}</p>
                         </div>
                       ))
                     )}
@@ -1904,20 +2025,47 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             <button
               type="button"
               onClick={onToggleDark}
-              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-rose-100/80 dark:hover:bg-white/[0.08] cursor-pointer shrink-0 transition-colors"
               aria-label="Toggle theme"
+              title={darkMode ? 'Switch to Light Mode' : 'Switch to Obsidian Plum Dark Mode'}
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
-            <Button size="sm" variant="ghost" onClick={onSignOut} title="Sign Out" className="shrink-0">
-              <LogOut className="h-4 w-4" />
-            </Button>
+            <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-white/10">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-pink-700 text-[11px] font-bold text-white">
+                {getInitials(actorDisplayName)}
+              </div>
+              <div className="hidden lg:block leading-tight max-w-[130px]">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {actorDisplayName}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-rose-200/55 truncate">{breadcrumbRoleTitle}</div>
+              </div>
+            </div>
           </div>
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 max-w-7xl w-full mx-auto flex flex-col">
+          {isTrueAdminOrOwner && adminViewMode !== 'Administrator' && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-500 dark:text-rose-200/60">
+                <span>Previewing Role</span>
+                <span>·</span>
+                <span className="font-semibold text-rose-600 dark:text-rose-400">{breadcrumbLabel}</span>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setAdminViewMode('Administrator')}
+                className="h-7 px-2.5 text-[11px]"
+              >
+                Return to Administrator Mode
+              </Button>
+            </div>
+          )}
+          <div className="flex-1">
           {mustChangePassword && (
             <Card className="mb-5 p-4 border-amber-300 bg-amber-50/90 dark:border-amber-800 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -2020,514 +2168,43 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           )}
 
           {allowedNavSet.has('dashboard') && activeNav === 'dashboard' && isAdminOrOwner && !isAccountantRole && !isHrRole && (
-            <div className="space-y-5">
-              {/* Filter & Populate Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <Building2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span>{currentSchool.name}</span>
-                  <span>·</span>
-                  <span className="font-mono">{currentSchool.schoolCode}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select className="w-40 h-9 text-xs" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
-                    <option value="all">All Classes</option>
-                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </Select>
-                  {students.length === 0 && (
-                    <Button size="sm" variant="gold" disabled={seeding} onClick={handleSeedDemo}>
-                      {seeding ? 'Populating...' : 'Populate Sample Test Records'}
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {isAdminOrOwner &&
-                !activationDismissed &&
-                (currentSchool.adminActivationCompleted === false || showAdminActivationBanner) && (
-                  <Card className="p-5 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/20 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
-                        <div>
-                          <h3 className="font-display text-sm font-bold text-slate-950 dark:text-white">
-                            Welcome, School Administrator — Complete Your School Onboarding Checklist
-                          </h3>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                            Your school tenant <strong>{currentSchool.name}</strong> ({currentSchool.schoolCode}) is
-                            approved and active. Review these essential setup steps before opening portals to staff and parents.
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        disabled={completingActivation}
-                        onClick={async () => {
-                          setCompletingActivation(true);
-                          try {
-                            await updateSchoolProfile(currentSchool.id, { adminActivationCompleted: true });
-                            setActivationDismissed(true);
-                          } finally {
-                            setCompletingActivation(false);
-                          }
-                        }}
-                      >
-                        {completingActivation ? 'Saving...' : 'Complete Activation'}
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-                      <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-3 space-y-1">
-                        <div className="font-semibold text-emerald-800 dark:text-emerald-300">1. Admin Account Active</div>
-                        <p className="text-slate-500">Your administrator credentials and tenant permissions are verified.</p>
-                      </div>
-                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
-                        <div>
-                          <div className="font-semibold">2. School Details &amp; Logo</div>
-                          <p className="text-slate-500">Verify logo, address, currency &amp; SMS Sender ID.</p>
-                        </div>
-                        <Button size="sm" variant="outline" onClick={() => setActiveNav('settings')}>
-                          Open Settings
-                        </Button>
-                      </div>
-                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
-                        <div>
-                          <div className="font-semibold">3. Classes &amp; Subjects</div>
-                          <p className="text-slate-500">Confirm academic year, classes, and bulk subject list.</p>
-                        </div>
-                        <Button size="sm" variant="outline" onClick={() => setActiveNav('academics')}>
-                          Open Academics
-                        </Button>
-                      </div>
-                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 flex flex-col justify-between gap-2">
-                        <div>
-                          <div className="font-semibold">4. Staff Join Links</div>
-                          <p className="text-slate-500">Generate personal Email &amp; SMS links for teachers and staff.</p>
-                        </div>
-                        <Button size="sm" variant="outline" onClick={() => setActiveNav('hr_payroll')}>
-                          Staff &amp; HR
-                        </Button>
-                      </div>
-                    </div>
-                  </Card>
-                )}
-
-              {isFinanceRole && currentSchool.smsCredits <= 10 && (
-                <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/20">
-                  <div className="flex items-center gap-2.5 text-xs">
-                    <Coins className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" />
-                    <span className="font-medium text-slate-900 dark:text-slate-100">
-                      {currentSchool.smsCredits <= 0 ? 'SMS credit limit reached' : 'Low SMS credits'}:{' '}
-                      <strong className="font-mono">{currentSchool.smsCredits} / {currentSchool.smsLimit ?? 100}</strong> credits remaining. Top up an SMS package at Platform Owner rates.
-                    </span>
-                  </div>
-                  <Button size="sm" variant="gold" onClick={() => setTopUpOpen(true)}>
-                    <Coins className="h-3.5 w-3.5" /> Top Up SMS Package
-                  </Button>
-                </Card>
-              )}
-
-              {/* 4 KPI Cards with Top Hairline Accent */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <Card className="p-4 border-t-2 border-t-sky-500">
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400">
-                      <Users className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-                        {activeScopedStudents.length}
-                      </p>
-                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Active Students</p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        Male: {maleCount} · Female: {femaleCount}
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-
-                <Card className="p-4 border-t-2 border-t-emerald-500">
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
-                      <Coins className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white truncate">
-                        {formatMoney(totalCollected, currentSchool.currency)}
-                      </p>
-                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Total Collected</p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        Today: {formatMoney(todayCollected, currentSchool.currency)}
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-
-                <Card className="p-4 border-t-2 border-t-rose-500">
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
-                      <AlertTriangle className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white truncate">
-                        {formatMoney(totalOutstanding, currentSchool.currency)}
-                      </p>
-                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Pending Fees</p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        {unpaidInvoicesCount} invoice{unpaidInvoicesCount === 1 ? '' : 's'} due
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-
-                <Card className="p-4 border-t-2 border-t-amber-500">
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
-                      <FileSpreadsheet className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl font-bold tabular-nums text-slate-950 dark:text-white truncate">
-                        {formatMoney(totalExpenses, currentSchool.currency)}
-                      </p>
-                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Total Expenses</p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        SMS Credits: {currentSchool.smsCredits}/{currentSchool.smsLimit ?? 100}
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-              </div>
-
-              {/* Analytics Row: Monthly Fee Collection + Students by Class */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <Card className="p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2">
-                      <Coins className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
-                        Monthly Fee Collection ({currentSchool.currency})
-                      </h3>
-                    </div>
-                    <Button size="sm" variant="ghost" onClick={() => setActiveNav('fees')}>
-                      View Ledger
-                    </Button>
-                  </div>
-                  <div className="h-60">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={monthlyCollectionChart}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                        <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} />
-                        <Tooltip
-                          formatter={(value) => [formatMoney(Number(value ?? 0), currentSchool.currency), 'Amount']}
-                        />
-                        <Bar dataKey="Amount" fill="#1d9bf0" radius={[6, 6, 0, 0]} maxBarSize={44} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </Card>
-
-                <Card className="p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2">
-                      <GraduationCap className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white">Students by Class</h3>
-                    </div>
-                    <Button size="sm" variant="ghost" onClick={() => setActiveNav('academics')}>
-                      Manage Classes
-                    </Button>
-                  </div>
-                  {classEnrollmentBars.length === 0 ? (
-                    <div className="h-60 flex flex-col items-center justify-center text-center text-xs text-slate-500 gap-2">
-                      <p>No classes configured yet.</p>
-                      <Button size="sm" variant="outline" onClick={() => setActiveNav('academics')}>
-                        Set Up Classes
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
-                      {classEnrollmentBars.map((cls) => (
-                        <div key={cls.id} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                              {cls.name}
-                            </span>
-                            <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                              {cls.count}
-                            </span>
-                          </div>
-                          <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full transition-all ${cls.colorClass}`}
-                              style={{ width: `${cls.pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </Card>
-              </div>
-
-              {/* Quick Actions 8-Tile Grid */}
-              <Card className="p-5">
-                <div className="flex items-center gap-2 mb-4">
-                  <Zap className="h-4 w-4 text-amber-500" />
-                  <h3 className="text-sm font-semibold text-slate-950 dark:text-white">Quick Actions</h3>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('students')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <UserPlus className="h-5 w-5 text-sky-600 dark:text-sky-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      New Admission
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('fees')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Zap className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Collect Fees
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('attendance')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <CalendarCheck className="h-5 w-5 text-teal-600 dark:text-teal-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Attendance
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('sms')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <MessageSquare className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Bulk SMS
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('accounting')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <FileSpreadsheet className="h-5 w-5 text-orange-600 dark:text-orange-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Add Expense
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('examinations')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Award className="h-5 w-5 text-violet-600 dark:text-violet-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Exams &amp; Marks
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('hr_payroll')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <UserCheck className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      Staff &amp; Links
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('settings')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center hover:bg-emerald-50 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Settings className="h-5 w-5 text-slate-600 dark:text-slate-300" />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                      School Settings
-                    </span>
-                  </button>
-                </div>
-              </Card>
-
-              {/* Top Fee Defaulters & Recent Payments */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <Card className="p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
-                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white">Top Fee Defaulters</h3>
-                    </div>
-                    <Button size="sm" variant="ghost" onClick={() => setActiveNav('fees')}>
-                      View All
-                    </Button>
-                  </div>
-                  {topFeeDefaulters.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-500">No pending student fee balances.</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                            <th className="py-2 pr-2">Student</th>
-                            <th className="py-2 pr-2">Class</th>
-                            <th className="py-2 pr-2">Due</th>
-                            <th className="py-2 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {topFeeDefaulters.map((row) => (
-                            <tr key={row.id}>
-                              <td className="py-2.5 pr-2 font-medium text-slate-900 dark:text-slate-100">
-                                {row.studentName}
-                              </td>
-                              <td className="py-2.5 pr-2 text-slate-600 dark:text-slate-400">{row.className}</td>
-                              <td className="py-2.5 pr-2 font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400">
-                                {formatMoney(row.balance, currentSchool.currency)}
-                              </td>
-                              <td className="py-2.5 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveNav('fees')}
-                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
-                                >
-                                  <Zap className="h-3 w-3" /> Collect
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </Card>
-
-                <Card className="p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="h-4 w-4 text-slate-600 dark:text-slate-300" />
-                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white">Recent Payments</h3>
-                    </div>
-                    <Button size="sm" variant="ghost" onClick={() => setActiveNav('fees')}>
-                      View All
-                    </Button>
-                  </div>
-                  {recentPaymentsList.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-500">No payments recorded yet.</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                            <th className="py-2 pr-2">Receipt</th>
-                            <th className="py-2 pr-2">Student</th>
-                            <th className="py-2 text-right">Amount</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {recentPaymentsList.map((row) => (
-                            <tr key={row.id}>
-                              <td className="py-2.5 pr-2 font-mono font-medium text-slate-700 dark:text-slate-300">
-                                {row.reference}
-                              </td>
-                              <td className="py-2.5 pr-2 font-medium text-slate-900 dark:text-slate-100">
-                                {row.studentName}
-                              </td>
-                              <td className="py-2.5 text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                                {formatMoney(row.amount, currentSchool.currency)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </Card>
-              </div>
-
-              {/* Latest Notices & School Alerts */}
-              <Card className="p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Megaphone className="h-4 w-4 text-amber-500" />
-                    <h3 className="text-sm font-semibold text-slate-950 dark:text-white">
-                      Latest Notices &amp; Parent Complaints
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {openComplaintsCount > 0 && (
-                      <Button size="sm" variant="outline" onClick={() => setActiveNav('complaints')}>
-                        Review Complaints ({openComplaintsCount})
-                      </Button>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={() => setActiveNav('sms')}>
-                      Manage Alerts
-                    </Button>
-                  </div>
-                </div>
-
-                {notifications.length === 0 && complaints.length === 0 && smsLogs.length === 0 ? (
-                  <p className="py-3 text-xs text-slate-500">
-                    No notices, parent complaints, or SMS dispatches recorded yet.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                    {complaints.slice(0, 2).map((c) => (
-                      <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                        <div>
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            Parent Complaint: {c.subject}
-                          </div>
-                          <p className="text-slate-500">
-                            {c.submittedByEmail} · {c.status} · {formatDate(c.createdAt)}
-                          </p>
-                        </div>
-                        <Button size="sm" variant="outline" onClick={() => setActiveNav('complaints')}>
-                          Open
-                        </Button>
-                      </div>
-                    ))}
-                    {notifications.slice(0, 3).map((n) => (
-                      <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                        <div>
-                          <div className="font-semibold text-slate-900 dark:text-white">{n.title}</div>
-                          <p className="text-slate-500">
-                            {n.body} · {formatDate(n.createdAt)}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                    {notifications.length === 0 &&
-                      complaints.length === 0 &&
-                      smsLogs.slice(0, 3).map((log) => (
-                        <div key={log.id} className="py-2.5">
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            SMS Campaign ({log.status})
-                          </div>
-                          <p className="text-slate-500">
-                            {log.message} · {log.recipientCount} recipient(s) · {formatDate(log.createdAt)}
-                          </p>
-                        </div>
-                      ))}
-                  </div>
-                )}
-              </Card>
-            </div>
+            <AdminDashboardOverview
+              school={currentSchool}
+              greetingName={actorDisplayName}
+              students={students}
+              classes={classes}
+              employees={employees}
+              exams={exams}
+              invoices={invoices}
+              payments={payments}
+              expenses={expenses}
+              notifications={visibleNotifications}
+              complaints={complaints}
+              smsLogs={smsLogs}
+              academicYears={academicYears}
+              terms={terms}
+              classFilter={classFilter}
+              onChangeClassFilter={setClassFilter}
+              seeding={seeding}
+              onSeedDemo={handleSeedDemo}
+              isAdminOrOwner={isAdminOrOwner}
+              isFinanceRole={isFinanceRole}
+              showAdminActivationBanner={showAdminActivationBanner}
+              activationDismissed={activationDismissed}
+              completingActivation={completingActivation}
+              onCompleteActivation={async () => {
+                setCompletingActivation(true);
+                try {
+                  await handleAdminCompleteActivation(currentSchool.id, () =>
+                    setActivationDismissed(true)
+                  );
+                } finally {
+                  setCompletingActivation(false);
+                }
+              }}
+              onOpenTopUp={() => setTopUpOpen(true)}
+              onNavigate={(nav) => setActiveNav(nav as NavKey)}
+            />
           )}
 
           {allowedNavSet.has('students') && activeNav === 'students' && (
@@ -2540,9 +2217,17 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               marks={marks}
               subjects={subjects}
               attendance={attendance}
+              terms={terms}
+              feeStructures={feeStructures}
+              invoices={invoices}
+              payments={payments}
               actorUid={actorUid}
               actorEmail={actorEmail}
               readOnly={isAccountantRole}
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
+              onStudentUpdated={(updated) =>
+                setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+              }
             />
           )}
 
@@ -2560,10 +2245,23 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               exams={exams}
               marks={marks}
               attendance={attendance}
+              feeStructures={feeStructures}
+              invoices={invoices}
+              payments={payments}
               actorUid={actorUid}
               actorEmail={actorEmail}
               canBroadcastSms={isAdminOrOwner}
               canConfigureReportCard={isAdminOrOwner}
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
+              onTimetableSlotSaved={(slot) =>
+                setTimetables((prev) => {
+                  const exists = prev.some((t) => t.id === slot.id);
+                  return exists ? prev.map((t) => (t.id === slot.id ? slot : t)) : [...prev, slot];
+                })
+              }
+              onTimetableSlotDeleted={(slotId) =>
+                setTimetables((prev) => prev.filter((t) => t.id !== slotId))
+              }
             />
           )}
 
@@ -2583,6 +2281,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               expenses={expenses}
               actorUid={actorUid}
               actorEmail={actorEmail}
+              userRole={effectiveRole}
+              canManageFeeStructures={isFinanceRole}
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
             />
           )}
 
@@ -2607,6 +2308,8 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                     ? ['staff_att']
                     : ['staff_att']
               }
+              canConfigureBiometrics={isAdminOrOwner || isHrRole}
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
             />
           )}
 
@@ -2635,11 +2338,34 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 students={students}
                 classes={classes}
                 subjects={subjects}
+                attendance={attendance}
+                feeStructures={feeStructures}
+                terms={terms}
                 actorUid={actorUid}
                 actorEmail={actorEmail}
                 isSchoolAdmin={isAdminOrOwner}
+                onSchoolUpdated={(updated) => setLiveSchool(updated)}
+                onMaterialCreated={(mat) =>
+                  setLearningMaterials((prev) => [mat, ...prev.filter((m) => m.id !== mat.id)])
+                }
+                onMaterialUpdated={(mat) =>
+                  setLearningMaterials((prev) => prev.map((m) => (m.id === mat.id ? mat : m)))
+                }
+                onMaterialDeleted={(matId) =>
+                  setLearningMaterials((prev) => prev.filter((m) => m.id !== matId))
+                }
               />
             )}
+
+          {allowedNavSet.has('document_designer') && activeNav === 'document_designer' && (
+            <DocumentTemplateStudio
+              school={currentSchool}
+              actorUid={actorUid}
+              actorEmail={actorEmail}
+              initialTab="financial"
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
+            />
+          )}
 
           {allowedNavSet.has('chat_room') && activeNav === 'chat_room' && (
             <ChatRoomModule
@@ -2662,29 +2388,42 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             />
           )}
 
+          {allowedNavSet.has('my_payslips') && activeNav === 'my_payslips' && (
+            <StaffPayslipsModule
+              school={currentSchool}
+              fallbackEmployee={matchedTeacherEmp}
+              actorEmail={actorEmail}
+            />
+          )}
+
           {(activeNav === 'teacher_portal' ||
             activeNav === 'teacher_dashboard' ||
             activeNav === 'teacher_classes' ||
             activeNav === 'teacher_attendance' ||
             activeNav === 'teacher_marks' ||
             activeNav === 'teacher_materials' ||
-            activeNav === 'teacher_messages') &&
+            activeNav === 'teacher_dept_timetable' ||
+            activeNav === 'teacher_messages' ||
+            activeNav === 'teacher_payslips') &&
             allowedNavSet.has(activeNav) && (
               <TeacherPortalModule
                 school={currentSchool}
                 employees={employees}
                 classes={teacherScopedClasses}
+                allSchoolClasses={classes}
                 subjects={subjects}
                 students={teacherScopedStudents}
                 exams={exams}
                 marks={teacherScopedMarks}
                 attendance={teacherScopedAttendance}
                 timetables={teacherScopedTimetables}
+                allSchoolTimetables={timetables}
                 learningMaterials={teacherScopedMaterials}
                 chatMessages={chatMessages}
                 complaints={complaints}
                 academicYears={academicYears}
                 terms={terms}
+                feeStructures={feeStructures}
                 memberRole={isTrueAdminOrOwner ? 'School Administrator' : memberRole}
                 linkedEmployeeId={linkedEmployeeId}
                 actorUid={actorUid}
@@ -2698,6 +2437,27 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                   }
                 }}
                 hideInternalShell={isTeacherRole}
+                onTimetableSlotSaved={(slot) =>
+                  setTimetables((prev) => {
+                    const exists = prev.some((t) => t.id === slot.id);
+                    return exists ? prev.map((t) => (t.id === slot.id ? slot : t)) : [...prev, slot];
+                  })
+                }
+                onTimetableSlotDeleted={(slotId) =>
+                  setTimetables((prev) => prev.filter((t) => t.id !== slotId))
+                }
+                onMaterialCreated={(mat) =>
+                  setLearningMaterials((prev) => [mat, ...prev.filter((m) => m.id !== mat.id)])
+                }
+                onMaterialUpdated={(mat) =>
+                  setLearningMaterials((prev) => {
+                    const exists = prev.some((m) => m.id === mat.id);
+                    return exists ? prev.map((m) => (m.id === mat.id ? mat : m)) : [mat, ...prev];
+                  })
+                }
+                onMaterialDeleted={(matId) =>
+                  setLearningMaterials((prev) => prev.filter((m) => m.id !== matId))
+                }
                 controlledTab={
                   isTeacherRole
                     ? activeNav === 'teacher_classes'
@@ -2708,9 +2468,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                           ? 'marks'
                           : activeNav === 'teacher_materials'
                             ? 'timetable'
-                            : activeNav === 'teacher_messages'
-                              ? 'messages'
-                              : 'overview'
+                            : activeNav === 'teacher_dept_timetable'
+                              ? 'dept_timetable'
+                              : activeNav === 'teacher_messages'
+                                ? 'messages'
+                                : activeNav === 'teacher_payslips'
+                                  ? 'payslips'
+                                  : 'overview'
                     : undefined
                 }
                 onTabChange={
@@ -2720,7 +2484,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                         else if (nextTab === 'attendance') setActiveNav('teacher_attendance');
                         else if (nextTab === 'marks') setActiveNav('teacher_marks');
                         else if (nextTab === 'timetable') setActiveNav('teacher_materials');
+                        else if (nextTab === 'dept_timetable') setActiveNav('teacher_dept_timetable');
                         else if (nextTab === 'messages') setActiveNav('teacher_messages');
+                        else if (nextTab === 'payslips') setActiveNav('teacher_payslips');
                         else if (nextTab === 'chat') setActiveNav('chat_room');
                         else setActiveNav('teacher_dashboard');
                       }
@@ -2738,10 +2504,18 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             activeNav === 'parent_books' ||
             activeNav === 'parent_financials' ||
             activeNav === 'parent_messages' ||
-            activeNav === 'student_portal') &&
+            activeNav === 'student_portal' ||
+            activeNav === 'student_dashboard' ||
+            activeNav === 'student_learning' ||
+            activeNav === 'student_reopening' ||
+            activeNav === 'student_profile') &&
             allowedNavSet.has(activeNav) && (
               <ParentStudentPortalModule
-                portalType={activeNav === 'student_portal' ? 'student' : 'parent'}
+                portalType={
+                  isStudentRole || activeNav === 'student_portal' || activeNav.startsWith('student_')
+                    ? 'student'
+                    : 'parent'
+                }
                 school={currentSchool}
                 students={
                   isTrueAdminOrOwner && (isParentRole || activeNav === 'parent_portal')
@@ -2786,6 +2560,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 wardContext={parentWardContext}
                 academicYears={academicYears}
                 terms={terms}
+                feeStructures={feeStructures}
                 memberRole={
                   isTrueAdminOrOwner && (isParentRole || activeNav === 'parent_portal')
                     ? 'Parent'
@@ -2800,7 +2575,28 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 }
                 actorUid={actorUid}
                 actorEmail={actorEmail}
-                hideInternalShell={isParentRole}
+                hideInternalShell={isParentRole || isStudentRole}
+                onStudentUpdated={(updated) =>
+                  setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+                }
+                onInvoiceUpserted={(inv) =>
+                  setInvoices((prev) => {
+                    const exists = prev.some((i) => i.id === inv.id);
+                    return exists ? prev.map((i) => (i.id === inv.id ? inv : i)) : [inv, ...prev];
+                  })
+                }
+                onPaymentUpserted={(pay) =>
+                  setPayments((prev) => {
+                    const exists = prev.some((p) => p.id === pay.id);
+                    return exists ? prev.map((p) => (p.id === pay.id ? pay : p)) : [pay, ...prev];
+                  })
+                }
+                onMaterialUpdated={(mat) =>
+                  setLearningMaterials((prev) => {
+                    const exists = prev.some((m) => m.id === mat.id);
+                    return exists ? prev.map((m) => (m.id === mat.id ? mat : m)) : [mat, ...prev];
+                  })
+                }
                 controlledTab={
                   isParentRole
                     ? activeNav === 'parent_wards'
@@ -2834,8 +2630,33 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                       }
                     : undefined
                 }
+                controlledStudentTab={
+                  isStudentRole
+                    ? activeNav === 'student_learning'
+                      ? 'learning'
+                      : activeNav === 'student_reopening'
+                        ? 'reopening'
+                        : activeNav === 'student_profile'
+                          ? 'profile'
+                          : 'overview'
+                    : undefined
+                }
+                onStudentTabChange={
+                  isStudentRole
+                    ? (nextTab: StudentPortalTab) => {
+                        if (nextTab === 'learning') setActiveNav('student_learning');
+                        else if (nextTab === 'reopening') setActiveNav('student_reopening');
+                        else if (nextTab === 'profile') setActiveNav('student_profile');
+                        else setActiveNav('student_dashboard');
+                      }
+                    : undefined
+                }
               />
             )}
+          </div>
+          <footer className="mt-8 pt-4 border-t border-slate-200/80 dark:border-white/10 text-[11px] text-slate-500 dark:text-rose-200/45">
+            © {new Date().getFullYear()} {currentSchool.name}. All rights reserved.
+          </footer>
         </main>
       </div>
 

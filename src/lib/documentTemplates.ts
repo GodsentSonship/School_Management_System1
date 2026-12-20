@@ -143,6 +143,7 @@ export const FINANCIAL_COLOR_PRESETS: {
   primaryColor: string;
   accentColor: string;
   surfaceColor: string;
+  textColor: string;
 }[] = [
   {
     id: 'emerald_gold',
@@ -150,6 +151,7 @@ export const FINANCIAL_COLOR_PRESETS: {
     primaryColor: '#064E3B',
     accentColor: '#D97706',
     surfaceColor: '#FFFFFF',
+    textColor: '#0F172A',
   },
   {
     id: 'corporate_navy',
@@ -157,6 +159,7 @@ export const FINANCIAL_COLOR_PRESETS: {
     primaryColor: '#0F2952',
     accentColor: '#2563EB',
     surfaceColor: '#FFFFFF',
+    textColor: '#0F172A',
   },
   {
     id: 'monochrome_ink',
@@ -164,6 +167,7 @@ export const FINANCIAL_COLOR_PRESETS: {
     primaryColor: '#1E293B',
     accentColor: '#64748B',
     surfaceColor: '#FFFFFF',
+    textColor: '#0F172A',
   },
   {
     id: 'maroon_gold',
@@ -171,6 +175,23 @@ export const FINANCIAL_COLOR_PRESETS: {
     primaryColor: '#7F1D1D',
     accentColor: '#D97706',
     surfaceColor: '#FFFDFB',
+    textColor: '#1E1B18',
+  },
+  {
+    id: 'teal_ivory',
+    name: 'Teal & Ivory',
+    primaryColor: '#115E59',
+    accentColor: '#0D9488',
+    surfaceColor: '#F8FAFC',
+    textColor: '#0F172A',
+  },
+  {
+    id: 'royal_indigo',
+    name: 'Royal Indigo',
+    primaryColor: '#312E81',
+    accentColor: '#E11D48',
+    surfaceColor: '#FFFFFF',
+    textColor: '#111827',
   },
 ];
 
@@ -215,12 +236,16 @@ export function getReportCardConfig(school?: Partial<School> | null): ReportCard
       typeof cfg.watermarkOpacity === 'number' && cfg.watermarkOpacity >= 0.03 && cfg.watermarkOpacity <= 0.25
         ? cfg.watermarkOpacity
         : 0.09,
+    showLogoWatermark: cfg.showLogoWatermark ?? true,
     showGradingScale: cfg.showGradingScale ?? true,
     showAttendanceBreakdown: cfg.showAttendanceBreakdown ?? true,
     showClassPosition: cfg.showClassPosition ?? true,
     showSubjectRemarks: cfg.showSubjectRemarks ?? true,
     showNextTermDate: cfg.showNextTermDate ?? true,
+    showFeeSchedule: cfg.showFeeSchedule ?? true,
     footerMotto: cfg.footerMotto?.trim() || '',
+    classTeacherSignatureLabel: cfg.classTeacherSignatureLabel?.trim() || 'Class Teacher Signature',
+    headteacherSignatureLabel: cfg.headteacherSignatureLabel?.trim() || 'Headteacher Signature',
   };
 }
 
@@ -237,9 +262,19 @@ export function getFinancialConfig(school?: Partial<School> | null): FinancialTe
     primaryColor: sanitizeHexColor(cfg.primaryColor, sanitizeHexColor(defaultPrimary, '#064E3B')),
     accentColor: sanitizeHexColor(cfg.accentColor, sanitizeHexColor(defaultAccent, '#D97706')),
     surfaceColor: sanitizeHexColor(cfg.surfaceColor, '#FFFFFF'),
+    textColor: sanitizeHexColor(cfg.textColor, '#0F172A'),
+    watermarkOpacity:
+      typeof cfg.watermarkOpacity === 'number' && cfg.watermarkOpacity >= 0.03 && cfg.watermarkOpacity <= 0.22
+        ? cfg.watermarkOpacity
+        : 0.07,
+    receiptTitleText: cfg.receiptTitleText?.trim() || 'OFFICIAL PAYMENT RECEIPT',
+    statementTitleText: cfg.statementTitleText?.trim() || 'FINANCIAL REPORT SHEET',
+    headerLayout: cfg.headerLayout === 'centered' ? 'centered' : 'split',
+    tableStyle: cfg.tableStyle === 'grid' || cfg.tableStyle === 'bordered' ? cfg.tableStyle : 'striped',
     showLogoWatermark: cfg.showLogoWatermark ?? true,
     showSignatureBlocks: cfg.showSignatureBlocks ?? true,
     showPaymentInstructions: cfg.showPaymentInstructions ?? true,
+    showOfficialStamp: cfg.showOfficialStamp ?? true,
     paymentInstructionsText:
       cfg.paymentInstructionsText?.trim() ||
       [
@@ -250,6 +285,7 @@ export function getFinancialConfig(school?: Partial<School> | null): FinancialTe
         .filter(Boolean)
         .join(' '),
     bursarTitle: cfg.bursarTitle?.trim() || 'School Bursar / Accountant',
+    receiverStampLabel: cfg.receiverStampLabel?.trim() || 'Authorized Stamp & Receiver',
     footerNote:
       cfg.footerNote?.trim() ||
       `Official institutional financial record issued by ${school?.name || 'School Administration'}.`,

@@ -1,18 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   BookOpen,
   Calendar as CalendarIcon,
   CalendarCheck,
   Check,
+  CheckCircle2,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Clock,
-  Eye,
+  Download,
   ExternalLink,
+  Eye,
+  FileText,
+  MessageSquare,
+  Minus,
+  Play,
   Plus,
+  Target,
   Trash2,
+  TrendingUp,
   Users,
+  Video,
+  XCircle,
 } from 'lucide-react';
 import type {
   AcademicYear,
@@ -432,15 +445,33 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* Main Center Pedagogical Column */}
       <div className="xl:col-span-8 space-y-5">
-        {/* Clean Dashboard Header & Class/Arm Filters */}
+        {/* Clean Dashboard Header with Bold Assigned Class Name & Class/Arm Filters */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-950 dark:text-white tracking-tight">
               Teacher&apos;s Dashboard
+              {activeClassEntry?.classRoom.name ? (
+                <>
+                  {' '}
+                  ·{' '}
+                  <span className="font-extrabold text-[#081B5E] dark:text-amber-400">
+                    {activeClassEntry.classRoom.name}
+                  </span>
+                </>
+              ) : null}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {formattedSelectedDate} · {selectedWeekday}
               {teacher ? ` · ${teacher.roleTitle}` : ''}
+              {accessibleClasses.length > 0 && (
+                <>
+                  {' '}
+                  · Assigned:{' '}
+                  <strong className="font-bold text-slate-900 dark:text-white">
+                    {accessibleClasses.map((c) => c.classRoom.name).join(', ')}
+                  </strong>
+                </>
+              )}
             </p>
           </div>
 
@@ -449,23 +480,28 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
               <BookOpen className="h-3.5 w-3.5" /> New Online Class / Assignment
             </Button>
             <Button size="sm" variant="outline" onClick={() => onOpenTab('messages')}>
-              Parent Messages
+              <MessageSquare className="h-3.5 w-3.5" /> Parent Messages
             </Button>
             <Select
-              className="h-9 w-40 text-xs font-medium bg-white dark:bg-slate-900"
+              className="h-9 min-w-[10.5rem] max-w-xs text-xs font-bold"
               value={activeClassEntry?.classRoom.id || ''}
               onChange={(e) => onSelectClassId(e.target.value)}
-              aria-label="Select assigned class"
+              aria-label="Switch assigned class"
             >
               {accessibleClasses.map((entry) => (
                 <option key={entry.classRoom.id} value={entry.classRoom.id}>
                   {entry.classRoom.name}
+                  {entry.taughtSubjects.length > 0
+                    ? ` (${entry.taughtSubjects.map((s) => s.name).slice(0, 2).join(', ')})`
+                    : entry.isHomeroom
+                      ? ' (Class Teacher)'
+                      : ''}
                 </option>
               ))}
             </Select>
 
             <Select
-              className="h-9 w-32 text-xs font-medium bg-white dark:bg-slate-900"
+              className="h-9 w-32 text-xs font-medium"
               value={armFilter}
               onChange={(e) => setArmFilter(e.target.value)}
               aria-label="Select class section"
@@ -488,10 +524,13 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
             <Card className="p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-                    Attendance Overview
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <CalendarCheck className="h-4 w-4 text-[#081B5E] dark:text-blue-400" />
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                      Attendance Overview
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     {activeClassEntry?.classRoom.name || 'Class'}
                     {armFilter !== 'all' ? ` · Section ${armFilter}` : ''} · {selectedDateIso}
                   </p>
@@ -506,24 +545,27 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
                   <div className="font-display text-2xl sm:text-3xl font-bold tabular-nums text-[#081B5E] dark:text-blue-400">
                     {attendanceStats.total}
                   </div>
-                  <div className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Total Students
+                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <Users className="h-3 w-3 shrink-0" />
+                    <span>Total Students</span>
                   </div>
                 </div>
                 <div className="px-2">
                   <div className="font-display text-2xl sm:text-3xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
                     {attendanceStats.present}
                   </div>
-                  <div className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Present
+                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span>Present</span>
                   </div>
                 </div>
                 <div className="px-2">
                   <div className="font-display text-2xl sm:text-3xl font-bold tabular-nums text-rose-600 dark:text-rose-400">
                     {attendanceStats.absent}
                   </div>
-                  <div className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Absent
+                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    <XCircle className="h-3 w-3 shrink-0" />
+                    <span>Absent</span>
                   </div>
                 </div>
               </div>
@@ -533,10 +575,13 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
             <Card className="p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-                    My Schedule
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-[#081B5E] dark:text-blue-400" />
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                      My Schedule
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     {showingFallbackSchedule
                       ? 'Weekly teaching timetable'
                       : `${selectedWeekday} periods (${scheduleItems.length})`}
@@ -596,7 +641,7 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
                             onOpenTab('attendance');
                           }}
                         >
-                          Start Class
+                          <Play className="h-3 w-3" /> Start Class
                         </Button>
                       </div>
                     );
@@ -609,10 +654,13 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
             <Card className="p-5 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-                    Student&apos;s Performance
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <Award className="h-4 w-4 text-[#081B5E] dark:text-blue-400" />
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                      Student&apos;s Performance
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     {latestExam ? latestExam.title : 'Latest exam cycle'} · {studentPerformances.length} student
                     {studentPerformances.length === 1 ? '' : 's'}
                   </p>
@@ -671,7 +719,7 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
 
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span
-                          className={`font-mono font-bold tabular-nums ${
+                          className={`inline-flex items-center gap-1 font-mono font-bold tabular-nums ${
                             avg === null
                               ? 'text-slate-400'
                               : avg < 50
@@ -681,7 +729,16 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
                                   : 'text-slate-800 dark:text-slate-200'
                           }`}
                         >
-                          {avg === null ? '—' : `${Math.round(avg)}%`}
+                          {avg === null ? (
+                            <Clock className="h-3 w-3" />
+                          ) : avg < 50 ? (
+                            <AlertTriangle className="h-3 w-3" />
+                          ) : avg >= 75 ? (
+                            <TrendingUp className="h-3 w-3" />
+                          ) : (
+                            <Minus className="h-3 w-3" />
+                          )}
+                          <span>{avg === null ? '—' : `${Math.round(avg)}%`}</span>
                         </span>
                         {latestExam && (
                           <button
@@ -707,8 +764,11 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
             <Card className="p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">To-do List</h2>
-                  <p className="text-[11px] text-slate-500">Today · {formattedSelectedDate}</p>
+                  <div className="flex items-center gap-2">
+                    <CheckSquare className="h-4 w-4 text-[#081B5E] dark:text-blue-400" />
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white">To-do List</h2>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Today · {formattedSelectedDate}</p>
                 </div>
                 <button
                   type="button"
@@ -794,10 +854,13 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
             <Card className="p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-                    Study Material
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-[#081B5E] dark:text-blue-400" />
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                      Study Material
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     {activeClassEntry?.classRoom.name || 'Class'} · {scopedMaterials.length} item
                     {scopedMaterials.length === 1 ? '' : 's'}
                   </p>
@@ -821,42 +884,74 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
                 <div className="space-y-2">
                   {scopedMaterials.slice(0, 5).map((mat) => {
                     const targetLink = mat.meetingUrl || mat.resourceUrl;
+                    const safeTarget =
+                      targetLink && /^https?:\/\//i.test(targetLink.trim()) ? targetLink.trim() : null;
+                    const safeAttachment =
+                      mat.attachmentUrl && /^https?:\/\//i.test(mat.attachmentUrl.trim())
+                        ? mat.attachmentUrl.trim()
+                        : null;
                     return (
                     <div
                       key={mat.id}
                       className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2.5 text-xs"
                     >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-white truncate">
-                          {mat.title}
-                        </div>
-                        <div className="text-[11px] text-slate-500 truncate">
-                          {mat.type}
-                          {mat.isVacationClass ? ' (Vacation)' : ''}
-                          {mat.scheduledDate ? ` · ${mat.scheduledDate}${mat.scheduledTime ? ` ${mat.scheduledTime}` : ''}` : ''}
-                          {mat.dueDate ? ` · Due ${mat.dueDate}` : ''}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[#081B5E] dark:bg-slate-800 dark:text-blue-300">
+                          {mat.type === 'Online Classroom' ? (
+                            <Video className="h-3.5 w-3.5" />
+                          ) : mat.type === 'Assignment' || mat.type === 'Online Quiz' ? (
+                            <ClipboardList className="h-3.5 w-3.5" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">
+                            {mat.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {mat.type}
+                            {mat.isVacationClass ? ' (Vacation)' : ''}
+                            {mat.scheduledDate ? ` · ${mat.scheduledDate}${mat.scheduledTime ? ` ${mat.scheduledTime}` : ''}` : ''}
+                            {mat.dueDate ? ` · Due ${mat.dueDate}` : ''}
+                            {mat.attachmentName ? ` · ${mat.attachmentName}` : ''}
+                          </div>
                         </div>
                       </div>
-                      {targetLink ? (
-                        <a
-                          href={targetLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 rounded-lg text-[#081B5E] hover:bg-slate-100 dark:text-blue-300 dark:hover:bg-slate-800 shrink-0"
-                          aria-label={`Open ${mat.title}`}
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onOpenTab('timetable')}
-                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                          aria-label={`View ${mat.title}`}
-                        >
-                          <BookOpen className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {safeAttachment && (
+                          <a
+                            href={safeAttachment}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-slate-800 shrink-0"
+                            aria-label={`Download ${mat.attachmentName || mat.title}`}
+                            title={mat.attachmentName || 'Download attached file'}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        {safeTarget ? (
+                          <a
+                            href={safeTarget}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 rounded-lg text-[#081B5E] hover:bg-slate-100 dark:text-blue-300 dark:hover:bg-slate-800 shrink-0"
+                            aria-label={`Open ${mat.title}`}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        ) : !safeAttachment ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTab('timetable')}
+                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                            aria-label={`View ${mat.title}`}
+                          >
+                            <BookOpen className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                     );
                   })}
@@ -867,14 +962,17 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
         </div>
       </div>
 
-      {/* Right Summary & Interactive Calendar Rail (Soft Periwinkle Surface) */}
-      <div className="xl:col-span-4 rounded-2xl border border-indigo-100 bg-[#edf2ff] p-4 space-y-4 dark:border-slate-800 dark:bg-slate-900/70">
+      {/* Right Summary & Interactive Calendar Rail */}
+      <div className="xl:col-span-4 rounded-2xl border border-rose-100 bg-rose-50/50 p-4 space-y-4 dark:border-white/10 dark:bg-[#150b14]">
         {/* Your Day's Report Gauge */}
         <Card className="p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-              Your Day&apos;s Report
-            </h2>
+            <div className="flex items-center gap-2">
+              <Target className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+              <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                Your Day&apos;s Report
+              </h2>
+            </div>
             <span className="text-[11px] font-medium text-slate-500">Daily Progress</span>
           </div>
 

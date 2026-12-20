@@ -15,6 +15,7 @@ import {
 import { isSupabaseConfigured } from '../lib/supabase';
 import { extractInviteCode, getPublicInviteMeta } from '../services/edugapService';
 import type { PublicInviteMeta } from '../types/edugap';
+import { PrivacyPolicyConsent } from './PrivacyPolicyConsent';
 import { Button, Input, Modal } from './ui/Primitives';
 
 export type PortalLoginRole = 'Owner' | 'School Administrator' | 'Teacher' | 'Parent' | 'Student';
@@ -44,6 +45,9 @@ interface PortalAuthModalProps {
   authNotice?: string;
   needsEmailVerification?: boolean;
   loading?: boolean;
+  privacyPolicyTitle?: string;
+  privacyPolicyText?: string;
+  privacyPolicyUpdatedAt?: string;
   onAuthenticate: (opts: PortalAuthSubmitOpts) => Promise<void>;
   onCheckVerification?: () => Promise<void>;
   onResendVerification?: () => Promise<void>;
@@ -110,6 +114,7 @@ function mapInviteHintToLoginRole(hint?: string): PortalLoginRole {
   if (
     clean === 'Teacher' ||
     clean === 'Class Teacher' ||
+    clean === 'Departmental Head' ||
     clean === 'Accountant' ||
     clean === 'Bursar' ||
     clean === 'Assistant Administrator' ||
@@ -137,6 +142,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   authNotice,
   needsEmailVerification = false,
   loading = false,
+  privacyPolicyTitle,
+  privacyPolicyText,
+  privacyPolicyUpdatedAt,
   onAuthenticate,
   onCheckVerification,
   onResendVerification,
@@ -150,6 +158,8 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [policyRead, setPolicyRead] = useState(false);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
 
   const [ownerAccountExists, setOwnerAccountExists] = useState<boolean | null>(null);
   const [ownerEmailHint, setOwnerEmailHint] = useState('');
@@ -275,7 +285,12 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     return role === 'Owner';
   };
 
-  const canSubmit = !inviteChecking && (hasValidInvite || selectedRole === 'Owner');
+  const requiresPolicyAcceptance =
+    !readyVerifiedSession && emailMode === 'signup' && allowCreateAccount;
+  const canSubmit =
+    !inviteChecking &&
+    (hasValidInvite || selectedRole === 'Owner') &&
+    (!requiresPolicyAcceptance || (policyRead && policyAccepted));
 
   const triggerSubmit = (intent: 'signin' | 'claim_invite') => {
     if (!canSubmit) return;
@@ -566,13 +581,28 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                 />
               )}
             </div>
+            {emailMode === 'signup' && allowCreateAccount && (
+              <PrivacyPolicyConsent
+                policyTitle={privacyPolicyTitle}
+                policyText={privacyPolicyText}
+                policyUpdatedAt={privacyPolicyUpdatedAt}
+                hasRead={policyRead}
+                accepted={policyAccepted}
+                onMarkReadAndAccept={() => {
+                  setPolicyRead(true);
+                  setPolicyAccepted(true);
+                }}
+                onToggleAccept={(checked) => setPolicyAccepted(checked)}
+              />
+            )}
+
             <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {emailMode === 'reset'
                 ? 'Enter your email address to receive a secure password reset link.'
                 : hasValidInvite
                   ? emailMode === 'signin'
                     ? 'Enter your Email and the Temporary Password sent via SMS/Email (or your existing password) to sign in and activate your portal immediately. Switch to "Create Account" only if no password was provided.'
-                    : 'Create your own portal password and confirm your email address if you did not receive a temporary password.'
+                    : 'Read and accept the Privacy Policy, create your portal password, and confirm your email address.'
                   : !hasValidInvite && ownerAccountExists
                     ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
                     : 'Verified portal sign-in with strict school and role isolation.'}

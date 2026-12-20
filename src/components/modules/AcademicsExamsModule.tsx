@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, BookOpen, CheckCircle2, Eye, FileDown, FileSpreadsheet, Lock, MessageSquare, Palette, Plus, Save, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, BookOpen, Building2, CheckCircle2, Eye, FileDown, FileSpreadsheet, Lock, MessageSquare, Palette, Plus, Save, Trash2, Upload, UserCheck, X } from 'lucide-react';
 import type {
+  AcademicDepartmentConfig,
   AcademicYear,
   AssessmentComponent,
   AttendanceRecord,
@@ -21,17 +22,35 @@ import {
   computeGrade,
   createTenantRecord,
   logAuditEvent,
+  saveSchoolDepartments,
   sendSchoolSmsDispatch,
   updateSchoolProfile,
   updateTenantRecord,
 } from '../../services/edugapService';
 import { downloadBroadsheetPdf, downloadReportCardPdf } from '../../lib/pdfService';
 import { computeStudentAttendanceSummary, type ReportCardAttendanceSummary } from '../../lib/reportCardTheme';
-import { exportToExcel, formatChildrenSummary, generateId, normalizePhoneKey, parseExcelFile } from '../../lib/utils';
+import {
+  exportMultiSheetExcel,
+  exportToExcel,
+  formatChildrenSummary,
+  generateId,
+  normalizePhoneKey,
+  parseExcelFile,
+  parseExcelWorkbook,
+} from '../../lib/utils';
+import {
+  getClassDepartment,
+  getEffectiveSchoolDepartments,
+  inferDepartmentForClass,
+  parseMultiSheetClassesAndSubjects,
+  type ParsedClassSubjectsSheet,
+} from '../../lib/departmentUtils';
 import { Button, Card, Input, Select } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
+import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
+import type { FeeStructure, Invoice, PaymentRecord } from '../../types/edugap';
 
 interface AcademicsExamsModuleProps {
   mode: 'academics' | 'examinations';
@@ -46,10 +65,16 @@ interface AcademicsExamsModuleProps {
   exams: Exam[];
   marks: StudentMark[];
   attendance: AttendanceRecord[];
+  feeStructures?: FeeStructure[];
+  invoices?: Invoice[];
+  payments?: PaymentRecord[];
   actorUid: string;
   actorEmail: string;
   canBroadcastSms?: boolean;
   canConfigureReportCard?: boolean;
+  onSchoolUpdated?: (school: School) => void;
+  onTimetableSlotSaved?: (slot: TimetableSlot) => void;
+  onTimetableSlotDeleted?: (slotId: string) => void;
 }
 
 export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
@@ -65,10 +90,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   exams,
   marks,
   attendance,
+  feeStructures = [],
+  invoices = [],
+  payments = [],
   actorUid,
   actorEmail,
   canBroadcastSms = true,
   canConfigureReportCard,
+  onSchoolUpdated,
+  onTimetableSlotSaved,
+  onTimetableSlotDeleted,
 }) => {
   const showColorConfig = canConfigureReportCard ?? canBroadcastSms;
   const [showColorEditor, setShowColorEditor] = useState(false);
@@ -105,9 +136,23 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   // Academic creation states & full-page toggles
   const [showAddClassPage, setShowAddClassPage] = useState(false);
   const [newClassName, setNewClassName] = useState('');
+  const [newClassDepartment, setNewClassDepartment] = useState('');
   const [newClassArms, setNewClassArms] = useState('A, B');
   const [newClassTeacherId, setNewClassTeacherId] = useState('');
   const [newClassCapacity, setNewClassCapacity] = useState('40');
+
+  const [deptConfigs, setDeptConfigs] = useState<AcademicDepartmentConfig[]>(() =>
+    getEffectiveSchoolDepartments(school, classes)
+  );
+  const [savingDepts, setSavingDepts] = useState(false);
+  const [customDeptName, setCustomDeptName] = useState('');
+
+  useEffect(() => {
+    setDeptConfigs(getEffectiveSchoolDepartments(school, classes));
+  }, [school, classes]);
+
+  const [pendingMultiSheetImport, setPendingMultiSheetImport] = useState<ParsedClassSubjectsSheet[] | null>(null);
+  const [importingMultiSheet, setImportingMultiSheet] = useState(false);
 
   const [showAddSubjectPage, setShowAddSubjectPage] = useState(false);
   const [newSubject, setNewSubject] = useState({ code: '', name: '', department: 'Sciences', teacherId: '', classIds: [] as string[] });
@@ -131,7 +176,13 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   const [showAddBookPage, setShowAddBookPage] = useState(false);
 
   const teachingStaff = useMemo(
-    () => employees.filter((e) => e.category === 'Teaching' || e.roleTitle.toLowerCase().includes('teacher')),
+    () =>
+      employees.filter(
+        (e) =>
+          e.category === 'Teaching' ||
+          e.roleTitle.toLowerCase().includes('teacher') ||
+          e.roleTitle.toLowerCase().includes('head')
+      ),
     [employees]
   );
 
@@ -167,8 +218,12 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     e.preventDefault();
     if (!newClassName.trim()) return;
     const armsList = newClassArms.split(',').map((a) => a.trim()).filter(Boolean);
+    const resolvedDept =
+      newClassDepartment.trim() ||
+      inferDepartmentForClass(newClassName.trim(), school.schoolType, deptConfigs);
     const clsId = await createTenantRecord(school.id, 'classes', {
       name: newClassName.trim(),
+      department: resolvedDept,
       levelOrder: classes.length + 1,
       arms: armsList.length > 0 ? armsList : ['A'],
       ...(newClassTeacherId ? { classTeacherId: newClassTeacherId, classTeacherIds: [newClassTeacherId] } : {}),
@@ -183,11 +238,44 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       }
     }
     setNewClassName('');
+    setNewClassDepartment('');
     setNewClassArms('A, B');
     setNewClassTeacherId('');
     setNewClassCapacity('40');
     setShowAddClassPage(false);
-    setNotice('Class created.');
+    setNotice(`Class "${newClassName.trim()}" created under ${resolvedDept}.`);
+  };
+
+  const handleSaveDepartments = async () => {
+    setSavingDepts(true);
+    try {
+      const res = await saveSchoolDepartments(school.id, deptConfigs);
+      setDeptConfigs(res.academicDepartments);
+      if (res.school) {
+        onSchoolUpdated?.(res.school);
+      }
+      setNotice('Saved academic departments and Departmental Head assignments.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to save academic departments.');
+    } finally {
+      setSavingDepts(false);
+    }
+  };
+
+  const handleAssignClassDepartment = async (cls: ClassRoom, deptName: string) => {
+    await updateTenantRecord(school.id, 'classes', cls.id, {
+      department: deptName,
+    });
+    await logAuditEvent(
+      school.id,
+      actorUid,
+      actorEmail,
+      'CLASS_DEPARTMENT_UPDATED',
+      'classes',
+      cls.id,
+      `Assigned ${cls.name} to ${deptName}`
+    );
+    setNotice(`Assigned ${cls.name} to ${deptName}.`);
   };
 
   const handleAssignClassTeacher = async (cls: ClassRoom, teacherId: string) => {
@@ -235,7 +323,23 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const rows = await parseExcelFile(file);
+      const workbookSheets = await parseExcelWorkbook(file);
+      const isGenericFlatSingleSheet =
+        workbookSheets.length === 1 &&
+        /^(sheet\s*1|subjects?|all\s*subjects?|template)$/i.test(workbookSheets[0].sheetName);
+
+      if (!isGenericFlatSingleSheet && workbookSheets.length >= 1) {
+        const parsedMulti = parseMultiSheetClassesAndSubjects(workbookSheets, employees, school.schoolType);
+        if (parsedMulti.length > 0) {
+          setPendingMultiSheetImport(parsedMulti);
+          setNotice(
+            `Parsed ${parsedMulti.length} class sheet${parsedMulti.length === 1 ? '' : 's'} from "${file.name}". Review the preview below and confirm to import classes & subjects.`
+          );
+          return;
+        }
+      }
+
+      const rows = workbookSheets[0]?.rows || (await parseExcelFile(file));
       const parsed: {
         code: string;
         name: string;
@@ -288,16 +392,135 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       });
 
       if (parsed.length === 0) {
-        setNotice('No valid subject rows found in Excel file. Expected columns: Code, Name, Department, Core, Classes, TeacherEmail.');
+        setNotice('No valid class sheets or subject rows found in Excel file. Put each Class in its own Excel sheet tab with its subjects inside.');
       } else {
         const count = await bulkCreateSubjects(school.id, parsed);
         await logAuditEvent(school.id, actorUid, actorEmail, 'SUBJECTS_IMPORTED', 'subjects', school.id, `Imported ${count} subjects from Excel`);
         setNotice(`Successfully uploaded ${count} subjects from Excel.`);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to parse Excel subject sheet.');
+      setNotice(err instanceof Error ? err.message : 'Failed to parse Excel subject workbook.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleConfirmMultiSheetClassSubjects = async () => {
+    if (!pendingMultiSheetImport || pendingMultiSheetImport.length === 0) return;
+    setImportingMultiSheet(true);
+    try {
+      const workingClasses = [...classes];
+      const workingSubjects = [...subjects];
+      let classesCreated = 0;
+      let subjectsCreated = 0;
+      let subjectLinksUpdated = 0;
+
+      for (let i = 0; i < pendingMultiSheetImport.length; i += 1) {
+        const sheet = pendingMultiSheetImport[i];
+        const cleanClsName = sheet.className.trim();
+        const normClean = cleanClsName.toLowerCase().replace(/\s+/g, '');
+        let targetClass = workingClasses.find(
+          (c) => c.name.trim().toLowerCase() === cleanClsName.toLowerCase() || c.name.trim().toLowerCase().replace(/\s+/g, '') === normClean
+        );
+
+        if (!targetClass) {
+          const newClsId = await createTenantRecord(school.id, 'classes', {
+            name: cleanClsName,
+            department: sheet.department,
+            levelOrder: workingClasses.length + 1,
+            arms: sheet.arms.length > 0 ? sheet.arms : ['A'],
+            capacity: 40,
+          });
+          targetClass = {
+            id: newClsId,
+            schoolId: school.id,
+            name: cleanClsName,
+            department: sheet.department,
+            levelOrder: workingClasses.length + 1,
+            arms: sheet.arms.length > 0 ? sheet.arms : ['A'],
+            capacity: 40,
+          };
+          workingClasses.push(targetClass);
+          classesCreated += 1;
+        } else if (!targetClass.department || targetClass.department !== sheet.department) {
+          await updateTenantRecord(school.id, 'classes', targetClass.id, {
+            department: sheet.department,
+          });
+          targetClass.department = sheet.department;
+        }
+
+        for (const sub of sheet.subjects) {
+          const subNameLower = sub.name.trim().toLowerCase();
+          const subCodeLower = sub.code.trim().toLowerCase();
+          const existingSub = workingSubjects.find(
+            (s) =>
+              s.name.trim().toLowerCase() === subNameLower &&
+              (!sub.matchedTeacherId || !s.teacherId || s.teacherId === sub.matchedTeacherId)
+          ) || workingSubjects.find((s) => s.code.trim().toLowerCase() === subCodeLower);
+
+          if (existingSub) {
+            const nextClassIds = Array.from(new Set([...(existingSub.classIds || []), targetClass.id]));
+            const nextTeacherIds = Array.from(
+              new Set([
+                ...(existingSub.teacherIds || []),
+                ...(existingSub.teacherId ? [existingSub.teacherId] : []),
+                ...(sub.matchedTeacherId ? [sub.matchedTeacherId] : []),
+              ])
+            );
+            await updateTenantRecord(school.id, 'subjects', existingSub.id, {
+              classIds: nextClassIds,
+              ...(nextTeacherIds.length > 0
+                ? { teacherId: existingSub.teacherId || nextTeacherIds[0], teacherIds: nextTeacherIds }
+                : {}),
+            });
+            existingSub.classIds = nextClassIds;
+            existingSub.teacherIds = nextTeacherIds;
+            subjectLinksUpdated += 1;
+          } else {
+            const newSubId = await createTenantRecord(school.id, 'subjects', {
+              code: sub.code,
+              name: sub.name,
+              department: sub.department || sheet.department || 'General',
+              isCore: sub.isCore,
+              classIds: [targetClass.id],
+              ...(sub.matchedTeacherId
+                ? { teacherId: sub.matchedTeacherId, teacherIds: [sub.matchedTeacherId] }
+                : {}),
+            });
+            workingSubjects.push({
+              id: newSubId,
+              schoolId: school.id,
+              code: sub.code,
+              name: sub.name,
+              department: sub.department || sheet.department || 'General',
+              isCore: sub.isCore,
+              classIds: [targetClass.id],
+              ...(sub.matchedTeacherId
+                ? { teacherId: sub.matchedTeacherId, teacherIds: [sub.matchedTeacherId] }
+                : {}),
+            });
+            subjectsCreated += 1;
+          }
+        }
+      }
+
+      await logAuditEvent(
+        school.id,
+        actorUid,
+        actorEmail,
+        'MULTI_SHEET_CLASSES_SUBJECTS_IMPORTED',
+        'subjects',
+        school.id,
+        `Imported ${pendingMultiSheetImport.length} class sheets (${classesCreated} new classes, ${subjectsCreated} new subjects, ${subjectLinksUpdated} linked)`
+      );
+      setNotice(
+        `Multi-sheet Excel import complete: ${pendingMultiSheetImport.length} class sheets processed (${classesCreated} new classes created, ${subjectsCreated} new subjects added, ${subjectLinksUpdated} existing subjects linked).`
+      );
+      setPendingMultiSheetImport(null);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to complete multi-sheet class & subject import.');
+    } finally {
+      setImportingMultiSheet(false);
     }
   };
 
@@ -551,17 +774,38 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Class Structure &amp; Capacity</h3>
               <p className="text-xs text-slate-500">Classes created here become available across admissions, fee schedules, and examinations.</p>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Class Name <span className="text-rose-500">*</span>
                 </label>
                 <Input
                   required
-                  placeholder="e.g. Form 1, Primary 4, JHS 2"
+                  placeholder="e.g. Nursery 1, Basic 4, JHS 2"
                   value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewClassName(val);
+                    if (val.trim()) {
+                      setNewClassDepartment(inferDepartmentForClass(val, school.schoolType, deptConfigs));
+                    }
+                  }}
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Academic Department
+                </label>
+                <Select
+                  value={newClassDepartment || inferDepartmentForClass(newClassName, school.schoolType, deptConfigs)}
+                  onChange={(e) => setNewClassDepartment(e.target.value)}
+                >
+                  {deptConfigs.map((d) => (
+                    <option key={d.id} value={d.name}>
+                      {d.name}
+                    </option>
+                  ))}
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -1292,200 +1536,482 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       )}
 
       {subTab === 'structure' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {/* 1. Departments & Departmental Heads */}
           <Card className="p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold">Classes, Arms &amp; Class Teachers</h3>
-                <p className="text-xs text-slate-500">{classes.length} active classes</p>
+                <h3 className="text-base font-semibold flex items-center gap-2">
+                  <Building2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>
+                    {school.schoolType === 'Basic School'
+                      ? 'Basic School Departments & Departmental Heads (4 Departments)'
+                      : 'Academic Departments & Departmental Heads'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Each Departmental Head prepares and manages the weekly timetable for classes in their department.
+                </p>
               </div>
-              <Button size="sm" onClick={() => setShowAddClassPage(true)}>
-                <Plus className="h-3.5 w-3.5" /> New Class
-              </Button>
-            </div>
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {classes.map((c) => (
-                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                  <div>
-                    <div className="font-semibold text-sm">{c.name}</div>
-                    <div className="text-slate-500">Arms: {c.arms.join(', ')} · Cap {c.capacity}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-500">Class Teacher:</span>
-                    <Select
+              <div className="flex flex-wrap items-center gap-2">
+                {school.schoolType !== 'Basic School' && (
+                  <div className="flex items-center gap-1.5">
+                    <Input
                       className="h-8 w-44 text-xs"
-                      value={c.classTeacherId || ''}
-                      onChange={(e) => handleAssignClassTeacher(c, e.target.value)}
+                      placeholder="Add custom department..."
+                      value={customDeptName}
+                      onChange={(e) => setCustomDeptName(e.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const clean = customDeptName.trim();
+                        if (!clean) return;
+                        if (deptConfigs.some((d) => d.name.toLowerCase() === clean.toLowerCase())) return;
+                        setDeptConfigs((prev) => [
+                          ...prev,
+                          {
+                            id: `dept_${Date.now().toString(36)}`,
+                            name: clean,
+                            shortCode: clean.slice(0, 3).toUpperCase(),
+                            order: prev.length + 1,
+                          },
+                        ]);
+                        setCustomDeptName('');
+                      }}
                     >
-                      <option value="">Unassigned</option>
-                      {teachingStaff.map((t) => (
-                        <option key={t.id} value={t.id}>{t.fullName}</option>
-                      ))}
-                    </Select>
+                      <Plus className="h-3.5 w-3.5" /> Add
+                    </Button>
                   </div>
-                </div>
-              ))}
+                )}
+                <Button type="button" size="sm" disabled={savingDepts} onClick={handleSaveDepartments}>
+                  <Save className="h-3.5 w-3.5" />
+                  {savingDepts ? 'Saving...' : 'Save Departments & Heads'}
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+              {deptConfigs.map((dept) => {
+                const deptClassCount = classes.filter(
+                  (c) => getClassDepartment(c, school, deptConfigs).toLowerCase() === dept.name.toLowerCase()
+                ).length;
+                const assignedEmp = employees.find((e) => e.id === dept.headEmployeeId);
+                return (
+                  <div
+                    key={dept.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-sm text-slate-900 dark:text-white">{dept.name}</div>
+                      <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                        {deptClassCount} class{deptClassCount === 1 ? '' : 'es'}
+                      </span>
+                    </div>
+                    {dept.description && (
+                      <p className="text-[11px] text-slate-500 leading-snug">{dept.description}</p>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Departmental Head (Timetable Lead)
+                      </label>
+                      <Select
+                        className="h-8 text-xs"
+                        value={dept.headEmployeeId || ''}
+                        onChange={(e) => {
+                          const empId = e.target.value;
+                          const emp = employees.find((x) => x.id === empId);
+                          setDeptConfigs((prev) =>
+                            prev.map((item) =>
+                              item.id === dept.id
+                                ? {
+                                    ...item,
+                                    headEmployeeId: empId || undefined,
+                                    headName: emp?.fullName,
+                                    headEmail: emp?.email,
+                                    headPhone: emp?.phone,
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                      >
+                        <option value="">Assign Departmental Head...</option>
+                        {teachingStaff.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.fullName} ({t.roleTitle})
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    {assignedEmp && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+                        <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{assignedEmp.email}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </Card>
 
-          <Card className="p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-semibold">Subjects, Excel Upload &amp; Teacher Allocation</h3>
-                <p className="text-xs text-slate-500">Upload subjects via Excel and assign teachers &amp; classes</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button type="button" size="sm" onClick={() => setShowAddSubjectPage(true)}>
-                  <Plus className="h-3.5 w-3.5" /> Add Subject
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    exportToExcel(
-                      [
-                        {
-                          Code: 'ENG101',
-                          Name: 'English Language',
-                          Department: 'Languages',
-                          Core: 'Yes',
-                          Classes: classes.map((c) => c.name).join(', ') || 'Form 1, Form 2',
-                          TeacherEmail: teachingStaff[0]?.email || '',
-                        },
-                        {
-                          Code: 'MTH101',
-                          Name: 'Core Mathematics',
-                          Department: 'Mathematics',
-                          Core: 'Yes',
-                          Classes: classes.map((c) => c.name).join(', ') || 'Form 1, Form 2',
-                          TeacherEmail: '',
-                        },
-                      ],
-                      `${school.schoolCode}_Subjects_Template.xlsx`,
-                      'Subjects'
-                    )
-                  }
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" /> Template
-                </Button>
-                <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-900 px-3 text-xs font-medium text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Upload Excel</span>
-                  <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImportSubjectsExcel} />
-                </label>
-                {subjects.length > 0 && (
+          {/* Multi-Sheet Class & Subjects Excel Preview */}
+          {pendingMultiSheetImport && (
+            <Card className="p-6 space-y-4 border-2 border-emerald-600/40 bg-emerald-50/40 dark:bg-emerald-950/20">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-200">
+                    Multi-Sheet Class &amp; Subjects Excel Preview ({pendingMultiSheetImport.length} Sheet{pendingMultiSheetImport.length === 1 ? '' : 's'})
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Each worksheet tab represents a Class and its subjects. Confirm department mapping and click Import.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() =>
-                      exportToExcel(
-                        subjects.map((s) => ({
-                          Code: s.code,
-                          Name: s.name,
-                          Department: s.department,
-                          Core: s.isCore ? 'Yes' : 'No',
-                          Teacher: employees.find((e) => e.id === s.teacherId)?.fullName || '',
-                          Classes: (s.classIds || []).map((cid) => classes.find((c) => c.id === cid)?.name || cid).join(', '),
-                        })),
-                        `${school.schoolCode}_Subjects.xlsx`
-                      )
-                    }
+                    disabled={importingMultiSheet}
+                    onClick={() => setPendingMultiSheetImport(null)}
                   >
-                    <FileDown className="h-3.5 w-3.5" /> Export
+                    <X className="h-3.5 w-3.5" /> Cancel
                   </Button>
-                )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={importingMultiSheet}
+                    onClick={handleConfirmMultiSheetClassSubjects}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {importingMultiSheet
+                      ? 'Importing...'
+                      : `Import ${pendingMultiSheetImport.length} Classes & ${pendingMultiSheetImport.reduce((sum, s) => sum + s.subjects.length, 0)} Subjects`}
+                  </Button>
+                </div>
               </div>
-            </div>
 
-            {subjects.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700">
-                No subjects loaded yet. Download the Excel template above, populate your school&apos;s subjects, and click <strong>Upload Excel</strong>, or add subjects manually.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
-                {subjects.map((s) => {
-                  const assignedTeacherNames = Array.from(
-                    new Set([...(s.teacherIds || []), ...(s.teacherId ? [s.teacherId] : [])])
-                  )
-                    .map((tid) => employees.find((e) => e.id === tid)?.fullName)
-                    .filter(Boolean);
-                  const assignedClassNames = (s.classIds || [])
-                    .map((cid) => classes.find((c) => c.id === cid)?.name)
-                    .filter(Boolean);
-
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[380px] overflow-y-auto pr-1">
+                {pendingMultiSheetImport.map((sheet, idx) => {
+                  const exists = classes.some(
+                    (c) => c.name.trim().toLowerCase() === sheet.className.trim().toLowerCase()
+                  );
                   return (
-                    <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                      <div>
-                        <div className="font-medium text-sm">
-                          <span className="font-mono text-xs text-slate-500 mr-2">{s.code}</span>
-                          {s.name}
-                        </div>
-                        <div className="text-slate-500">
-                          {s.department} · Teachers: {assignedTeacherNames.length ? assignedTeacherNames.join(', ') : 'Unassigned'} · Classes: {assignedClassNames.length ? assignedClassNames.join(', ') : 'All Classes'}
-                        </div>
+                    <div
+                      key={`${sheet.sheetName}-${idx}`}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">
+                          Sheet: {sheet.className}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            exists
+                              ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                          }`}
+                        >
+                          {exists ? 'Existing Class' : 'New Class'}
+                        </span>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setEditingSubject(s);
-                          const tIds = new Set<string>(s.teacherIds || []);
-                          if (s.teacherId) tIds.add(s.teacherId);
-                          setEditSubTeacherIds(Array.from(tIds));
-                          setEditSubClassIds(s.classIds || []);
-                        }}
-                      >
-                        Assign Teacher &amp; Classes
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500">Dept:</span>
+                        <Select
+                          className="h-7 text-[11px]"
+                          value={sheet.department}
+                          onChange={(e) =>
+                            setPendingMultiSheetImport((prev) =>
+                              prev
+                                ? prev.map((item, i) =>
+                                    i === idx ? { ...item, department: e.target.value } : item
+                                  )
+                                : prev
+                            )
+                          }
+                        >
+                          {deptConfigs.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {sheet.subjects.length} subject{sheet.subjects.length === 1 ? '' : 's'} · Arms: {sheet.arms.join(', ')}
+                      </div>
+                      <ul className="max-h-28 overflow-y-auto space-y-1 border-t border-slate-100 pt-1.5 dark:border-slate-800">
+                        {sheet.subjects.map((sub, sIdx) => (
+                          <li key={sIdx} className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate">
+                              <span className="font-mono text-slate-400 mr-1">{sub.code}</span>
+                              {sub.name}
+                            </span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {sub.isCore ? 'Core' : 'Elective'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   );
                 })}
               </div>
-            )}
-          </Card>
+            </Card>
+          )}
 
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold">Classes, Departments, Arms &amp; Class Teachers</h3>
+                  <p className="text-xs text-slate-500">{classes.length} active classes across {deptConfigs.length} departments</p>
+                </div>
+                <Button size="sm" onClick={() => setShowAddClassPage(true)}>
+                  <Plus className="h-3.5 w-3.5" /> New Class
+                </Button>
+              </div>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[420px] overflow-y-auto">
+                {classes.map((c) => {
+                  const clsDept = getClassDepartment(c, school, deptConfigs);
+                  return (
+                    <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                      <div>
+                        <div className="font-semibold text-sm flex items-center gap-2">
+                          <span>{c.name}</span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {clsDept}
+                          </span>
+                        </div>
+                        <div className="text-slate-500">Arms: {c.arms.join(', ')} · Cap {c.capacity}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select
+                          className="h-8 w-36 text-xs"
+                          value={clsDept}
+                          aria-label={`Department for ${c.name}`}
+                          onChange={(e) => handleAssignClassDepartment(c, e.target.value)}
+                        >
+                          {deptConfigs.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </Select>
+                        <Select
+                          className="h-8 w-40 text-xs"
+                          value={c.classTeacherId || ''}
+                          aria-label={`Class teacher for ${c.name}`}
+                          onChange={(e) => handleAssignClassTeacher(c, e.target.value)}
+                        >
+                          <option value="">Class Teacher: Unassigned</option>
+                          {teachingStaff.map((t) => (
+                            <option key={t.id} value={t.id}>{t.fullName}</option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold">Classes &amp; Subjects Multi-Sheet Excel Upload</h3>
+                  <p className="text-xs text-slate-500">
+                    Upload one Excel file where each sheet tab is a Class containing its subjects
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button type="button" size="sm" onClick={() => setShowAddSubjectPage(true)}>
+                    <Plus className="h-3.5 w-3.5" /> Add Subject
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const starterSheets =
+                        classes.length > 0
+                          ? classes.map((c) => {
+                              const clsSubs = subjects.filter((s) => s.classIds?.includes(c.id));
+                              return {
+                                sheetName: c.name,
+                                rows:
+                                  clsSubs.length > 0
+                                    ? clsSubs.map((s) => ({
+                                        Code: s.code,
+                                        Subject: s.name,
+                                        Department: getClassDepartment(c, school, deptConfigs),
+                                        Core: s.isCore ? 'Yes' : 'No',
+                                        TeacherEmail: employees.find((e) => e.id === s.teacherId)?.email || '',
+                                      }))
+                                    : [
+                                        {
+                                          Code: 'ENG101',
+                                          Subject: 'English Language',
+                                          Department: getClassDepartment(c, school, deptConfigs),
+                                          Core: 'Yes',
+                                          TeacherEmail: teachingStaff[0]?.email || '',
+                                        },
+                                        {
+                                          Code: 'MTH101',
+                                          Subject: 'Mathematics',
+                                          Department: getClassDepartment(c, school, deptConfigs),
+                                          Core: 'Yes',
+                                          TeacherEmail: '',
+                                        },
+                                      ],
+                              };
+                            })
+                          : [
+                              {
+                                sheetName: 'Nursery 1',
+                                rows: [
+                                  { Code: 'LIT01', Subject: 'Language & Literacy', Department: 'Pre School', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'NUM01', Subject: 'Numeracy', Department: 'Pre School', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'OWOP01', Subject: 'Our World Our People', Department: 'Pre School', Core: 'Yes', TeacherEmail: '' },
+                                ],
+                              },
+                              {
+                                sheetName: 'Basic 1',
+                                rows: [
+                                  { Code: 'ENG101', Subject: 'English Language', Department: 'Lower Primary', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'MTH101', Subject: 'Mathematics', Department: 'Lower Primary', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'SCI101', Subject: 'Science', Department: 'Lower Primary', Core: 'Yes', TeacherEmail: '' },
+                                ],
+                              },
+                              {
+                                sheetName: 'Basic 4',
+                                rows: [
+                                  { Code: 'ENG401', Subject: 'English Language', Department: 'Upper Primary', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'MTH401', Subject: 'Mathematics', Department: 'Upper Primary', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'COMP401', Subject: 'Computing', Department: 'Upper Primary', Core: 'Yes', TeacherEmail: '' },
+                                ],
+                              },
+                              {
+                                sheetName: 'JHS 1',
+                                rows: [
+                                  { Code: 'ENG701', Subject: 'English Language', Department: 'Junior High', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'MTH701', Subject: 'Core Mathematics', Department: 'Junior High', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'SCI701', Subject: 'Integrated Science', Department: 'Junior High', Core: 'Yes', TeacherEmail: '' },
+                                  { Code: 'SOC701', Subject: 'Social Studies', Department: 'Junior High', Core: 'Yes', TeacherEmail: '' },
+                                ],
+                              },
+                            ];
+                      exportMultiSheetExcel(
+                        starterSheets,
+                        `${school.schoolCode}_Classes_Subjects_Workbook.xlsx`
+                      );
+                    }}
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" /> Multi-Sheet Template
+                  </Button>
+                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-900 px-3 text-xs font-medium text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Upload Class &amp; Subjects Excel</span>
+                    <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImportSubjectsExcel} />
+                  </label>
+                  {subjects.length > 0 && classes.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const sheetsByClass = classes.map((c) => {
+                          const clsSubjects = subjects.filter(
+                            (s) => !s.classIds || s.classIds.length === 0 || s.classIds.includes(c.id)
+                          );
+                          return {
+                            sheetName: c.name,
+                            rows: clsSubjects.map((s) => ({
+                              Code: s.code,
+                              Subject: s.name,
+                              Department: getClassDepartment(c, school, deptConfigs),
+                              Core: s.isCore ? 'Yes' : 'No',
+                              Teacher: employees.find((e) => e.id === s.teacherId)?.fullName || '',
+                              TeacherEmail: employees.find((e) => e.id === s.teacherId)?.email || '',
+                            })),
+                          };
+                        });
+                        exportMultiSheetExcel(
+                          sheetsByClass,
+                          `${school.schoolCode}_Classes_And_Subjects.xlsx`
+                        );
+                      }}
+                    >
+                      <FileDown className="h-3.5 w-3.5" /> Export Multi-Sheet
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {subjects.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700">
+                  No subjects loaded yet. Download the <strong>Multi-Sheet Template</strong> above (one sheet per Class), populate each class&apos;s subjects inside its sheet, and click <strong>Upload Class &amp; Subjects Excel</strong>.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
+                  {subjects.map((s) => {
+                    const assignedTeacherNames = Array.from(
+                      new Set([...(s.teacherIds || []), ...(s.teacherId ? [s.teacherId] : [])])
+                    )
+                      .map((tid) => employees.find((e) => e.id === tid)?.fullName)
+                      .filter(Boolean);
+                    const assignedClassNames = (s.classIds || [])
+                      .map((cid) => classes.find((c) => c.id === cid)?.name)
+                      .filter(Boolean);
+
+                    return (
+                      <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                        <div>
+                          <div className="font-medium text-sm">
+                            <span className="font-mono text-xs text-slate-500 mr-2">{s.code}</span>
+                            {s.name}
+                          </div>
+                          <div className="text-slate-500">
+                            {s.department} · Teachers: {assignedTeacherNames.length ? assignedTeacherNames.join(', ') : 'Unassigned'} · Classes: {assignedClassNames.length ? assignedClassNames.join(', ') : 'All Classes'}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setEditingSubject(s);
+                            const tIds = new Set<string>(s.teacherIds || []);
+                            if (s.teacherId) tIds.add(s.teacherId);
+                            setEditSubTeacherIds(Array.from(tIds));
+                            setEditSubClassIds(s.classIds || []);
+                          }}
+                        >
+                          Assign Teacher &amp; Classes
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          </div>
         </div>
       )}
 
       {subTab === 'timetable' && (
-        <Card className="p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-semibold">Class Timetable Scheduler</h3>
-              <p className="text-xs text-slate-500">Weekly lesson schedule across all active classes and teachers</p>
-            </div>
-            <Button size="sm" onClick={() => setShowAddSlotPage(true)}>
-              <Plus className="h-3.5 w-3.5" /> Add Timetable Period
-            </Button>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                <tr>
-                  <th className="py-2 pr-4">Day</th>
-                  <th className="py-2 pr-4">Time</th>
-                  <th className="py-2 pr-4">Class</th>
-                  <th className="py-2 pr-4">Subject</th>
-                  <th className="py-2 pr-4">Teacher</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {timetables.map((slot) => (
-                  <tr key={slot.id}>
-                    <td className="py-2.5 pr-4 font-medium">{slot.day}</td>
-                    <td className="py-2.5 pr-4 font-mono tabular-nums">{slot.startTime} - {slot.endTime}</td>
-                    <td className="py-2.5 pr-4">{classes.find((c) => c.id === slot.classId)?.name || slot.classId} ({slot.arm})</td>
-                    <td className="py-2.5 pr-4">{subjects.find((s) => s.id === slot.subjectId)?.name || slot.subjectId}</td>
-                    <td className="py-2.5 pr-4">{employees.find((e) => e.id === slot.teacherId)?.fullName || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+        <DepartmentTimetableWorkspace
+          school={school}
+          classes={classes}
+          subjects={subjects}
+          timetables={timetables}
+          employees={employees}
+          canEditAllDepartments={true}
+          onSlotSaved={onTimetableSlotSaved}
+          onSlotDeleted={onTimetableSlotDeleted}
+        />
       )}
 
       {subTab === 'books' && (
@@ -1951,6 +2477,15 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                               attendanceSummary: attSummary,
                               teacherName: homeroomTeacher,
                               positionText: `${idx + 1} of ${broadsheetRows.length}`,
+                              feeStructures,
+                              invoices,
+                              payments,
+                              classes,
+                              currentTermId: activeExam.termId || terms[0]?.id || school.activeTermId,
+                              currentAcademicYearId:
+                                activeExam.academicYearId ||
+                                academicYears[0]?.id ||
+                                school.activeAcademicYearId,
                             })
                           }
                         >
@@ -1981,6 +2516,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
           attendanceSummary={previewReportData.attendanceSummary}
           teacherName={previewReportData.teacherName}
           positionText={previewReportData.positionText}
+          feeStructures={feeStructures}
+          invoices={invoices}
+          payments={payments}
+          classes={classes}
+          currentTermId={previewReportData.exam.termId || terms[0]?.id || school.activeTermId}
+          currentAcademicYearId={
+            previewReportData.exam.academicYearId ||
+            academicYears[0]?.id ||
+            school.activeAcademicYearId
+          }
         />
       )}
 
