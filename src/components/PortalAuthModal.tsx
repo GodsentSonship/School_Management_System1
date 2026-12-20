@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { isSupabaseConfigured } from '../lib/supabase';
+import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull } from '../lib/supabase';
 import { extractInviteCode, getPublicInviteMeta } from '../services/edugapService';
 import type { PublicInviteMeta } from '../types/edugap';
 import { PrivacyPolicyConsent } from './PrivacyPolicyConsent';
@@ -170,9 +170,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    fetch('/api/supabase/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { ownerAccountExists?: boolean; ownerEmail?: string } | null) => {
+    fetch(buildApiUrl('/api/supabase/status'))
+      .then((r) => (r.ok ? safeReadJsonOrNull<{ ownerAccountExists?: boolean; ownerEmail?: string }>(r) : null))
+      .then((data) => {
         if (!active || !data) return;
         if (typeof data.ownerAccountExists === 'boolean') {
           setOwnerAccountExists(data.ownerAccountExists);

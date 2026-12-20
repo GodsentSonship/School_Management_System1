@@ -1,6 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { getSupabaseAccessToken } from './supabase';
+import { buildApiUrl, getSupabaseAccessToken } from './supabase';
 import { describeDocumentGeometry, type DocumentGeometryInfo } from './officeDocumentRenderer';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -29,7 +29,7 @@ export async function fetchProtectedMaterialBlob(params: {
         url: parsed.toString(),
       });
       if (materialId) proxyParams.set('materialId', materialId);
-      const proxyRes = await fetch(`/api/materials/proxy?${proxyParams.toString()}`, {
+      const proxyRes = await fetch(buildApiUrl(`/api/materials/proxy?${proxyParams.toString()}`), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (proxyRes.ok) {

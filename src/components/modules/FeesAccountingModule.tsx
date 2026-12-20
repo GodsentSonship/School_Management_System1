@@ -51,7 +51,7 @@ import {
   updateFeeStructureServer,
   verifyManualPaymentServer,
 } from '../../services/edugapService';
-import { authenticatedFetch } from '../../lib/supabase';
+import { authenticatedFetch, parseJsonResponse } from '../../lib/supabase';
 import {
   downloadFinancialStatementPdf,
   downloadInvoicePdf,
@@ -789,14 +789,14 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
             hubtelPosId: school.hubtelPosId,
           }),
         });
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           error?: string;
           configured?: boolean;
           providerReference?: string;
           checkoutUrl?: string;
           authorizationUrl?: string;
           sandboxMode?: boolean;
-        };
+        }>(res, '/api/payments/initiate');
 
         if (res.status === 412) {
           verifiedStatus = 'pending';
@@ -892,13 +892,13 @@ export const FeesAccountingModule: React.FC<FeesAccountingModuleProps> = ({
           hubtelPosId: school.hubtelPosId,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         verified?: boolean;
         transactionStatus?: 'verified' | 'pending' | 'failed';
         gatewayMessage?: string;
         settledOnServer?: boolean;
         error?: string;
-      };
+      }>(res, '/api/payments/verify');
 
       if (!res.ok) {
         setErrorMsg(data.error || data.gatewayMessage || 'Gateway verification request failed.');

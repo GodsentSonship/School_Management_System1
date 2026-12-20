@@ -11,7 +11,13 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  buildApiUrl,
+  getSupabaseConfigDiagnostics,
+  isSupabaseConfigured,
+  parseJsonResponse,
+  supabase,
+} from '../lib/supabase';
 import {
   checkOwnerInitAllowed,
   SUPER_ADMIN_EMAIL,
@@ -52,11 +58,15 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const configDiagnostics = getSupabaseConfigDiagnostics();
+  const [apiStatusError, setApiStatusError] = useState('');
+
   useEffect(() => {
     let active = true;
-    fetch('/api/supabase/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: SupabaseStatusInfo | null) => {
+    setApiStatusError('');
+    fetch(buildApiUrl('/api/supabase/status'))
+      .then((r) => parseJsonResponse<SupabaseStatusInfo>(r, '/api/supabase/status'))
+      .then((data) => {
         if (!active || !data) return;
         setStatusInfo(data);
         if (data.ownerEmail) {
@@ -68,7 +78,14 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
           setMode((prev) => (prev === 'init_owner' ? 'signin' : prev));
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!active) return;
+        setApiStatusError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach /api/supabase/status on this deployment.'
+        );
+      });
     return () => {
       active = false;
     };
@@ -96,7 +113,8 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
 
     if (!isSupabaseConfigured) {
       setError(
-        'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) are not configured on this deployment yet.'
+        configDiagnostics.message ||
+          'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) are not configured on this deployment yet.'
       );
       return;
     }
@@ -286,9 +304,19 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
           </div>
 
           {!isSupabaseConfigured && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-              Set <strong>VITE_SUPABASE_URL</strong>, <strong>VITE_SUPABASE_ANON_KEY</strong>,{' '}
-              <strong>SUPABASE_URL</strong>, and <strong>SUPABASE_SERVICE_ROLE_KEY</strong> in your environment to activate Supabase login.
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 whitespace-pre-line">
+              {configDiagnostics.message || (
+                <>
+                  Set <strong>VITE_SUPABASE_URL</strong>, <strong>VITE_SUPABASE_ANON_KEY</strong>,{' '}
+                  <strong>SUPABASE_URL</strong>, and <strong>SUPABASE_SERVICE_ROLE_KEY</strong> in your environment to activate Supabase login.
+                </>
+              )}
+            </div>
+          )}
+
+          {apiStatusError && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 whitespace-pre-line">
+              <strong>Backend API Check Failed:</strong> {apiStatusError}
             </div>
           )}
 

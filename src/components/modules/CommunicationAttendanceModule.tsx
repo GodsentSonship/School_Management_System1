@@ -16,6 +16,7 @@ import {
   sendSchoolSmsDispatch,
   syncSchoolSenderStatus,
 } from '../../services/edugapService';
+import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull } from '../../lib/supabase';
 import { formatChildrenSummary, formatDate, getInitials, normalizePhoneKey } from '../../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
@@ -113,15 +114,16 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
 
   useEffect(() => {
     let active = true;
-    fetch('/api/integrations/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            arkesel?: boolean;
-            modes?: { arkeselSandbox?: boolean; arkeselDefaultSenderId?: string };
-          } | null
-        ) => {
+    fetch(buildApiUrl('/api/integrations/status'))
+      .then((r) =>
+        r.ok
+          ? safeReadJsonOrNull<{
+              arkesel?: boolean;
+              modes?: { arkeselSandbox?: boolean; arkeselDefaultSenderId?: string };
+            }>(r)
+          : null
+      )
+      .then((data) => {
           if (!active || !data) return;
           setArkeselStatus({
             checked: true,
@@ -142,14 +144,14 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
     setNotice('');
     setArkeselStatus((prev) => ({ ...prev, testing: true }));
     try {
-      const res = await fetch('/api/sms/balance');
-      const data = (await res.json()) as {
+      const res = await fetch(buildApiUrl('/api/sms/balance'));
+      const data = await parseJsonResponse<{
         configured?: boolean;
         ok?: boolean;
         sandbox?: boolean;
         error?: string;
         balance?: { sms_balance?: unknown; main_balance?: unknown; message?: string };
-      };
+      }>(res, '/api/sms/balance');
       if (!res.ok || data.configured === false || data.ok === false) {
         setArkeselStatus({
           checked: true,

@@ -72,6 +72,7 @@ import {
   updateSupportTicketStatus,
   updateUserStatusByAdmin,
 } from '../services/edugapService';
+import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull } from '../lib/supabase';
 import { formatMoney } from '../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 
@@ -241,7 +242,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         listSupportTickets().catch(() => [] as SupportTicket[]),
         listAllUsersForAdmin().catch(() => [] as UserProfile[]),
         listPatronageLeadsForAdmin().catch(() => [] as PatronageLead[]),
-        fetch('/api/integrations/status').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+        fetch(buildApiUrl('/api/integrations/status'))
+          .then((r) => (r.ok ? safeReadJsonOrNull<Record<string, unknown>>(r) : null))
+          .then((d) => d || {})
+          .catch(() => ({})),
         getPlatformGatewaySettings().catch(() => null),
       ]);
       setSchools(allSchools);
@@ -274,17 +278,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       [gatewayKey]: { testing: true },
     }));
     try {
-      const res = await fetch('/api/integrations/test', {
+      const res = await fetch(buildApiUrl('/api/integrations/test'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ gateway: gatewayKey }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         ok?: boolean;
         error?: string;
         missingEnv?: string[];
         details?: { message?: string; error?: string; status?: unknown; data?: unknown };
-      };
+      }>(res, '/api/integrations/test');
       const message = data.ok
         ? data.details?.message || 'Authenticated successfully with provider.'
         : data.error || data.details?.error || `Provider check returned HTTP ${res.status}.`;
@@ -660,7 +664,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       {(setupWarning || loadWarning) && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
           <div className="font-semibold">Supabase Setup Action Required</div>
-          <p>{setupWarning || loadWarning}</p>
+          <p className="whitespace-pre-line">{setupWarning || loadWarning}</p>
         </div>
       )}
 

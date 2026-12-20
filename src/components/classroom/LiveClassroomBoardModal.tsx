@@ -28,7 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BoardStroke, ClassroomSlide, LearningMaterial } from '../../types/edugap';
-import { getSupabaseAccessToken } from '../../lib/supabase';
+import { buildApiUrl, getSupabaseAccessToken, safeReadJsonOrNull } from '../../lib/supabase';
 import {
   convertPdfToSlidePages,
   fetchProtectedMaterialBlob,
@@ -234,7 +234,7 @@ export const LiveClassroomBoardModal: React.FC<LiveClassroomBoardModalProps> = (
       if (!token) return;
       try {
         const res = await fetch(
-          `/api/classroom/${encodeURIComponent(schoolId)}/${encodeURIComponent(material.id)}/action`,
+          buildApiUrl(`/api/classroom/${encodeURIComponent(schoolId)}/${encodeURIComponent(material.id)}/action`),
           {
             method: 'POST',
             headers: {
@@ -245,8 +245,8 @@ export const LiveClassroomBoardModal: React.FC<LiveClassroomBoardModalProps> = (
           }
         );
         if (res.ok) {
-          const data = (await res.json()) as { state?: Record<string, unknown> };
-          if (data.state && payload.type !== 'board:laser') {
+          const data = await safeReadJsonOrNull<{ state?: Record<string, unknown> }>(res);
+          if (data?.state && payload.type !== 'board:laser') {
             applyServerSyncPayload(data.state);
           }
         }
@@ -296,23 +296,23 @@ export const LiveClassroomBoardModal: React.FC<LiveClassroomBoardModalProps> = (
         if (!token || cancelled) return;
         try {
           const res = await fetch(
-            `/api/classroom/${encodeURIComponent(schoolId)}/${encodeURIComponent(material.id)}/sync`,
+            buildApiUrl(`/api/classroom/${encodeURIComponent(schoolId)}/${encodeURIComponent(material.id)}/sync`),
             {
               headers: { Authorization: `Bearer ${token}` },
             }
           );
           if (cancelled) return;
           if (res.status === 403 || res.status === 404) {
-            const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+            const errBody = await safeReadJsonOrNull<{ error?: string }>(res);
             setConnStatus('error');
-            setConnError(errBody.error || 'Access denied to this live classroom.');
+            setConnError(errBody?.error || 'Access denied to this live classroom.');
             return;
           }
           if (res.ok) {
-            const state = (await res.json()) as Record<string, unknown>;
-            if (!drawingRef.current) {
+            const state = await safeReadJsonOrNull<Record<string, unknown>>(res);
+            if (state && !drawingRef.current) {
               applyServerSyncPayload(state);
-            } else {
+            } else if (state) {
               setConnStatus('live');
             }
           }

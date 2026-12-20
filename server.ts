@@ -41,6 +41,25 @@ interface RawBodyRequest extends express.Request {
   rawBody?: Buffer;
 }
 
+const allowedOrigins = (process.env.ALLOWED_ORIGIN || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+app.use('/api', (req, res, next) => {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
+  if (origin && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+  }
+  return next();
+});
+
 app.use(
   express.json({
     limit: '10mb',
@@ -1426,6 +1445,31 @@ app.post('/api/payments/momo-callback', (req, res) => {
   const externalId = typeof req.body?.externalId === 'string' ? req.body.externalId : undefined;
   const status = typeof req.body?.status === 'string' ? req.body.status : undefined;
   return res.json({ received: true, externalId, status });
+});
+
+// Explicit JSON 404 & error handlers for /api/* so API callers never receive SPA HTML or empty responses
+app.all('/api/*', (req, res) => {
+  res.status(404).json({
+    error: `API route not found: ${req.method} ${req.originalUrl}`,
+    code: 'API_ROUTE_NOT_FOUND',
+  });
+});
+
+app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    return next(err);
+  }
+  const status =
+    err && typeof err === 'object' && 'status' in err && Number.isInteger((err as { status?: unknown }).status)
+      ? Number((err as { status: number }).status)
+      : 500;
+  const message =
+    err instanceof SyntaxError && status === 400
+      ? 'Invalid JSON request payload.'
+      : err instanceof Error
+        ? err.message
+        : 'Internal server error.';
+  return res.status(status).json({ error: message });
 });
 
 async function startServer() {

@@ -1,8 +1,10 @@
 import {
   authenticatedFetch,
+  buildApiUrl,
   handleSupabaseError,
   isSupabaseConfigured,
   OperationType,
+  parseJsonResponse,
   supabase,
 } from '../lib/supabase';
 import { generateId, normalizePhoneKey, toIsoString } from '../lib/utils';
@@ -549,7 +551,7 @@ export async function hydrateSupabaseSession(displayName?: string): Promise<{
     method: 'POST',
     body: JSON.stringify({ displayName }),
   });
-  const payload = (await res.json()) as {
+  const payload = await parseJsonResponse(res) as {
     profile?: UserProfile;
     isPlatformAdmin?: boolean;
     schools?: School[];
@@ -588,7 +590,7 @@ export async function verifyPlatformOwnerSession(): Promise<{ ok: boolean; owner
     method: 'POST',
     body: JSON.stringify({}),
   });
-  const payload = (await res.json()) as { ok?: boolean; ownerEmail?: string; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; ownerEmail?: string; error?: string };
   if (!res.ok || !payload.ok) {
     const err = new Error(payload.error || 'Platform Owner access denied.') as Error & {
       status?: number;
@@ -604,16 +606,16 @@ export async function checkOwnerInitAllowed(email?: string): Promise<{
   ownerAccountExists: boolean;
   error?: string;
 }> {
-  const res = await fetch('/api/auth/owner-init-check', {
+  const res = await fetch(buildApiUrl('/api/auth/owner-init-check'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: email || '' }),
   });
-  const payload = (await res.json().catch(() => ({}))) as {
+  const payload = (await parseJsonResponse<{
     allowed?: boolean;
     ownerAccountExists?: boolean;
     error?: string;
-  };
+  }>(res, '/api/auth/owner-init-check'));
   if (!res.ok || !payload.allowed) {
     return {
       allowed: false,
@@ -765,7 +767,7 @@ export async function sendPlatformSmsNotification(params: {
     } catch {
       // Unauthenticated public onboarding fallback relies on applicationReference check on server
     }
-    const res = await fetch('/api/sms/send', {
+    const res = await fetch(buildApiUrl('/api/sms/send'), {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -775,7 +777,7 @@ export async function sendPlatformSmsNotification(params: {
         applicationReference: params.applicationReference,
       }),
     });
-    const payload = (await res.json()) as { configured?: boolean; error?: string };
+    const payload = await parseJsonResponse(res) as { configured?: boolean; error?: string };
     if (res.ok) return { status: 'delivered' };
     return {
       status: payload.configured === false ? 'requires_credentials' : 'failed',
@@ -810,7 +812,7 @@ export async function checkSchoolSenderIdStatus(
     method: 'POST',
     body: JSON.stringify({ schoolId, senderId }),
   });
-  const data = (await res.json()) as SenderSyncResponse & { error?: string };
+  const data = await parseJsonResponse(res) as SenderSyncResponse & { error?: string };
   return {
     configured: Boolean(data.configured),
     senderId: data.senderId || senderId,
@@ -831,7 +833,7 @@ export async function syncSchoolSenderStatus(
     method: 'POST',
     body: JSON.stringify({ schoolId, autoRegisterIfMissing }),
   });
-  const data = (await res.json()) as SenderSyncResponse & { error?: string };
+  const data = await parseJsonResponse(res) as SenderSyncResponse & { error?: string };
   return {
     configured: Boolean(data.configured),
     senderId: data.senderId || '',
@@ -854,7 +856,7 @@ export async function registerSchoolSenderId(
     method: 'POST',
     body: JSON.stringify({ schoolId, senderId, description }),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponse(res) as {
     ok?: boolean;
     senderId?: string;
     approved?: boolean;
@@ -883,7 +885,7 @@ export async function saveSchoolSmsSettings(
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponse(res) as {
     ok?: boolean;
     school?: School;
     senderSync?: SenderSyncResponse;
@@ -959,7 +961,7 @@ export async function sendSchoolSmsDispatch(params: {
           : { recipients: params.recipients || [], message: params.message || params.logPreviewMessage }),
       }),
     });
-    const payload = (await res.json()) as {
+    const payload = await parseJsonResponse(res) as {
       configured?: boolean;
       code?: string;
       error?: string;
@@ -1261,7 +1263,7 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
           }),
         });
         if (ensureRes.ok) {
-          const ensurePayload = (await ensureRes.json()) as { inviteId?: string; signupUrl?: string };
+          const ensurePayload = await parseJsonResponse(ensureRes) as { inviteId?: string; signupUrl?: string };
           if (ensurePayload.inviteId) ensuredInviteId = ensurePayload.inviteId;
           if (ensurePayload.signupUrl) portalUrl = ensurePayload.signupUrl;
         }
@@ -1439,7 +1441,7 @@ export async function claimPortalInvite(params: {
       displayName: params.displayName,
     }),
   });
-  const payload = (await res.json()) as {
+  const payload = await parseJsonResponse(res) as {
     invite?: PortalInvite;
     school?: School | null;
     member?: SchoolMember;
@@ -1515,7 +1517,7 @@ export async function registerSchoolTenant(params: {
     method: 'POST',
     body: JSON.stringify(params),
   });
-  const payload = (await res.json()) as { school?: School; error?: string };
+  const payload = await parseJsonResponse(res) as { school?: School; error?: string };
   if (!res.ok || !payload.school) {
     throw new Error(payload.error || 'Failed to register school tenant.');
   }
@@ -2820,7 +2822,7 @@ export async function updateUserStatusByAdmin(
     method: 'POST',
     body: JSON.stringify({ uid, status }),
   });
-  const payload = (await res.json()) as { ok?: boolean; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; error?: string };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to update user status.');
   }
@@ -3138,7 +3140,7 @@ export async function approveSchoolApplication(params: {
     method: 'POST',
     body: JSON.stringify({ applicationId: params.application.id }),
   });
-  const payload = (await res.json()) as {
+  const payload = await parseJsonResponse(res) as {
     school?: School;
     inviteId?: string;
     activationCode?: string;
@@ -3182,7 +3184,7 @@ export async function updateSchoolApplicationStatus(params: {
       rejectionReason: params.status === 'Rejected' ? params.reason : undefined,
     }),
   });
-  const payload = (await res.json()) as { ok?: boolean; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; error?: string };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to update application status.');
   }
@@ -3215,7 +3217,7 @@ export async function suspendOrReactivateSchool(params: {
       reason: params.reason || '',
     }),
   });
-  const payload = (await res.json()) as { ok?: boolean; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; error?: string };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to update school workspace status.');
   }
@@ -3232,7 +3234,7 @@ export async function fetchPlatformAggregateCounts(_schools: School[]): Promise<
       method: 'POST',
       body: JSON.stringify({}),
     });
-    const payload = (await res.json()) as {
+    const payload = await parseJsonResponse(res) as {
       totalAdmins?: number;
       totalStaff?: number;
       totalStudents?: number;
@@ -3260,7 +3262,7 @@ export async function importMigratedSnapshot(snapshot: Record<string, unknown>):
     method: 'POST',
     body: JSON.stringify(snapshot),
   });
-  const payload = (await res.json()) as {
+  const payload = await parseJsonResponse(res) as {
     ok?: boolean;
     stats?: { schoolsImported: number; usersProvisioned: number; tenantRecordsImported: number; warnings: string[] };
     error?: string;
@@ -3314,9 +3316,9 @@ export async function getPublicInviteMeta(rawToken: string): Promise<PublicInvit
   const token = rawToken.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   if (!token) return null;
   try {
-    const res = await fetch(`/api/public/invite/${encodeURIComponent(token)}`);
+    const res = await fetch(buildApiUrl(`/api/public/invite/${encodeURIComponent(token)}`));
     if (!res.ok) return null;
-    return (await res.json()) as PublicInviteMeta;
+    return await parseJsonResponse(res) as PublicInviteMeta;
   } catch {
     return null;
   }
@@ -3350,7 +3352,7 @@ export async function submitStaffRegistrationApplication(params: {
       ...params.form,
     }),
   });
-  const payload = (await res.json()) as { application?: StaffApplication; error?: string };
+  const payload = await parseJsonResponse(res) as { application?: StaffApplication; error?: string };
   if (!res.ok || !payload.application) {
     throw new Error(payload.error || 'Failed to submit staff application.');
   }
@@ -3415,7 +3417,7 @@ export async function approveStaffApplication(params: {
       assignedRole: params.assignedRole,
     }),
   });
-  const payload = (await res.json()) as {
+  const payload = await parseJsonResponse(res) as {
     employeeId?: string;
     inviteId?: string;
     portalLink?: string;
@@ -3459,7 +3461,7 @@ export async function rejectStaffApplication(params: {
       rejectionReason: params.reason,
     }),
   });
-  const payload = (await res.json()) as { rejected?: boolean; error?: string };
+  const payload = await parseJsonResponse(res) as { rejected?: boolean; error?: string };
   if (!res.ok || !payload.rejected) {
     throw new Error(payload.error || 'Failed to reject staff application.');
   }
@@ -3484,7 +3486,7 @@ export async function updateSchoolStaffAccess(params: {
       action: 'update',
     }),
   });
-  const payload = (await res.json()) as { ok?: boolean; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; error?: string };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to update staff portal access.');
   }
@@ -3499,7 +3501,7 @@ export async function sendMemberPasswordResetEmail(schoolId: string, memberUid: 
       action: 'reset_password',
     }),
   });
-  const payload = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+  const payload = await parseJsonResponse(res) as { ok?: boolean; message?: string; error?: string };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to dispatch password reset email.');
   }
@@ -3512,7 +3514,7 @@ export async function sendMemberPasswordResetEmail(schoolId: string, memberUid: 
 
 export async function getPlatformGatewaySettings(): Promise<PlatformGatewaySettingsStatus> {
   const res = await authenticatedFetch('/api/admin/gateway-settings');
-  const payload = (await res.json()) as PlatformGatewaySettingsStatus & { error?: string };
+  const payload = await parseJsonResponse(res) as PlatformGatewaySettingsStatus & { error?: string };
   if (!res.ok) {
     throw new Error(payload.error || 'Failed to load platform gateway settings.');
   }
@@ -3538,7 +3540,7 @@ export async function savePlatformGatewaySettings(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  const data = (await res.json()) as { ok?: boolean; status?: PlatformGatewaySettingsStatus; error?: string };
+  const data = await parseJsonResponse(res) as { ok?: boolean; status?: PlatformGatewaySettingsStatus; error?: string };
   if (!res.ok || !data.status) {
     throw new Error(data.error || 'Failed to save platform gateway credentials.');
   }
@@ -3553,7 +3555,7 @@ export async function updateSchoolSmsQuota(
     method: 'POST',
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as { ok?: boolean; smsLimit?: number; smsCredits?: number; error?: string };
+  const data = await parseJsonResponse(res) as { ok?: boolean; smsLimit?: number; smsCredits?: number; error?: string };
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to update school SMS quota.');
   }
@@ -3567,7 +3569,7 @@ export async function getSchoolPaymentSettings(
   schoolId: string
 ): Promise<SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean }> {
   const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/payment-settings`);
-  const data = (await res.json()) as SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean; error?: string };
+  const data = await parseJsonResponse(res) as SchoolPaymentGatewayStatus & { isSchoolAdmin: boolean; error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to load school payment settings.');
   }
@@ -3594,7 +3596,7 @@ export async function saveSchoolPaymentSettings(
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  const data = (await res.json()) as { ok?: boolean; status?: SchoolPaymentGatewayStatus; error?: string };
+  const data = await parseJsonResponse(res) as { ok?: boolean; status?: SchoolPaymentGatewayStatus; error?: string };
   if (!res.ok || !data.status) {
     throw new Error(data.error || 'Failed to save school payment credentials.');
   }
@@ -3609,7 +3611,7 @@ export async function testSchoolPaymentSettings(
     method: 'POST',
     body: JSON.stringify({ gateway }),
   });
-  const data = (await res.json()) as { ok?: boolean; configured?: boolean; message?: string; error?: string };
+  const data = await parseJsonResponse(res) as { ok?: boolean; configured?: boolean; message?: string; error?: string };
   return {
     ok: Boolean(data.ok),
     configured: Boolean(data.configured),
@@ -3622,8 +3624,8 @@ export async function getSmsTopUpPackages(): Promise<{
   perSmsGhs: number;
   gateways: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
 }> {
-  const res = await fetch('/api/sms/topup/packages');
-  const data = (await res.json()) as {
+  const res = await fetch(buildApiUrl('/api/sms/topup/packages'));
+  const data = await parseJsonResponse(res) as {
     packages?: SmsTopUpPackage[];
     perSmsGhs?: number;
     gateways?: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
@@ -3658,7 +3660,7 @@ export async function initiateSmsTopUp(params: {
     method: 'POST',
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponse(res) as {
     topupId?: string;
     package?: SmsTopUpPackage;
     reference?: string;
@@ -3697,7 +3699,7 @@ export async function verifySmsTopUp(params: {
     method: 'POST',
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponse(res) as {
     verified?: boolean;
     transactionStatus?: 'verified' | 'pending' | 'failed';
     creditsAdded?: number;
@@ -3721,7 +3723,7 @@ export async function verifySmsTopUp(params: {
 
 export async function getSmsTopUpHistory(schoolId: string): Promise<SmsTopUpRecord[]> {
   const res = await authenticatedFetch(`/api/sms/topup/history?schoolId=${encodeURIComponent(schoolId)}`);
-  const data = (await res.json()) as { topups?: SmsTopUpRecord[]; error?: string };
+  const data = await parseJsonResponse(res) as { topups?: SmsTopUpRecord[]; error?: string };
   if (!res.ok) return [];
   return data.topups || [];
 }
@@ -3735,7 +3737,7 @@ export async function fetchParentWardContext(
     params.set('studentIds', previewStudentIds.join(','));
   }
   const res = await authenticatedFetch(`/api/parent/ward-context?${params.toString()}`);
-  const data = (await res.json()) as Partial<ParentWardContextPayload> & { error?: string };
+  const data = await parseJsonResponse(res) as Partial<ParentWardContextPayload> & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to load parent ward context.');
   }
@@ -3757,7 +3759,7 @@ export async function fetchTeacherMessages(
   const params = new URLSearchParams({ schoolId });
   if (teacherId) params.set('teacherId', teacherId);
   const res = await authenticatedFetch(`/api/teacher/messages?${params.toString()}`);
-  const data = (await res.json()) as { messages?: ParentComplaint[]; error?: string };
+  const data = await parseJsonResponse(res) as { messages?: ParentComplaint[]; error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to load teacher messages.');
   }
@@ -3774,7 +3776,7 @@ export async function replyTeacherMessage(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  const data = (await res.json()) as { message?: ParentComplaint; error?: string };
+  const data = await parseJsonResponse(res) as { message?: ParentComplaint; error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to send teacher reply.');
   }

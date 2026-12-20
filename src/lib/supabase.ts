@@ -2,8 +2,69 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || '';
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+export const apiBaseUrl = rawApiBaseUrl.replace(/\/+$/, '');
+
+export function buildApiUrl(path: string): string {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return apiBaseUrl ? `${apiBaseUrl}${normalizedPath}` : normalizedPath;
+}
+
+export interface SupabaseConfigDiagnostics {
+  configured: boolean;
+  missingVars: string[];
+  invalidUrl: boolean;
+  urlPresent: boolean;
+  anonKeyPresent: boolean;
+  message?: string;
+}
+
+export function getSupabaseConfigDiagnostics(): SupabaseConfigDiagnostics {
+  const missingVars: string[] = [];
+  if (!supabaseUrl) missingVars.push('VITE_SUPABASE_URL');
+  if (!supabaseAnonKey) missingVars.push('VITE_SUPABASE_ANON_KEY');
+
+  let invalidUrl = false;
+  if (supabaseUrl) {
+    try {
+      const parsed = new URL(supabaseUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        invalidUrl = true;
+      }
+      if (parsed.hostname.includes('placeholder.supabase.co')) {
+        invalidUrl = true;
+      }
+    } catch {
+      invalidUrl = true;
+    }
+  }
+
+  const configured = missingVars.length === 0 && !invalidUrl;
+  let message: string | undefined;
+  if (missingVars.length > 0) {
+    message =
+      `Missing required frontend environment variable${missingVars.length > 1 ? 's' : ''}: ${missingVars.join(', ')}. ` +
+      'Configure them in your deployment build environment and redeploy (Vite embeds VITE_* variables at build time).';
+  } else if (invalidUrl) {
+    message =
+      'VITE_SUPABASE_URL is invalid or set to a placeholder URL. Set it to your full Supabase Project URL (e.g. https://<project-ref>.supabase.co) and rebuild.';
+  }
+
+  return {
+    configured,
+    missingVars,
+    invalidUrl,
+    urlPresent: Boolean(supabaseUrl),
+    anonKeyPresent: Boolean(supabaseAnonKey),
+    message,
+  };
+}
+
+export const supabaseConfigDiagnostics = getSupabaseConfigDiagnostics();
+export const isSupabaseConfigured = supabaseConfigDiagnostics.configured;
 
 const FALLBACK_URL = 'https://placeholder.supabase.co';
 const FALLBACK_KEY = 'placeholder-anon-key-configure-vite-supabase-env-vars';
@@ -19,6 +80,63 @@ export const supabase: SupabaseClient = createClient(
     },
   }
 );
+
+function buildNonJsonApiError(res: Response, endpoint: string, bodyText: string): Error & {
+  status?: number;
+  code?: string;
+} {
+  const statusLabel = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+  const trimmed = bodyText.trim();
+  const isHtml =
+    /^\s*(?:<!doctype\s+html|<html\b)/i.test(trimmed) ||
+    (res.headers.get('content-type') || '').toLowerCase().includes('text/html');
+
+  let message: string;
+  if (!trimmed) {
+    message =
+      `API endpoint ${endpoint} returned an empty response (${statusLabel}). ` +
+      'If this app is deployed on static hosting (such as Cloudflare Workers Static Assets or Cloudflare Pages), ' +
+      'the Express backend (/api/*) is not running at this domain. Host server.ts / api/index.ts separately and set VITE_API_BASE_URL at build time.';
+  } else if (isHtml) {
+    message =
+      `API endpoint ${endpoint} returned an HTML page instead of JSON (${statusLabel}). ` +
+      'The /api/* route is being intercepted by the SPA fallback because no backend API server is responding at this origin. ' +
+      'Deploy the backend API and configure VITE_API_BASE_URL.';
+  } else {
+    message = `API endpoint ${endpoint} returned invalid JSON (${statusLabel}): ${trimmed.slice(0, 180)}`;
+  }
+
+  const err = new Error(message) as Error & { status?: number; code?: string };
+  err.status = res.status;
+  err.code = isHtml ? 'API_RETURNED_HTML' : !trimmed ? 'API_EMPTY_RESPONSE' : 'API_INVALID_JSON';
+  return err;
+}
+
+export async function parseJsonResponse<T>(res: Response, endpointLabel?: string): Promise<T> {
+  const endpoint = endpointLabel || res.url || 'API endpoint';
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    throw buildNonJsonApiError(res, endpoint, rawText);
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw buildNonJsonApiError(res, endpoint, rawText);
+  }
+}
+
+export async function safeReadJsonOrNull<T>(res: Response): Promise<T | null> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) return null;
+  const rawText = await res.text().catch(() => '');
+  const trimmed = rawText.trim();
+  if (!trimmed || /^\s*(?:<!doctype\s+html|<html\b)/i.test(trimmed)) return null;
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    return null;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -66,6 +184,7 @@ export async function authenticatedFetch(
   input: RequestInfo | URL,
   init: RequestInit = {}
 ): Promise<Response> {
+  const target = typeof input === 'string' ? buildApiUrl(input) : input;
   const token = await getSupabaseAccessToken();
   const headers = new Headers(init.headers || {});
   if (token) {
@@ -74,19 +193,22 @@ export async function authenticatedFetch(
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(target, { ...init, headers });
 }
 
 export async function testSupabaseConnection(): Promise<{
   ok: boolean;
   configured: boolean;
   message?: string;
+  missingVars?: string[];
 }> {
-  if (!isSupabaseConfigured) {
+  const diag = getSupabaseConfigDiagnostics();
+  if (!diag.configured) {
     return {
       ok: false,
       configured: false,
-      message: 'Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in environment secrets.',
+      missingVars: diag.missingVars,
+      message: diag.message,
     };
   }
   try {

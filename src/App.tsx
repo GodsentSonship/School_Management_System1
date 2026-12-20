@@ -236,8 +236,21 @@ export default function App() {
   };
 
   useEffect(() => {
-    testSupabaseConnection();
+    let active = true;
+    testSupabaseConnection().then((result) => {
+      if (!active || result.ok) return;
+      const diagMessage = result.message || 'Unable to connect to Supabase.';
+      if (!result.configured) {
+        console.error('Supabase Configuration Diagnostic:', diagMessage);
+        setSetupWarning(diagMessage);
+      } else {
+        console.warn('Supabase Connection Check:', diagMessage);
+      }
+    });
     loadPlatform();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const hydrateUserSession = async (sbUser: User, preferredSchoolId?: string) => {
