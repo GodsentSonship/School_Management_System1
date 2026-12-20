@@ -1093,6 +1093,7 @@ export async function createPortalInvite(params: {
       maxUses: params.maxUses ?? null,
       requiredFields: params.requiredFields,
       appOrigin: origin || undefined,
+      sendSms: params.sendSms,
     }),
   });
 
@@ -1103,6 +1104,7 @@ export async function createPortalInvite(params: {
     accountStatus?: ProvisionAccountStatus;
     accountDetail?: string;
     emailResult?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
+    smsResult?: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string };
     error?: string;
   };
 
@@ -1120,7 +1122,14 @@ export async function createPortalInvite(params: {
   const accountStatus = provPayload.accountStatus;
 
   let smsResult: { status: SmsLog['status']; error?: string } | undefined;
-  if (params.sendSms && params.targetPhone?.trim()) {
+  if (provPayload.smsResult) {
+    if (provPayload.smsResult.status !== 'skipped') {
+      smsResult = {
+        status: provPayload.smsResult.status,
+        error: provPayload.smsResult.error || (provPayload.smsResult.status !== 'delivered' ? provPayload.smsResult.detail : undefined),
+      };
+    }
+  } else if (params.sendSms && params.targetPhone?.trim()) {
     const cleanName = params.targetName.trim();
     const smsText = temporaryPassword
       ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: ${temporaryPassword} (Change password after login)`
@@ -3148,6 +3157,7 @@ export async function approveSchoolApplication(params: {
     temporaryPassword?: string;
     accountStatus?: ProvisionAccountStatus;
     smsStatus?: SmsLog['status'];
+    smsDetail?: string;
     emailStatus?: 'sent' | 'skipped' | 'failed';
     emailDetail?: string;
     error?: string;
@@ -3155,6 +3165,7 @@ export async function approveSchoolApplication(params: {
   if (!res.ok || !payload.school || !payload.inviteId) {
     throw new Error(payload.error || 'Failed to approve school application.');
   }
+  const smsStatus = payload.smsStatus || 'requires_credentials';
   return {
     school: payload.school,
     inviteId: payload.inviteId,
@@ -3162,7 +3173,10 @@ export async function approveSchoolApplication(params: {
     activationCode: payload.activationCode || '',
     temporaryPassword: payload.temporaryPassword,
     accountStatus: payload.accountStatus,
-    smsResult: { status: payload.smsStatus || 'requires_credentials' },
+    smsResult: {
+      status: smsStatus,
+      error: smsStatus !== 'delivered' ? payload.smsDetail : undefined,
+    },
     emailStatus: payload.emailStatus,
     emailDetail: payload.emailDetail,
   };

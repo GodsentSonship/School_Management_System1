@@ -290,8 +290,16 @@ async function findPlatformOwnerStatus(adminClient: SupabaseClient): Promise<{
   };
 }
 
+const ADMIN_INVITE_ROLES = new Set([
+  'School Administrator',
+  'School Proprietor',
+  'Headteacher/Principal',
+]);
+
 const STAFF_INVITE_ROLES = new Set([
   'School Administrator',
+  'School Proprietor',
+  'Headteacher/Principal',
   'Teacher',
   'Class Teacher',
   'Departmental Head',
@@ -2102,6 +2110,7 @@ export function registerSupabaseRoutes(
       maxUses?: number | null;
       requiredFields?: string[];
       appOrigin?: string;
+      sendSms?: boolean;
     };
 
     const schoolId = String(body.schoolId || '').trim();
@@ -2235,7 +2244,45 @@ export function registerSupabaseRoutes(
       }
 
       let emailResult: { status: 'sent' | 'skipped' | 'failed'; detail: string } | undefined;
-      if (inviteType !== 'staff_join_link' && targetEmail) {
+      let smsResult:
+        | { status: 'delivered' | 'requires_credentials' | 'failed' | 'skipped'; detail: string; error?: string }
+        | undefined;
+      const isAdminInvite = inviteType !== 'staff_join_link' && ADMIN_INVITE_ROLES.has(role);
+
+      if (isAdminInvite) {
+        // School Administrator onboarding credentials are sent via SMS instead of email
+        emailResult = {
+          status: 'skipped',
+          detail: 'School Administrator login link and temporary password are delivered via SMS instead of email.',
+        };
+        if (body.sendSms !== false && targetPhone) {
+          const senderId = sanitizeSenderId(String(schoolExtra.smsSenderId || schoolCode || 'EDUGAP')) || 'EDUGAP';
+          const smsMessage = temporaryPassword
+            ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
+                targetEmail ? ` | Email: ${targetEmail}` : ''
+              } | Temp Password: ${temporaryPassword} (Change password after login)`
+            : accountStatus === 'existing_active_account'
+              ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
+              : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
+          const sentSms = await sendServerSms({
+            adminClient,
+            senderId,
+            recipient: targetPhone,
+            message: smsMessage,
+          });
+          smsResult = {
+            status: sentSms.status,
+            detail: sentSms.detail,
+            error: sentSms.status !== 'delivered' ? sentSms.detail : undefined,
+          };
+        } else if (body.sendSms !== false && !targetPhone) {
+          smsResult = {
+            status: 'skipped',
+            detail: 'No phone number provided for SMS delivery.',
+            error: 'Enter a phone number to send the login link and temporary password via SMS.',
+          };
+        }
+      } else if (inviteType !== 'staff_join_link' && targetEmail) {
         emailResult = await dispatchPortalLinkEmail({
           adminClient,
           email: targetEmail,
@@ -2257,6 +2304,7 @@ export function registerSupabaseRoutes(
         accountStatus,
         accountDetail,
         emailResult,
+        smsResult,
       });
     } catch (err) {
       return res.status(500).json({
@@ -3095,7 +3143,7 @@ export function registerSupabaseRoutes(
         .from('application_statuses')
         .update({
           status: 'Approved',
-          review_notes: `Approved as ${schoolCode}. Activation invite sent to School Administrator email & SMS.`,
+          review_notes: `Approved as ${schoolCode}. School Administrator login link and temporary password sent via SMS.`,
         })
         .eq('reference_number', appRow.reference_number);
 
@@ -3118,18 +3166,11 @@ export function registerSupabaseRoutes(
         role: 'School Administrator',
       });
 
-      const emailRes = await dispatchPortalLinkEmail({
-        adminClient,
-        email: String(appRow.proposed_admin_email || ''),
-        linkUrl: activationLink,
-        displayName: invitePayload.targetName,
-        schoolId,
-        schoolName: String(appRow.school_name),
-        role: 'School Administrator',
-        inviteId,
-        temporaryPassword: adminProvision.temporaryPassword,
-        accountStatus: adminProvision.accountStatus,
-      });
+      // School Administrator onboarding credentials are delivered via SMS instead of email
+      const emailRes = {
+        status: 'skipped' as const,
+        detail: 'School Administrator login link and temporary password are delivered via SMS instead of email.',
+      };
 
       // Automatically submit the school's initial Sender ID to Arkesel in the background
       await Promise.race([
@@ -3145,7 +3186,7 @@ export function registerSupabaseRoutes(
       ]);
 
       const smsMessage = adminProvision.temporaryPassword
-        ? `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! School Admin Link: ${activationLink} | Email: ${appRow.proposed_admin_email} | Temp Password: ${adminProvision.temporaryPassword} (Change password after login)`
+        ? `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Admin Login Link: ${activationLink} | Email: ${appRow.proposed_admin_email} | Temp Password: ${adminProvision.temporaryPassword} (Change password after login)`
         : `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Activate School Admin portal: ${activationLink} Code: ${activationCode}`;
 
       const sms = await sendServerSms({
@@ -3164,6 +3205,7 @@ export function registerSupabaseRoutes(
         temporaryPassword: adminProvision.temporaryPassword,
         accountStatus: adminProvision.accountStatus,
         smsStatus: sms.status,
+        smsDetail: sms.detail,
         emailStatus: emailRes.status,
         emailDetail: emailRes.detail,
       });

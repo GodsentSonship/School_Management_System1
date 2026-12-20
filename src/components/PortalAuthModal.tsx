@@ -73,8 +73,8 @@ const ROLE_CARDS: {
   {
     role: 'School Administrator',
     title: 'School Administrator',
-    desc: 'Full school workspace access via the link sent to your Email & SMS.',
-    inactiveNote: 'Sign in via Email / SMS link',
+    desc: 'Full school workspace access via the login link & temporary password sent by SMS.',
+    inactiveNote: 'Sign in via SMS link',
     icon: ShieldCheck,
   },
   {

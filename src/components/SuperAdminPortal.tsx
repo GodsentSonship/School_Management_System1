@@ -349,7 +349,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       });
       setReviewingApp(null);
       setStatusMessage(
-        `Approved ${res.school.name} (${res.school.schoolCode}). Activation link sent — Email: ${res.emailStatus || 'skipped'}, SMS: ${res.smsResult.status}.`
+        res.smsResult.status === 'delivered'
+          ? `Approved ${res.school.name} (${res.school.schoolCode}). Login link and temporary password sent via SMS.`
+          : `Approved ${res.school.name} (${res.school.schoolCode}). SMS status: ${res.smsResult.status}${
+              res.smsResult.error ? ` (${res.smsResult.error})` : ''
+            }. Copy the link and temporary password below to share manually if needed.`
       );
       await loadData();
     } catch (err) {
@@ -533,17 +537,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       const smsNote = res.smsResult
         ? res.smsResult.status === 'delivered'
           ? ' · SMS: delivered'
-          : ` · SMS: ${res.smsResult.status}`
-        : '';
-      const emailNote = res.emailResult
-        ? res.emailResult.status === 'sent'
-          ? ' · Email: sent'
-          : ` · Email: ${res.emailResult.status}`
+          : ` · SMS: ${res.smsResult.status}${res.smsResult.error ? ` (${res.smsResult.error})` : ''}`
         : '';
       setStatusMessage(
-        `Created School Administrator portal link for ${adminInviteForm.targetName.trim()} at ${adminModalSchool.name}${
+        `Created School Administrator login link for ${adminInviteForm.targetName.trim()} at ${adminModalSchool.name}${
           res.temporaryPassword ? ' with temporary password' : ''
-        }${emailNote}${smsNote}.`
+        } (sent via SMS instead of email)${smsNote}.`
       );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Unable to generate School Administrator invite.');
@@ -710,9 +709,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </div>
           )}
           <div className="text-[11px] text-slate-600 dark:text-slate-300">
-            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Email:{' '}
-            <span className="font-mono">{approvedResult.emailStatus || 'skipped'}</span> · SMS:{' '}
-            <span className="font-mono">{approvedResult.smsStatus}</span>
+            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Delivery:{' '}
+            <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
           </div>
         </Card>
       )}
@@ -2300,8 +2298,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium mb-1">Phone Number (for SMS link)</label>
+                  <label className="block font-medium mb-1">Phone Number (for SMS link &amp; temp password) *</label>
                   <Input
+                    required
                     placeholder="e.g. 0244000000"
                     value={adminInviteForm.targetPhone}
                     onChange={(e) => setAdminInviteForm({ ...adminInviteForm, targetPhone: e.target.value })}
@@ -2309,7 +2308,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block font-medium mb-1">Google / Work Email (Optional)</label>
+                <label className="block font-medium mb-1">Admin Email (used as login ID)</label>
                 <Input
                   type="email"
                   placeholder="admin@school.edu.gh"
@@ -2323,7 +2322,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   checked={adminInviteForm.sendSms}
                   onChange={(e) => setAdminInviteForm({ ...adminInviteForm, sendSms: e.target.checked })}
                 />
-                <span>Send School Administrator invite link via SMS automatically</span>
+                <span>Send login link &amp; temporary password via SMS (instead of email)</span>
               </label>
               <Button type="submit" disabled={assigningAdmin}>
                 <UserPlus className="h-3.5 w-3.5" />

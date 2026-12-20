@@ -467,7 +467,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
                   <h2 className="text-base font-bold text-slate-950 dark:text-white">03. School Leadership &amp; Primary System Administrator</h2>
                   <p className="text-xs text-slate-500">
-                    The proposed School Administrator will receive initial tenant activation credentials upon approval.
+                    The proposed School Administrator will receive a login link and temporary password via SMS upon approval.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1483,7 +1483,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       {statusResult.status === 'Approved' && (
                         <div className="pt-1 space-y-2">
                           <p className="font-medium">
-                            Your School Administrator activation link has been dispatched to your proposed administrator&apos;s Email and SMS. Open that link to sign in.
+                            Your School Administrator login link and temporary password have been sent via SMS to your proposed administrator&apos;s phone number. Open that link to sign in.
                           </p>
                           <Button size="sm" variant="outline" onClick={() => onSignIn('Owner')}>
                             Paste Activation Link to Sign In
