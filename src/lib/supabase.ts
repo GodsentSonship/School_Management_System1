@@ -95,13 +95,13 @@ function buildNonJsonApiError(res: Response, endpoint: string, bodyText: string)
   if (!trimmed) {
     message =
       `API endpoint ${endpoint} returned an empty response (${statusLabel}). ` +
-      'If this app is deployed on static hosting (such as Cloudflare Workers Static Assets or Cloudflare Pages), ' +
-      'the Express backend (/api/*) is not running at this domain. Host server.ts / api/index.ts separately and set VITE_API_BASE_URL at build time.';
+      'This usually means the live Cloudflare deployment is still serving static assets only (the backend Worker in worker/index.ts + wrangler.jsonc has not been pushed and redeployed yet). ' +
+      'Push the latest code to GitHub and redeploy with "npm run build" and "npx wrangler deploy", or set VITE_API_BASE_URL if hosting the backend separately.';
   } else if (isHtml) {
     message =
       `API endpoint ${endpoint} returned an HTML page instead of JSON (${statusLabel}). ` +
-      'The /api/* route is being intercepted by the SPA fallback because no backend API server is responding at this origin. ' +
-      'Deploy the backend API and configure VITE_API_BASE_URL.';
+      'The /api/* route is being intercepted by the SPA fallback because worker/index.ts is not handling /api/* on this live deployment yet. ' +
+      'Push the latest wrangler.jsonc and worker/index.ts to GitHub and redeploy, or set VITE_API_BASE_URL.';
   } else {
     message = `API endpoint ${endpoint} returned invalid JSON (${statusLabel}): ${trimmed.slice(0, 180)}`;
   }
