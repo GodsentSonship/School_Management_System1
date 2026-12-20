@@ -158,12 +158,21 @@ export function handleSupabaseError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const message =
+  const rawMessage =
     error && typeof error === 'object' && 'message' in error
       ? String((error as { message?: unknown }).message || 'Database request failed')
       : error instanceof Error
         ? error.message
         : String(error);
+
+  const isNetworkFailure =
+    rawMessage.toLowerCase().includes('failed to fetch') ||
+    rawMessage.toLowerCase().includes('networkerror') ||
+    rawMessage.toLowerCase().includes('load failed');
+
+  const message = isNetworkFailure
+    ? `Unable to reach Supabase (${path || operationType}): ${rawMessage}. Check your internet connection, VPN/ad-blocker, or confirm your Supabase project URL (${supabaseUrl || 'not set'}) is active.`
+    : rawMessage;
 
   const errInfo: SupabaseErrorInfo = {
     error: message,
@@ -185,6 +194,7 @@ export async function authenticatedFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const target = typeof input === 'string' ? buildApiUrl(input) : input;
+  const targetLabel = typeof target === 'string' ? target : target instanceof URL ? target.toString() : target.url;
   const token = await getSupabaseAccessToken();
   const headers = new Headers(init.headers || {});
   if (token) {
@@ -193,7 +203,16 @@ export async function authenticatedFetch(
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(target, { ...init, headers });
+  try {
+    return await fetch(target, { ...init, headers });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const wrapped = new Error(
+      `Network error calling ${targetLabel} (${rawMsg}). Check your connection, browser blocker/VPN, or deployed Worker status.`
+    ) as Error & { code?: string };
+    wrapped.code = 'API_NETWORK_ERROR';
+    throw wrapped;
+  }
 }
 
 export async function testSupabaseConnection(): Promise<{
