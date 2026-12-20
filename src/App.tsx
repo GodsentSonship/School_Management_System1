@@ -402,6 +402,25 @@ export default function App() {
       if (mounted) setAuthReady(true);
     };
 
+    if (typeof window !== 'undefined') {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+      const hashParams = new URLSearchParams(hashStr);
+      const urlErrDesc = searchParams.get('error_description') || hashParams.get('error_description');
+      const urlErrCode = searchParams.get('error_code') || hashParams.get('error_code');
+      if (urlErrDesc || urlErrCode) {
+        const readableErr = (urlErrDesc || urlErrCode || '').replace(/\+/g, ' ');
+        if (searchParams.get('auth_action') === 'reset_password' || hashParams.get('type') === 'recovery') {
+          setRecoveryError(
+            `${readableErr} Request a fresh password reset link and open it in this same browser.`
+          );
+          setRecoveryOpen(true);
+        } else {
+          setAuthError(readableErr);
+        }
+      }
+    }
+
     supabase.auth
       .getSession()
       .then(({ data }) => applySessionUser(data.session?.user ?? null))
@@ -411,6 +430,7 @@ export default function App() {
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
+        setRecoveryError('');
         setRecoveryOpen(true);
       }
       if (typeof window !== 'undefined' && window.location.search.includes('auth_action=reset_password') && session?.user) {
@@ -464,6 +484,13 @@ export default function App() {
     }
     if (lower.includes('rate limit') || lower.includes('too many requests')) {
       return 'Too many attempts detected. Please wait a minute before trying again.';
+    }
+    if (lower.includes('auth session missing') || lower.includes('session_not_found')) {
+      return (
+        'Your sign-in or password reset session is missing or has expired. ' +
+        'Request a fresh reset link and open it in this same browser (or sign in again). ' +
+        'Also confirm your site URL is listed under Supabase Dashboard → Authentication → URL Configuration → Redirect URLs.'
+      );
     }
     return rawMsg;
   };
@@ -850,12 +877,16 @@ export default function App() {
     }
     setRecoveryBusy(true);
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        throw new Error('Auth session missing!');
+      }
       const { error } = await supabase.auth.updateUser({ password: recoveryPassword });
       if (error) throw error;
       setRecoveryNotice('Your new password has been saved.');
       setRecoveryPassword('');
       setRecoveryConfirm('');
-      if (typeof window !== 'undefined' && window.location.search.includes('auth_action=')) {
+      if (typeof window !== 'undefined' && (window.location.search.includes('auth_action=') || window.location.hash.includes('type=recovery'))) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
       setTimeout(() => {

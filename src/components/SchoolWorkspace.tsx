@@ -1453,12 +1453,22 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     }
     setPasswordBusy(true);
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setPasswordError('Your session has expired. Please sign out and sign in again before changing your password.');
+        return;
+      }
       const { error } = await supabase.auth.updateUser({
         password: newPassword,
         data: { mustChangePassword: false },
       });
       if (error) {
-        setPasswordError(error.message);
+        const lower = error.message.toLowerCase();
+        setPasswordError(
+          lower.includes('auth session missing')
+            ? 'Your session has expired. Please sign out and sign in again before changing your password.'
+            : error.message
+        );
         return;
       }
       setMustChangePassword(false);
@@ -1466,7 +1476,12 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       setNewPassword('');
       setConfirmPassword('');
     } catch (err) {
-      setPasswordError(err instanceof Error ? err.message : 'Unable to update password.');
+      const rawMsg = err instanceof Error ? err.message : 'Unable to update password.';
+      setPasswordError(
+        rawMsg.toLowerCase().includes('auth session missing')
+          ? 'Your session has expired. Please sign out and sign in again before changing your password.'
+          : rawMsg
+      );
     } finally {
       setPasswordBusy(false);
     }
