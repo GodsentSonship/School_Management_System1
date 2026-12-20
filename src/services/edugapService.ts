@@ -3237,6 +3237,32 @@ export async function suspendOrReactivateSchool(params: {
   }
 }
 
+export async function deleteSchoolByAdmin(params: {
+  schoolId: string;
+  confirmText: string;
+}): Promise<{ deletedSchoolId: string; deletedSchoolName: string }> {
+  const res = await authenticatedFetch(
+    `/api/admin/schools/${encodeURIComponent(params.schoolId)}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmText: params.confirmText }),
+    }
+  );
+  const payload = (await parseJsonResponse(res)) as {
+    ok?: boolean;
+    deletedSchoolId?: string;
+    deletedSchoolName?: string;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to delete school.');
+  }
+  return {
+    deletedSchoolId: payload.deletedSchoolId || params.schoolId,
+    deletedSchoolName: payload.deletedSchoolName || '',
+  };
+}
+
 export async function fetchPlatformAggregateCounts(_schools: School[]): Promise<{
   totalAdmins: number;
   totalStaff: number;

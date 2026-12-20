@@ -47,6 +47,7 @@ import {
   approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
   createPortalInvite,
+  deleteSchoolByAdmin,
   DEFAULT_PRIVACY_POLICY_TEXT,
   DEFAULT_PRIVACY_POLICY_TITLE,
   DEFAULT_SMS_TOPUP_PACKAGES,
@@ -178,6 +179,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [smsLimitInput, setSmsLimitInput] = useState('100');
   const [smsCreditsInput, setSmsCreditsInput] = useState('100');
   const [savingSmsQuota, setSavingSmsQuota] = useState(false);
+
+  // Permanent school deletion modal (System Owner only)
+  const [deleteModalSchool, setDeleteModalSchool] = useState<School | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deletingSchool, setDeletingSchool] = useState(false);
 
   // Platform Owner single SMS API Key + Platform Billing Gateways state
   const [platformGwStatus, setPlatformGwStatus] = useState<PlatformGatewaySettingsStatus | null>(null);
@@ -328,6 +335,40 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     });
     setStatusMessage(`${nextStatus === 'suspended' ? 'Suspended' : 'Reactivated'} ${school.name}.`);
     await loadData();
+  };
+
+  const handleConfirmDeleteSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteModalSchool) return;
+    setDeleteError('');
+    const trimmed = deleteConfirmInput.trim();
+    const matches =
+      trimmed.toLowerCase() === deleteModalSchool.name.trim().toLowerCase() ||
+      trimmed.toLowerCase() === deleteModalSchool.schoolCode.trim().toLowerCase();
+    if (!matches) {
+      setDeleteError(
+        `Please type "${deleteModalSchool.name}" or "${deleteModalSchool.schoolCode}" to confirm permanent deletion.`
+      );
+      return;
+    }
+    setDeletingSchool(true);
+    try {
+      const deletedName = deleteModalSchool.name;
+      const deletedCode = deleteModalSchool.schoolCode;
+      await deleteSchoolByAdmin({
+        schoolId: deleteModalSchool.id,
+        confirmText: trimmed,
+      });
+      setDeleteModalSchool(null);
+      setDeleteConfirmInput('');
+      setDeleteError('');
+      setStatusMessage(`Permanently deleted ${deletedName} (${deletedCode}) and all its school records.`);
+      await loadData();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete school.');
+    } finally {
+      setDeletingSchool(false);
+    }
   };
 
   const handleApproveApplication = async (app: SchoolApplication) => {
@@ -1039,6 +1080,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               <PauseCircle className="h-3.5 w-3.5 text-amber-600" /> Suspend
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                            onClick={() => {
+                              setDeleteModalSchool(s);
+                              setDeleteConfirmInput('');
+                              setDeleteError('');
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -2468,6 +2521,81 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </Button>
               <Button type="submit" disabled={savingSmsQuota}>
                 {savingSmsQuota ? 'Saving...' : 'Save SMS Quota'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Permanent School Deletion Confirmation Modal (System Owner Only) */}
+      <Modal
+        open={Boolean(deleteModalSchool)}
+        onClose={() => {
+          if (deletingSchool) return;
+          setDeleteModalSchool(null);
+          setDeleteConfirmInput('');
+          setDeleteError('');
+        }}
+        title={`Delete School · ${deleteModalSchool?.name || ''}`}
+        subtitle="Permanent action — removes this school tenant and all of its students, staff, classes, fees, and records"
+        maxWidth="max-w-md"
+      >
+        {deleteModalSchool && (
+          <form onSubmit={handleConfirmDeleteSchool} className="space-y-4 text-xs">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200 space-y-1">
+              <div className="font-semibold">This cannot be undone.</div>
+              <p className="leading-relaxed">
+                Deleting <strong>{deleteModalSchool.name}</strong> (
+                <code className="font-mono">{deleteModalSchool.schoolCode}</code>) permanently removes
+                its tenant workspace, memberships, invites, students, invoices, payments, marks, and SMS logs.
+                Other schools and your System Owner account are not affected.
+              </p>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">
+                Type <strong>{deleteModalSchool.name}</strong> or{' '}
+                <code className="font-mono">{deleteModalSchool.schoolCode}</code> to confirm
+              </label>
+              <Input
+                required
+                autoComplete="off"
+                placeholder={deleteModalSchool.schoolCode}
+                value={deleteConfirmInput}
+                onChange={(e) => {
+                  setDeleteConfirmInput(e.target.value);
+                  if (deleteError) setDeleteError('');
+                }}
+              />
+            </div>
+            {deleteError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deletingSchool}
+                onClick={() => {
+                  setDeleteModalSchool(null);
+                  setDeleteConfirmInput('');
+                  setDeleteError('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  deletingSchool ||
+                  (deleteConfirmInput.trim().toLowerCase() !== deleteModalSchool.name.trim().toLowerCase() &&
+                    deleteConfirmInput.trim().toLowerCase() !== deleteModalSchool.schoolCode.trim().toLowerCase())
+                }
+                className="bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deletingSchool ? 'Deleting...' : 'Permanently Delete School'}
               </Button>
             </div>
           </form>
