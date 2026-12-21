@@ -33,6 +33,7 @@ import { SuperAdminPortal } from './components/SuperAdminPortal';
 import { SchoolWorkspace } from './components/SchoolWorkspace';
 import { StaffJoinPage } from './components/StaffJoinPage';
 import { OwnerLoginPage } from './components/OwnerLoginPage';
+import { SchoolPortalLoginPage } from './components/SchoolPortalLoginPage';
 import {
   PortalAuthModal,
   type PortalAuthSubmitOpts,
@@ -48,6 +49,12 @@ type AppView = 'landing' | 'onboarding' | 'super_admin' | 'school_workspace';
 function parseJoinTokenFromPath(): string {
   if (typeof window === 'undefined') return '';
   const m = window.location.pathname.match(/^\/join-school\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function parseSchoolSlugFromPath(): string {
+  if (typeof window === 'undefined') return '';
+  const m = window.location.pathname.match(/^\/school\/([^/?#]+)/);
   return m ? decodeURIComponent(m[1]) : '';
 }
 
@@ -135,10 +142,12 @@ export default function App() {
 
   // Routing / invite / owner portal / password recovery state
   const [joinToken, setJoinToken] = useState<string>(parseJoinTokenFromPath);
+  const [schoolPortalSlug, setSchoolPortalSlug] = useState<string>(parseSchoolSlugFromPath);
   const [isOwnerRoute, setIsOwnerRoute] = useState<boolean>(parseOwnerLoginFromPath);
   const [activateAdminMode, setActivateAdminMode] = useState(false);
   const [pendingInviteId, setPendingInviteId] = useState('');
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalRegistrationMode, setAuthModalRegistrationMode] = useState(false);
   const [authModalRole, setAuthModalRole] = useState<PortalLoginRole>('Owner');
   const [authModalLoading, setAuthModalLoading] = useState(false);
   const [authModalError, setAuthModalError] = useState('');
@@ -152,6 +161,7 @@ export default function App() {
     'selectedRole' | 'inviteCode' | 'intent' | 'parentVerification'
   > | null>(null);
   const [patronageModalTrigger, setPatronageModalTrigger] = useState(0);
+  const [openApplyTrigger, setOpenApplyTrigger] = useState(0);
 
   // Supabase Password Recovery Modal
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -194,6 +204,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
       setJoinToken(parseJoinTokenFromPath());
+      setSchoolPortalSlug(parseSchoolSlugFromPath());
       setIsOwnerRoute(parseOwnerLoginFromPath());
     };
     window.addEventListener('popstate', onPopState);
@@ -205,6 +216,18 @@ export default function App() {
     const tokenInPath = parseJoinTokenFromPath();
     if (tokenInPath) {
       setJoinToken(tokenInPath);
+      return;
+    }
+    const slugInPath = parseSchoolSlugFromPath();
+    if (slugInPath) {
+      setSchoolPortalSlug(slugInPath);
+      const sp = new URLSearchParams(window.location.search);
+      const inv = sp.get('invite');
+      if (inv) {
+        const cleaned = extractInviteCode(inv);
+        if (cleaned) setPendingInviteId(cleaned);
+      }
+      if (sp.get('activate') === 'admin') setActivateAdminMode(true);
       return;
     }
     if (parseOwnerLoginFromPath()) {
@@ -232,6 +255,7 @@ export default function App() {
         } else if (roleParam) {
           setAuthModalRole('Teacher');
         }
+        setAuthModalRegistrationMode(false);
         setAuthModalOpen(true);
       }
     }
@@ -293,11 +317,15 @@ export default function App() {
       if (preferredSchoolId) {
         chosenSchool = schoolsList.find((s) => s.id === preferredSchoolId) || null;
       }
-      if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform') {
-        chosenSchool = schoolsList.find((s) => s.id === userProf.schoolId) || null;
-      }
-      if (!chosenSchool && schoolsList.length > 0) {
-        chosenSchool = schoolsList[0];
+      // System Owner MUST NEVER be automatically placed into any school's portal.
+      // Owner enters a school portal only after explicitly clicking a button for that school.
+      if (!isSuper) {
+        if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform') {
+          chosenSchool = schoolsList.find((s) => s.id === userProf.schoolId) || null;
+        }
+        if (!chosenSchool && schoolsList.length > 0) {
+          chosenSchool = schoolsList[0];
+        }
       }
 
       if (chosenSchool) {
@@ -323,10 +351,15 @@ export default function App() {
           setSetupWarning('');
           setProfile(cached.userProf);
           setAccessibleSchools(cached.schoolsList || []);
-          setActiveSchool(cached.chosenSchool || null);
-          setActiveMember(cached.member || null);
-          if (cached.chosenSchool) {
-            setView('school_workspace');
+          if (cached.isSuper) {
+            setActiveSchool(null);
+            setActiveMember(null);
+          } else {
+            setActiveSchool(cached.chosenSchool || null);
+            setActiveMember(cached.member || null);
+            if (cached.chosenSchool) {
+              setView('school_workspace');
+            }
           }
           return cached;
         }
@@ -489,7 +522,17 @@ export default function App() {
     setAuthError('');
     setAuthModalError('');
     setAuthModalNotice('');
+    setAuthModalRegistrationMode(false);
     setAuthModalRole(role || 'Owner');
+    setAuthModalOpen(true);
+  };
+
+  const handleOpenRegistrationAuth = () => {
+    setAuthError('');
+    setAuthModalError('');
+    setAuthModalNotice('');
+    setAuthModalRegistrationMode(true);
+    setAuthModalRole('School Administrator');
     setAuthModalOpen(true);
   };
 
@@ -525,6 +568,20 @@ export default function App() {
     sbUser: User,
     opts: Pick<PortalAuthSubmitOpts, 'selectedRole' | 'inviteCode' | 'intent' | 'parentVerification'>
   ) => {
+    if (opts.intent === 'register_school') {
+      await syncUserProfile({
+        uid: sbUser.id,
+        email: sbUser.email || '',
+        displayName: getUserDisplayName(sbUser),
+      });
+      await hydrateUserSession(sbUser);
+      setAuthModalRegistrationMode(false);
+      setAuthModalOpen(false);
+      setView('landing');
+      setOpenApplyTrigger((c) => c + 1);
+      return;
+    }
+
     if (opts.intent === 'claim_invite' && opts.inviteCode) {
       const cleanCode = extractInviteCode(opts.inviteCode);
       await syncUserProfile({
@@ -605,9 +662,13 @@ export default function App() {
       return;
     }
 
-    if (opts.selectedRole !== 'Owner' && (opts.intent !== 'claim_invite' || !opts.inviteCode)) {
+    if (
+      opts.intent !== 'register_school' &&
+      opts.selectedRole !== 'Owner' &&
+      (opts.intent !== 'claim_invite' || !opts.inviteCode)
+    ) {
       setAuthModalError(
-        'School Administrators, Teachers, and Parents can only sign in using the personal link sent to their Email and SMS.'
+        'School Administrators, Teachers, and Parents can only sign in using their school portal link sent via Email and SMS.'
       );
       return;
     }
@@ -657,7 +718,7 @@ export default function App() {
       }
 
       if (opts.emailMode === 'signup') {
-        if (opts.selectedRole === 'Owner') {
+        if (opts.intent !== 'register_school' && opts.selectedRole === 'Owner') {
           const gate = await checkOwnerInitAllowed(cleanEmail);
           if (!gate.allowed) {
             setAuthModalError(
@@ -899,7 +960,10 @@ export default function App() {
     const isSuper =
       (user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
       profile?.role === 'Platform Super Admin';
-    if (isSuper && !activeSchool) {
+    if (isSuper) {
+      // Owner always enters the Platform Super Admin Console first — never auto-dropped into any school portal.
+      setActiveSchool(null);
+      setActiveMember(null);
       verifyPlatformOwnerSession()
         .then(() => setView('super_admin'))
         .catch(() => {
@@ -1106,6 +1170,85 @@ export default function App() {
     );
   }
 
+  if (schoolPortalSlug) {
+    return (
+      <AppErrorBoundary>
+        <SchoolPortalLoginPage
+          schoolSlug={schoolPortalSlug}
+          user={user}
+          inviteCode={pendingInviteId}
+          onAuthenticated={async (sbUser, schoolMeta, invCode) => {
+            setUser(sbUser);
+            if (invCode) {
+              await syncUserProfile({
+                uid: sbUser.id,
+                email: sbUser.email || '',
+                displayName: getUserDisplayName(sbUser),
+              });
+              const claimed = await claimPortalInvite({
+                inviteId: extractInviteCode(invCode),
+                uid: sbUser.id,
+                email: sbUser.email || '',
+                displayName: getUserDisplayName(sbUser) || 'Portal User',
+              });
+              setPendingInviteId('');
+              const hydrated = await hydrateUserSession(sbUser, claimed.invite.schoolId);
+              if (claimed.school) setActiveSchool(claimed.school);
+              setActiveMember(claimed.member);
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+              }
+              setSchoolPortalSlug('');
+              setView('school_workspace');
+              void hydrated;
+              return;
+            }
+
+            const hydrated = await hydrateUserSession(sbUser, schoolMeta.id);
+            const targetSchool = hydrated.schoolsList.find((s) => s.id === schoolMeta.id) || (await getSchoolById(schoolMeta.id));
+            const belongsToSchool =
+              hydrated.isSuper ||
+              (targetSchool && targetSchool.ownerUid === sbUser.id) ||
+              hydrated.userProf.schoolId === schoolMeta.id ||
+              Boolean(hydrated.member && hydrated.member.schoolId === schoolMeta.id);
+
+            if (!belongsToSchool || !targetSchool) {
+              setActiveSchool(null);
+              setActiveMember(null);
+              throw new Error(
+                `Your account (${sbUser.email}) is not registered as a member of ${schoolMeta.name}. Sign in with the email you used when registering this school.`
+              );
+            }
+
+            if (!hydrated.isSuper && isSchoolPlanExpired(targetSchool)) {
+              await supabase.auth.signOut().catch(() => {});
+              setUser(null);
+              const expErr = new Error('Your subscription is expired. Reactivate your plan to log in again.') as Error & { code?: string };
+              expErr.code = 'SUBSCRIPTION_EXPIRED';
+              throw expErr;
+            }
+
+            setActiveSchool(targetSchool);
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+            }
+            setSchoolPortalSlug('');
+            setView('school_workspace');
+          }}
+          onExitHome={() => {
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+            }
+            setSchoolPortalSlug('');
+            setView('landing');
+          }}
+          onSignOut={handleSignOut}
+        />
+        <OfflineIndicator />
+      </AppErrorBoundary>
+    );
+  }
+
   return (
     <AppErrorBoundary>
       {authError && (
@@ -1128,13 +1271,16 @@ export default function App() {
           announcements={announcements}
           isSignedIn={Boolean(user && isEmailConfirmed(user))}
           userEmail={user?.email}
+          userName={getUserDisplayName(user)}
           userUid={user?.id}
           pendingInviteId={pendingInviteId}
           ownerAccountExists={ownerAccountExists}
           darkMode={darkMode}
           patronageModalTrigger={patronageModalTrigger}
+          openApplyTrigger={openApplyTrigger}
           onToggleDark={() => setDarkMode(!darkMode)}
           onSignIn={handleOpenAuthModal}
+          onRequireRegistrationAuth={handleOpenRegistrationAuth}
           onEnterWorkspace={handleEnterWorkspace}
           onStartRegistration={(plan, opts) => {
             if (plan) setPreselectedPlan(plan);
@@ -1143,7 +1289,7 @@ export default function App() {
             if (user && isEmailConfirmed(user)) {
               setView('onboarding');
             } else {
-              handleOpenAuthModal('School Administrator');
+              handleOpenRegistrationAuth();
             }
           }}
         />
@@ -1159,11 +1305,25 @@ export default function App() {
           initialPlan={preselectedPlan}
           initialModules={preselectedModules}
           initialStudentCount={preselectedStudents}
-          onCancel={() => setView(activeSchool ? 'school_workspace' : isSuperAdmin ? 'super_admin' : 'landing')}
+          onCancel={() => {
+            if (isSuperAdmin) {
+              setActiveSchool(null);
+              setView('super_admin');
+            } else {
+              setView(activeSchool ? 'school_workspace' : 'landing');
+            }
+          }}
           onComplete={(newSchool) => {
             setAccessibleSchools((prev) => [newSchool, ...prev]);
-            setActiveSchool(newSchool);
-            setView('school_workspace');
+            if (isSuperAdmin) {
+              // System Owner must explicitly click "Enter Portal" to enter a school
+              setActiveSchool(null);
+              setActiveMember(null);
+              setView('super_admin');
+            } else {
+              setActiveSchool(newSchool);
+              setView('school_workspace');
+            }
           }}
         />
       )}
@@ -1185,11 +1345,6 @@ export default function App() {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {activeSchool && (
-                  <Button size="sm" variant="outline" onClick={() => setView('school_workspace')}>
-                    Open {activeSchool.schoolCode}
-                  </Button>
-                )}
                 <Button size="sm" variant="outline" onClick={() => setDarkMode(!darkMode)}>
                   {darkMode ? 'Light' : 'Dark'}
                 </Button>
@@ -1392,10 +1547,12 @@ export default function App() {
         open={authModalOpen}
         onClose={() => {
           setAuthModalOpen(false);
+          setAuthModalRegistrationMode(false);
           setExpiredLoginInfo(null);
         }}
         initialRole={authModalRole}
         pendingInviteId={pendingInviteId}
+        registrationMode={authModalRegistrationMode}
         isSignedIn={Boolean(user)}
         isEmailVerified={isEmailConfirmed(user)}
         signedInEmail={user?.email || pendingVerificationEmail}

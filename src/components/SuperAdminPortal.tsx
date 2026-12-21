@@ -143,6 +143,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     activationUrl: string;
     activationCode: string;
     temporaryPassword?: string;
+    accountStatus?: string;
     smsStatus: string;
     emailStatus?: string;
   } | null>(null);
@@ -495,16 +496,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         activationUrl: res.activationUrl,
         activationCode: res.activationCode,
         temporaryPassword: res.temporaryPassword,
+        accountStatus: res.accountStatus,
         smsStatus: res.smsResult.status,
         emailStatus: res.emailStatus,
       });
       setReviewingApp(null);
+      const isExistingSignup = res.accountStatus === 'existing_signup';
       setStatusMessage(
         res.smsResult.status === 'delivered'
-          ? `Approved ${res.school.name} (${res.school.schoolCode}). Login link and temporary password sent via SMS.`
+          ? isExistingSignup
+            ? `Approved ${res.school.name} (${res.school.schoolCode}). School portal link sent via SMS — user signs in with their signup email and password.`
+            : `Approved ${res.school.name} (${res.school.schoolCode}). School portal link and temporary password sent via SMS.`
           : `Approved ${res.school.name} (${res.school.schoolCode}). SMS status: ${res.smsResult.status}${
               res.smsResult.error ? ` (${res.smsResult.error})` : ''
-            }. Copy the link and temporary password below to share manually if needed.`
+            }. Copy the school portal link below to share manually if needed.`
       );
       await loadData();
     } catch (err) {
@@ -1034,28 +1039,36 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Input readOnly value={approvedResult.activationUrl} className="font-mono text-[11px] h-8 flex-1 min-w-0 w-full sm:min-w-[240px]" />
             <Button size="sm" variant="outline" onClick={() => navigator.clipboard?.writeText(approvedResult.activationUrl)}>
-              <Copy className="h-3.5 w-3.5" /> Copy Admin Link
+              <Copy className="h-3.5 w-3.5" /> Copy School Portal Link
             </Button>
           </div>
-          {approvedResult.temporaryPassword && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="font-semibold text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
-              <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 font-mono font-bold">
-                {approvedResult.temporaryPassword}
-              </code>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => navigator.clipboard?.writeText(approvedResult.temporaryPassword || '')}
-              >
-                <Copy className="h-3.5 w-3.5" /> Copy Password
-              </Button>
+          {approvedResult.accountStatus === 'existing_signup' ? (
+            <div className="text-[11px] text-emerald-900 dark:text-emerald-200">
+              Linked to applicant&apos;s existing signup account — they will sign in at the link above using the email and password they signed up with. · Delivery: <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
             </div>
+          ) : (
+            <>
+              {approvedResult.temporaryPassword && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="font-semibold text-emerald-950 dark:text-emerald-200">Temporary Password:</span>
+                  <code className="rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-2 py-0.5 font-mono font-bold">
+                    {approvedResult.temporaryPassword}
+                  </code>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => navigator.clipboard?.writeText(approvedResult.temporaryPassword || '')}
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Copy Password
+                  </Button>
+                </div>
+              )}
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Delivery:{' '}
+                <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
+              </div>
+            </>
           )}
-          <div className="text-[11px] text-slate-600 dark:text-slate-300">
-            One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Delivery:{' '}
-            <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
-          </div>
         </Card>
       )}
 

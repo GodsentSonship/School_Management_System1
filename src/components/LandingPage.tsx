@@ -61,13 +61,16 @@ interface LandingPageProps {
   announcements?: { id: string; title: string; body: string; createdAt: string }[];
   isSignedIn: boolean;
   userEmail?: string | null;
+  userName?: string | null;
   userUid?: string | null;
   pendingInviteId?: string;
   ownerAccountExists?: boolean;
   darkMode: boolean;
   patronageModalTrigger?: number;
+  openApplyTrigger?: number;
   onToggleDark: () => void;
   onSignIn: (role?: PortalLoginRole) => void;
+  onRequireRegistrationAuth?: () => void;
   onEnterWorkspace: () => void;
   onStartRegistration: (
     preselectedPlan?: SubscriptionPlanConfig['id'],
@@ -81,13 +84,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   announcements = [],
   isSignedIn,
   userEmail,
+  userName,
   userUid,
   pendingInviteId,
   ownerAccountExists = false,
   darkMode,
   patronageModalTrigger = 0,
+  openApplyTrigger = 0,
   onToggleDark,
   onSignIn,
+  onRequireRegistrationAuth,
   onEnterWorkspace,
   onStartRegistration,
 }) => {
@@ -248,7 +254,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     if (userEmail && !inquiryForm.email) {
       setInquiryForm((prev) => ({ ...prev, email: userEmail }));
     }
-  }, [userEmail]);
+    if (userEmail) {
+      setApplyForm((prev) => ({
+        ...prev,
+        proposedAdminEmail: prev.proposedAdminEmail || userEmail,
+        proposedAdminName: prev.proposedAdminName || userName || '',
+      }));
+    }
+  }, [userEmail, userName]);
+
+  React.useEffect(() => {
+    if (openApplyTrigger > 0 && isSignedIn) {
+      setApplyError('');
+      setSubmittedRef(null);
+      setMobileMenuOpen(false);
+      setApplyOpen(true);
+    }
+  }, [openApplyTrigger, isSignedIn]);
 
   const openInquiryWithPlan = (planId: SubscriptionPlanId = 'CUSTOM') => {
     setInquirySuccess('');
@@ -345,13 +367,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </header>
 
         <main className="mx-auto max-w-5xl px-6 py-8 space-y-6">
-          <div className="border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="border-b border-slate-200 pb-4 dark:border-slate-800 space-y-2">
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
               Register Your School on EDUGAP
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              Submit your institution&apos;s official application for Platform Owner review, SMS Sender ID provisioning, and isolated multi-tenant activation.
+            <p className="text-xs sm:text-sm text-slate-500">
+              Submit your institution&apos;s official application for Platform Owner review. After approval, you will receive an SMS with a link bearing your school&apos;s name to sign in using your signup email and password.
             </p>
+            {userEmail && (
+              <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                <span>
+                  Signed in as <strong>{userName ? `${userName} (${userEmail})` : userEmail}</strong> — this account will be linked to your school upon approval.
+                </span>
+              </div>
+            )}
           </div>
 
           {submittedRef ? (
@@ -504,7 +534,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
                   <h2 className="text-base font-bold text-slate-950 dark:text-white">03. School Leadership &amp; Primary System Administrator</h2>
                   <p className="text-xs text-slate-500">
-                    The proposed School Administrator will receive a login link and temporary password via SMS upon approval.
+                    After approval, you will receive an SMS with a portal link bearing your school&apos;s name to sign in with the email and password you signed up with.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -808,9 +838,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const tickerDurationSec = Math.max(36, tickerUpdates.length * 22);
 
   const openSchoolRegistration = () => {
+    setMobileMenuOpen(false);
+    if (!isSignedIn) {
+      onRequireRegistrationAuth?.();
+      return;
+    }
     setApplyError('');
     setSubmittedRef(null);
-    setMobileMenuOpen(false);
     setApplyOpen(true);
   };
 

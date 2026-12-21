@@ -1065,6 +1065,7 @@ export async function sendSchoolSmsDispatch(params: {
 // ============================================================
 
 export type ProvisionAccountStatus =
+  | 'existing_signup'
   | 'created_with_temp_password'
   | 'updated_unactivated_with_temp_password'
   | 'existing_active_account'
@@ -3151,9 +3152,8 @@ export async function submitSchoolApplication(params: {
     throw new Error('You must accept the EDUGAP Terms and Conditions to submit an application.');
   }
 
-  const res = await fetch(buildApiUrl('/api/applications/submit'), {
+  const res = await authenticatedFetch('/api/applications/submit', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       schoolName: params.schoolName.trim(),
       logoUrl: params.logoUrl || '',
@@ -3255,6 +3255,7 @@ export async function approveSchoolApplication(params: {
 }): Promise<{
   school: School;
   inviteId: string;
+  portalSlug?: string;
   activationUrl: string;
   activationCode: string;
   temporaryPassword?: string;
@@ -3270,6 +3271,7 @@ export async function approveSchoolApplication(params: {
   const payload = await parseJsonResponse(res) as {
     school?: School;
     inviteId?: string;
+    portalSlug?: string;
     activationCode?: string;
     activationLink?: string;
     temporaryPassword?: string;
@@ -3287,6 +3289,7 @@ export async function approveSchoolApplication(params: {
   return {
     school: payload.school,
     inviteId: payload.inviteId,
+    portalSlug: payload.portalSlug,
     activationUrl: payload.activationLink || '',
     activationCode: payload.activationCode || '',
     temporaryPassword: payload.temporaryPassword,
@@ -3298,6 +3301,37 @@ export async function approveSchoolApplication(params: {
     emailStatus: payload.emailStatus,
     emailDetail: payload.emailDetail,
   };
+}
+
+export interface PublicSchoolPortalMeta {
+  id: string;
+  name: string;
+  schoolCode: string;
+  portalSlug: string;
+  logoUrl?: string;
+  schoolType?: string;
+  country?: string;
+  region?: string;
+  town?: string;
+  primaryColor?: string;
+  approved: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+  subscriptionExpired?: boolean;
+  expiredAt?: string;
+}
+
+export async function getPublicSchoolPortalMeta(slug: string): Promise<PublicSchoolPortalMeta | null> {
+  const clean = slug.trim().toLowerCase();
+  if (!clean) return null;
+  const res = await fetch(buildApiUrl(`/api/public/school-portal/${encodeURIComponent(clean)}`));
+  if (res.status === 404) return null;
+  const payload = await parseJsonResponse(res, '/api/public/school-portal') as PublicSchoolPortalMeta & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(payload.error || 'Unable to load school portal details.');
+  }
+  return payload;
 }
 
 export async function updateSchoolApplicationStatus(params: {

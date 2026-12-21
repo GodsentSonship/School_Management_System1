@@ -245,6 +245,7 @@ export interface AcademicDepartmentConfig {
 export interface School {
   id: string;
   schoolCode: string;
+  portalSlug?: string;
   name: string;
   schoolType: SchoolType;
   registrationNumber: string;
@@ -1099,6 +1100,8 @@ export interface SchoolApplication {
   proposedAdminName: string;
   proposedAdminEmail: string;
   proposedAdminPhone: string;
+  applicantUid?: string;
+  applicantEmail?: string;
   studentCount: number;
   staffCount: number;
   additionalInfo?: string;
@@ -1129,6 +1132,7 @@ export interface PublicInviteMeta {
   schoolId: string;
   schoolName: string;
   schoolCode: string;
+  portalSlug?: string;
   logoUrl?: string;
   role: string;
   inviteType: 'direct' | 'staff_join_link';

@@ -1939,13 +1939,92 @@ export function registerSupabaseRoutes(
   // In-memory rate limit bucket for public school registration submissions
   const appSubmitRateMap = new Map<string, number[]>();
 
-  // Public school registration submission (creates application, sends applicant SMS & emails System Owner)
-  app.post('/api/applications/submit', async (req, res) => {
+  function slugifySchoolName(raw: string): string {
+    return String(raw || '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 56) || 'school';
+  }
+
+  async function resolveUniqueSchoolSlug(
+    adminClient: SupabaseClient,
+    schoolName: string,
+    schoolCode: string
+  ): Promise<string> {
+    const base = slugifySchoolName(schoolName);
+    const { data: allSch } = await adminClient.from('schools').select('id, school_code, name, data');
+    const used = new Set<string>();
+    for (const row of allSch || []) {
+      const r = row as { name?: string; school_code?: string; data?: Record<string, unknown> };
+      const existingSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
+      if (existingSlug) used.add(existingSlug);
+    }
+    if (!used.has(base)) return base;
+    const codeSuffix = slugifySchoolName(schoolCode).replace(/^sch-/, '');
+    const withCode = `${base}-${codeSuffix || crypto.randomBytes(2).toString('hex')}`;
+    if (!used.has(withCode)) return withCode;
+    return `${base}-${crypto.randomBytes(2).toString('hex')}`;
+  }
+
+  // Public school portal lookup by school-name slug (safe non-sensitive branding metadata only)
+  app.get('/api/public/school-portal/:slug', async (req, res) => {
     const adminRes = getSupabaseAdminClient();
     if (!adminRes.ok || !adminRes.client) {
       return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
     }
-    const adminClient = adminRes.client;
+    const rawSlug = slugifySchoolName(String(req.params.slug || ''));
+    if (!rawSlug || rawSlug.length < 2) {
+      return res.status(400).json({ error: 'Invalid school portal link.' });
+    }
+    try {
+      const { data: rows, error } = await adminRes.client
+        .from('schools')
+        .select('id, school_code, name, school_type, approved, subscription_status, data');
+      if (error) throw error;
+
+      const matched = (rows || []).find((row) => {
+        const r = row as { name?: string; school_code?: string; data?: Record<string, unknown> };
+        const storedSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
+        if (storedSlug && storedSlug === rawSlug) return true;
+        if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
+        if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
+        return false;
+      }) as Record<string, unknown> | undefined;
+
+      if (!matched) {
+        return res.status(404).json({ error: 'School portal not found. Please check the link sent to your SMS.' });
+      }
+      const d = (matched.data && typeof matched.data === 'object' ? matched.data : {}) as Record<string, unknown>;
+      const expired = isSchoolSubscriptionExpired(matched);
+      return res.json({
+        id: String(matched.id),
+        name: String(matched.name || d.name || ''),
+        schoolCode: String(matched.school_code || d.schoolCode || ''),
+        portalSlug: String(d.portalSlug || slugifySchoolName(String(matched.name || ''))),
+        logoUrl: String(d.logoUrl || ''),
+        schoolType: String(matched.school_type || d.schoolType || ''),
+        country: String(d.country || 'Ghana'),
+        region: String(d.region || ''),
+        town: String(d.town || ''),
+        primaryColor: String(d.primaryColor || '#064e3b'),
+        approved: matched.approved === true,
+        subscriptionStatus: String(matched.subscription_status || d.subscriptionStatus || 'active'),
+        subscriptionExpired: expired,
+        expiredAt: getSchoolExpiryString(matched) || undefined,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load school portal.' });
+    }
+  });
+
+  // Authenticated school registration submission (users must sign up first before registering a school)
+  app.post('/api/applications/submit', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const { user: applicantUser, adminClient } = ctx;
 
     const ipKey = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || 'unknown')
       .split(',')[0]
@@ -1973,8 +2052,14 @@ export function registerSupabaseRoutes(
     const officialEmail = String(b.officialEmail || '').trim().toLowerCase();
     const phone = String(b.phone || '').trim();
     const headteacherName = String(b.headteacherName || '').trim();
-    const proposedAdminName = String(b.proposedAdminName || '').trim();
-    const proposedAdminEmail = String(b.proposedAdminEmail || '').trim().toLowerCase();
+    const applicantEmail = String(applicantUser.email || '').trim().toLowerCase();
+    const proposedAdminName = String(
+      b.proposedAdminName ||
+        (applicantUser.user_metadata?.displayName as string | undefined) ||
+        applicantEmail.split('@')[0] ||
+        ''
+    ).trim();
+    const proposedAdminEmail = String(b.proposedAdminEmail || applicantEmail).trim().toLowerCase();
     const proposedAdminPhone = String(b.proposedAdminPhone || '').trim();
 
     if (!schoolName || schoolName.length < 2) {
@@ -2016,6 +2101,8 @@ export function registerSupabaseRoutes(
       proposedAdminName,
       proposedAdminEmail,
       proposedAdminPhone,
+      applicantUid: applicantUser.id,
+      applicantEmail,
       studentCount: Math.max(0, Number(b.studentCount) || 0),
       staffCount: Math.max(0, Number(b.staffCount) || 0),
       additionalInfo: String(b.additionalInfo || '').trim().slice(0, 2000),
@@ -2046,8 +2133,8 @@ export function registerSupabaseRoutes(
 
       await adminClient.from('platform_activities').insert({
         id: genId('act'),
-        actor_uid: 'public',
-        actor_email: proposedAdminEmail,
+        actor_uid: applicantUser.id,
+        actor_email: applicantEmail || proposedAdminEmail,
         action: 'SCHOOL_APPLICATION_SUBMITTED',
         target_type: 'schoolApplication',
         target_id: referenceNumber,
@@ -3840,17 +3927,32 @@ export function registerSupabaseRoutes(
       const activationCode = crypto.randomBytes(3).toString('hex').toUpperCase();
       const trialEnds = new Date(Date.now() + 14 * 86400000).toISOString();
       const origin = getSafeOrigin(req);
-      const activationLink = `${origin}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent('School Administrator')}&activate=admin`;
+      const portalSlug = await resolveUniqueSchoolSlug(adminClient, String(appRow.school_name || ''), schoolCode);
+      const applicantUidRaw = String(appData.applicantUid || '').trim();
+      let existingSignupUser: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null = null;
+      if (applicantUidRaw) {
+        const { data: authLookup } = await adminClient.auth.admin.getUserById(applicantUidRaw).catch(() => ({ data: null }));
+        if (authLookup?.user?.id) {
+          existingSignupUser = authLookup.user;
+        }
+      }
+
+      const schoolPortalUrl = `${origin}/school/${portalSlug}`;
+      const activationLink = existingSignupUser
+        ? schoolPortalUrl
+        : `${schoolPortalUrl}?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent('School Administrator')}&activate=admin`;
       const plan = subscriptionPlan || 'STANDARD';
       const nowIso = new Date().toISOString();
+      const ownerUidForSchool = existingSignupUser ? existingSignupUser.id : user.id;
 
       const schoolData = {
         id: schoolId,
         schoolCode,
+        portalSlug,
         name: appRow.school_name,
         schoolType: String(appData.schoolType || 'Primary School'),
         registrationNumber: String(appData.registrationNumber || ''),
-        country: 'Ghana',
+        country: String(appData.country || 'Ghana'),
         region: String(appData.region || ''),
         district: String(appData.district || ''),
         town: String(appData.town || ''),
@@ -3873,7 +3975,7 @@ export function registerSupabaseRoutes(
         subscriptionExpiresAt: trialEnds,
         graceDays: 7,
         approved: true,
-        ownerUid: user.id,
+        ownerUid: ownerUidForSchool,
         enabledModules: ['dashboard', 'students', 'parents', 'academics', 'examinations', 'fees', 'accounting', 'sms', 'attendance', 'hr_payroll', 'reports', 'settings'],
         assessmentComponents: DEFAULT_ASSESSMENT_COMPONENTS,
         gradingScale: DEFAULT_GRADING_SCALE,
@@ -3900,7 +4002,7 @@ export function registerSupabaseRoutes(
           school_code: schoolCode,
           name: appRow.school_name,
           school_type: String(appData.schoolType || 'Primary School'),
-          owner_uid: user.id,
+          owner_uid: ownerUidForSchool,
           approved: true,
           subscription_plan: plan,
           subscription_status: 'active',
@@ -3928,16 +4030,19 @@ export function registerSupabaseRoutes(
         schoolId,
         schoolName: appRow.school_name,
         schoolCode,
+        portalSlug,
         role: 'School Administrator',
         targetName: String(appData.proposedAdminName || 'School Administrator'),
         targetPhone: String(appData.proposedAdminPhone || appData.phone || ''),
-        targetEmail: String(appRow.proposed_admin_email || ''),
+        targetEmail: String(existingSignupUser?.email || appRow.proposed_admin_email || ''),
         inviteType: 'direct',
         activationCode,
         expiresAt,
         maxUses: 1,
-        usageCount: 0,
-        status: 'pending',
+        usageCount: existingSignupUser ? 1 : 0,
+        status: existingSignupUser ? 'claimed' : 'pending',
+        claimedByUid: existingSignupUser?.id,
+        claimedByEmail: existingSignupUser?.email,
         createdByUid: user.id,
         createdAt: nowIso,
       };
@@ -3948,14 +4053,16 @@ export function registerSupabaseRoutes(
         school_id: schoolId,
         role: 'School Administrator',
         invite_type: 'direct',
-        status: 'pending',
+        status: existingSignupUser ? 'claimed' : 'pending',
         target_name: invitePayload.targetName,
         target_phone: invitePayload.targetPhone,
         target_email: invitePayload.targetEmail,
         activation_code: activationCode,
         expires_at: expiresAt,
         max_uses: 1,
-        usage_count: 0,
+        usage_count: existingSignupUser ? 1 : 0,
+        claimed_by_uid: existingSignupUser?.id || null,
+        claimed_by_email: existingSignupUser?.email || null,
         created_by_uid: user.id,
         data: invitePayload,
       });
@@ -3968,13 +4075,81 @@ export function registerSupabaseRoutes(
         school_code: schoolCode,
         logo_url: schoolData.logoUrl && schoolData.logoUrl.length <= 300000 ? schoolData.logoUrl : '',
         invite_type: 'direct',
-        status: 'pending',
+        status: existingSignupUser ? 'claimed' : 'pending',
         expires_at: expiresAt,
         max_uses: 1,
-        usage_count: 0,
+        usage_count: existingSignupUser ? 1 : 0,
         required_fields: [],
         default_role_hint: 'School Administrator',
       });
+
+      let adminProvision: { temporaryPassword?: string; accountStatus: string };
+      if (existingSignupUser) {
+        const applicantEmail = String(existingSignupUser.email || appRow.proposed_admin_email || '').trim().toLowerCase();
+        const applicantDisplayName = String(
+          invitePayload.targetName ||
+            (existingSignupUser.user_metadata?.displayName as string | undefined) ||
+            applicantEmail.split('@')[0] ||
+            'School Administrator'
+        );
+
+        const { data: existingProf } = await adminClient
+          .from('users_profile')
+          .select('role, school_id')
+          .eq('uid', existingSignupUser.id)
+          .maybeSingle();
+
+        const isOwnerSubmitting =
+          existingProf?.role === 'Platform Super Admin' ||
+          applicantEmail === getPlatformOwnerEmail();
+
+        if (!isOwnerSubmitting) {
+          await adminClient.from('users_profile').upsert({
+            uid: existingSignupUser.id,
+            email: applicantEmail,
+            display_name: applicantDisplayName,
+            role: 'School Administrator',
+            school_id: schoolId,
+            status: 'active',
+            updated_at: nowIso,
+          });
+        }
+
+        await adminClient.from('school_members').upsert(
+          {
+            school_id: schoolId,
+            uid: existingSignupUser.id,
+            email: applicantEmail,
+            display_name: applicantDisplayName,
+            role: 'School Administrator',
+            status: 'active',
+            invite_id: inviteId,
+            data: {
+              uid: existingSignupUser.id,
+              schoolId,
+              email: applicantEmail,
+              displayName: applicantDisplayName,
+              role: 'School Administrator',
+              status: 'active',
+              inviteId,
+              joinedAt: nowIso,
+            },
+          },
+          { onConflict: 'school_id,uid' }
+        );
+
+        adminProvision = { accountStatus: 'existing_signup' };
+      } else {
+        // Legacy applications submitted before signup requirement
+        adminProvision = await provisionStaffAuthWithTempPassword({
+          adminClient,
+          email: String(appRow.proposed_admin_email || ''),
+          displayName: invitePayload.targetName,
+          schoolId,
+          inviteId,
+          role: 'School Administrator',
+        });
+      }
 
       await adminClient
         .from('school_applications')
@@ -3987,6 +4162,8 @@ export function registerSupabaseRoutes(
             status: 'Approved',
             approvedSchoolId: schoolId,
             activationInviteId: inviteId,
+            portalSlug,
+            portalUrl: activationLink,
             reviewedByUid: user.id,
             reviewedAt: nowIso,
           },
@@ -3997,7 +4174,9 @@ export function registerSupabaseRoutes(
         .from('application_statuses')
         .update({
           status: 'Approved',
-          review_notes: `Approved as ${schoolCode}. School Administrator login link and temporary password sent via SMS.`,
+          review_notes: existingSignupUser
+            ? `Approved as ${schoolCode}. School portal link sent via SMS — sign in with your signup email and password.`
+            : `Approved as ${schoolCode}. School Administrator login link sent via SMS.`,
         })
         .eq('reference_number', appRow.reference_number);
 
@@ -4011,19 +4190,9 @@ export function registerSupabaseRoutes(
         summary: `Approved ${appRow.school_name} (${schoolCode}) from application ${appRow.reference_number}.`,
       });
 
-      const adminProvision = await provisionStaffAuthWithTempPassword({
-        adminClient,
-        email: String(appRow.proposed_admin_email || ''),
-        displayName: invitePayload.targetName,
-        schoolId,
-        inviteId,
-        role: 'School Administrator',
-      });
-
-      // School Administrator onboarding credentials are delivered via SMS instead of email
       const emailRes = {
         status: 'skipped' as const,
-        detail: 'School Administrator login link and temporary password are delivered via SMS instead of email.',
+        detail: 'School Administrator portal link is delivered via SMS.',
       };
 
       // Automatically submit the school's initial Sender ID to Arkesel in the background
@@ -4039,9 +4208,11 @@ export function registerSupabaseRoutes(
         new Promise((resolve) => setTimeout(resolve, 3000)),
       ]);
 
-      const smsMessage = adminProvision.temporaryPassword
-        ? `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Admin Login Link: ${activationLink} | Email: ${appRow.proposed_admin_email} | Temp Password: ${adminProvision.temporaryPassword} (Change password after login)`
-        : `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Activate School Admin portal: ${activationLink} Code: ${activationCode}`;
+      const smsMessage = existingSignupUser
+        ? `EDUGAP Approved: ${appRow.school_name} is now active! Sign in to your school portal using the email and password you signed up with: ${schoolPortalUrl}`
+        : adminProvision.temporaryPassword
+          ? `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Portal Login Link: ${activationLink} | Email: ${appRow.proposed_admin_email} | Temp Password: ${adminProvision.temporaryPassword} (Change password after login)`
+          : `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Activate School Admin portal: ${activationLink} Code: ${activationCode}`;
 
       const { data: latestSch } = await adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle();
       const latestSchData = (latestSch?.data && typeof latestSch.data === 'object' ? latestSch.data : {}) as Record<string, unknown>;
@@ -4060,6 +4231,7 @@ export function registerSupabaseRoutes(
       return res.json({
         school: mapSchoolRowToModel((latestSch || insertedSchool) as Record<string, unknown>),
         inviteId,
+        portalSlug,
         activationCode,
         activationLink,
         temporaryPassword: adminProvision.temporaryPassword,

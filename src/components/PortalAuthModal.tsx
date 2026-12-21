@@ -43,6 +43,7 @@ interface PortalAuthModalProps {
   onClose: () => void;
   initialRole?: PortalLoginRole;
   pendingInviteId?: string;
+  registrationMode?: boolean;
   isSignedIn: boolean;
   isEmailVerified?: boolean;
   signedInEmail?: string | null;
@@ -154,6 +155,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   onClose,
   initialRole = 'Owner',
   pendingInviteId = '',
+  registrationMode = false,
   isSignedIn,
   isEmailVerified = false,
   signedInEmail,
@@ -284,21 +286,39 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     }
   }, [initialRole, inviteMeta]);
 
-  // Single-owner lockout: if Owner is selected and an owner already exists, disallow Create Account mode
+  // Reset mode when opening in school registration signup mode
   useEffect(() => {
-    if (!inviteMeta && selectedRole === 'Owner' && ownerAccountExists !== false && emailMode === 'signup') {
+    if (open && registrationMode) {
+      setEmailMode('signup');
+    } else if (open && !registrationMode && !inviteMeta) {
       setEmailMode('signin');
     }
-  }, [inviteMeta, selectedRole, ownerAccountExists, emailMode]);
+  }, [open, registrationMode, inviteMeta]);
+
+  // Single-owner lockout: if Owner is selected and an owner already exists, disallow Create Account mode (unless registering a school)
+  useEffect(() => {
+    if (
+      !registrationMode &&
+      !inviteMeta &&
+      selectedRole === 'Owner' &&
+      ownerAccountExists !== false &&
+      emailMode === 'signup'
+    ) {
+      setEmailMode('signin');
+    }
+  }, [registrationMode, inviteMeta, selectedRole, ownerAccountExists, emailMode]);
 
   const validInviteToken = inviteMeta ? extractInviteCode(inviteInput) : '';
   const hasValidInvite = Boolean(inviteMeta && validInviteToken);
   const readyVerifiedSession = isSignedIn && isEmailVerified;
-  const allowCreateAccount = hasValidInvite
-    ? inviteMeta?.status === 'pending'
-    : ownerAccountExists === false;
+  const allowCreateAccount = registrationMode
+    ? true
+    : hasValidInvite
+      ? inviteMeta?.status === 'pending'
+      : ownerAccountExists === false;
 
   const isRoleActive = (role: PortalLoginRole): boolean => {
+    if (registrationMode) return false;
     if (hasValidInvite && inviteMeta) {
       return role === mapInviteHintToLoginRole(inviteMeta.role);
     }
@@ -306,6 +326,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   };
 
   const requiresParentVerification =
+    !registrationMode &&
     hasValidInvite &&
     (inviteMeta?.role === 'Parent' || selectedRole === 'Parent') &&
     inviteMeta?.status !== 'claimed';
@@ -319,15 +340,15 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     !readyVerifiedSession && emailMode === 'signup' && allowCreateAccount;
   const canSubmit =
     !inviteChecking &&
-    (hasValidInvite || selectedRole === 'Owner') &&
+    (registrationMode || hasValidInvite || selectedRole === 'Owner') &&
     parentVerificationComplete &&
     (!requiresPolicyAcceptance || (policyRead && policyAccepted));
 
-  const triggerSubmit = (intent: 'signin' | 'claim_invite') => {
+  const triggerSubmit = (intent: 'signin' | 'claim_invite' | 'register_school') => {
     if (!canSubmit) return;
     onAuthenticate({
-      selectedRole,
-      inviteCode: hasValidInvite ? validInviteToken : undefined,
+      selectedRole: registrationMode ? 'School Administrator' : selectedRole,
+      inviteCode: !registrationMode && hasValidInvite ? validInviteToken : undefined,
       intent,
       authMethod: 'email',
       emailMode,
@@ -344,17 +365,27 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     });
   };
 
-  const primaryIntent: 'signin' | 'claim_invite' = hasValidInvite ? 'claim_invite' : 'signin';
+  const primaryIntent: 'signin' | 'claim_invite' | 'register_school' = registrationMode
+    ? 'register_school'
+    : hasValidInvite
+      ? 'claim_invite'
+      : 'signin';
 
   const getPrimaryLabel = () => {
     if (loading) return 'Verifying...';
     if (readyVerifiedSession) {
+      if (registrationMode) return 'Continue to School Registration';
       return hasValidInvite
         ? `Open ${inviteMeta?.role || selectedRole} Portal`
         : 'Sign in as Owner';
     }
     if (emailMode === 'reset') return 'Send Password Reset Email';
-    if (emailMode === 'signup') return 'Create Account & Verify Email';
+    if (emailMode === 'signup') {
+      return registrationMode
+        ? 'Create Account & Continue'
+        : 'Create Account & Verify Email';
+    }
+    if (registrationMode) return 'Sign In & Register School';
     if (hasValidInvite) {
       return inviteMeta?.status === 'claimed'
         ? `Sign In (${inviteMeta.role || selectedRole})`
@@ -367,11 +398,19 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title={hasValidInvite ? `EDUGAP Portal Sign-In · ${inviteMeta?.schoolName}` : 'EDUGAP Sign-In'}
+      title={
+        registrationMode
+          ? 'Create Account to Register Your School'
+          : hasValidInvite
+            ? `EDUGAP Portal Sign-In · ${inviteMeta?.schoolName}`
+            : 'EDUGAP Sign-In'
+      }
       subtitle={
-        hasValidInvite
-          ? `Personal link verified for ${inviteMeta?.role || selectedRole} access.`
-          : 'Sign in as the Application Owner, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
+        registrationMode
+          ? 'Sign up first with your email and password. After your school is approved, you will receive an SMS link bearing your school’s name to sign in with these same credentials.'
+          : hasValidInvite
+            ? `Personal link verified for ${inviteMeta?.role || selectedRole} access.`
+            : 'Sign in as the Application Owner, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
       }
       maxWidth="max-w-2xl"
       compact
@@ -438,86 +477,90 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           );
         })()}
 
-        {/* Role Selector: Owner active by default; School Admin / Teacher / Parent / Student inactive unless via personal Email/SMS link */}
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-              1. Portal Access Role
-            </label>
-            {!hasValidInvite && (
-              <span className="text-[11px] text-slate-500">
-                School Admins, Teachers &amp; Parents sign in strictly via their Email/SMS link
-              </span>
-            )}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {ROLE_CARDS.map((item) => {
-              const enabled = isRoleActive(item.role);
-              const active = selectedRole === item.role && enabled;
-              const spanFull = item.role === 'Owner';
-              return (
-                <button
-                  key={item.role}
-                  type="button"
-                  disabled={!enabled}
-                  onClick={() => {
-                    if (enabled) setSelectedRole(item.role);
-                  }}
-                  className={`${spanFull ? 'sm:col-span-2' : ''} flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
-                    !enabled
-                      ? 'border-slate-200 bg-slate-100/70 opacity-50 cursor-not-allowed dark:border-slate-800 dark:bg-slate-900/40'
-                      : active
-                        ? 'border-emerald-800 bg-emerald-50/70 cursor-pointer dark:border-emerald-500 dark:bg-emerald-950/30'
-                        : 'border-slate-200 hover:bg-slate-50 cursor-pointer dark:border-slate-800 dark:hover:bg-slate-800/40'
-                  }`}
-                >
-                  {enabled ? (
-                    <item.icon
-                      className={`h-4 w-4 shrink-0 mt-0.5 ${
-                        active ? 'text-emerald-800 dark:text-emerald-400' : 'text-slate-400'
+        {/* Role Selector & Invitation Link Box (hidden in signup-for-school-registration mode) */}
+        {!registrationMode && (
+          <>
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  1. Portal Access Role
+                </label>
+                {!hasValidInvite && (
+                  <span className="text-[11px] text-slate-500">
+                    School Admins, Teachers &amp; Parents sign in strictly via their Email/SMS link
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {ROLE_CARDS.map((item) => {
+                  const enabled = isRoleActive(item.role);
+                  const active = selectedRole === item.role && enabled;
+                  const spanFull = item.role === 'Owner';
+                  return (
+                    <button
+                      key={item.role}
+                      type="button"
+                      disabled={!enabled}
+                      onClick={() => {
+                        if (enabled) setSelectedRole(item.role);
+                      }}
+                      className={`${spanFull ? 'sm:col-span-2' : ''} flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                        !enabled
+                          ? 'border-slate-200 bg-slate-100/70 opacity-50 cursor-not-allowed dark:border-slate-800 dark:bg-slate-900/40'
+                          : active
+                            ? 'border-emerald-800 bg-emerald-50/70 cursor-pointer dark:border-emerald-500 dark:bg-emerald-950/30'
+                            : 'border-slate-200 hover:bg-slate-50 cursor-pointer dark:border-slate-800 dark:hover:bg-slate-800/40'
                       }`}
-                    />
-                  ) : (
-                    <Lock className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-950 dark:text-white leading-tight">
-                        {item.title}
-                      </span>
-                      {!enabled && (
-                        <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap">
-                          {item.inactiveNote}
-                        </span>
+                    >
+                      {enabled ? (
+                        <item.icon
+                          className={`h-4 w-4 shrink-0 mt-0.5 ${
+                            active ? 'text-emerald-800 dark:text-emerald-400' : 'text-slate-400'
+                          }`}
+                        />
+                      ) : (
+                        <Lock className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
                       )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">{item.desc}</p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-950 dark:text-white leading-tight">
+                            {item.title}
+                          </span>
+                          {!enabled && (
+                            <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                              {item.inactiveNote}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">{item.desc}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        {/* Invitation Link Box */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-            <span className="flex items-center gap-2">
-              <KeyRound className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span>2. School Admin / Teacher / Parent Portal Link (Sent via Email &amp; SMS)</span>
-            </span>
-            {inviteChecking && <span className="text-[11px] font-normal text-slate-500">Checking link...</span>}
-          </div>
-          <Input
-            className="h-9 text-xs font-mono"
-            placeholder="Paste your portal link (https://.../?invite=inv_...) to unlock School Admin, Teacher, or Parent sign-in"
-            value={inviteInput}
-            onChange={(e) => setInviteInput(e.target.value)}
-          />
-          {inviteLookupError && (
-            <p className="text-[11px] text-red-700 dark:text-red-400">{inviteLookupError}</p>
-          )}
-        </div>
+            {/* Invitation Link Box */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <span className="flex items-center gap-2">
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>2. School Admin / Teacher / Parent Portal Link (Sent via Email &amp; SMS)</span>
+                </span>
+                {inviteChecking && <span className="text-[11px] font-normal text-slate-500">Checking link...</span>}
+              </div>
+              <Input
+                className="h-9 text-xs font-mono"
+                placeholder="Paste your portal link (https://.../?invite=inv_...) to unlock School Admin, Teacher, or Parent sign-in"
+                value={inviteInput}
+                onChange={(e) => setInviteInput(e.target.value)}
+              />
+              {inviteLookupError && (
+                <p className="text-[11px] text-red-700 dark:text-red-400">{inviteLookupError}</p>
+              )}
+            </div>
+          </>
+        )}
 
         {/* Child & Admission Verification for new Parent portal registration */}
         {requiresParentVerification && (
@@ -619,7 +662,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-1.5">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                3. Account Credentials ({hasValidInvite ? `${inviteMeta?.role || selectedRole} Link` : 'Application Owner'})
+                {registrationMode
+                  ? 'Account Credentials (For School Registration)'
+                  : `3. Account Credentials (${hasValidInvite ? `${inviteMeta?.role || selectedRole} Link` : 'Application Owner'})`}
               </span>
               <div className="flex items-center gap-3 text-xs">
                 <button
@@ -710,13 +755,17 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {emailMode === 'reset'
                 ? 'Enter your email address to receive a secure password reset link.'
-                : hasValidInvite
-                  ? emailMode === 'signin'
-                    ? 'Enter your Email and the Temporary Password sent via SMS/Email (or your existing password) to sign in and activate your portal immediately. Switch to "Create Account" only if no password was provided.'
-                    : 'Read and accept the Privacy Policy, create your portal password, and confirm your email address.'
-                  : !hasValidInvite && ownerAccountExists
-                    ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
-                    : 'Verified portal sign-in with strict school and role isolation.'}
+                : registrationMode
+                  ? emailMode === 'signup'
+                    ? 'Create your account and verify your email first. Once approved, we will SMS your school’s unique portal link so you can sign in with these exact credentials.'
+                    : 'Already signed up? Sign in with your email and password to continue to the school registration form.'
+                  : hasValidInvite
+                    ? emailMode === 'signin'
+                      ? 'Enter your Email and the Temporary Password sent via SMS/Email (or your existing password) to sign in and activate your portal immediately. Switch to "Create Account" only if no password was provided.'
+                      : 'Read and accept the Privacy Policy, create your portal password, and confirm your email address.'
+                    : !hasValidInvite && ownerAccountExists
+                      ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
+                      : 'Verified portal sign-in with strict school and role isolation.'}
             </p>
           </div>
         ) : null}
@@ -739,9 +788,11 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <div className="text-[11px] text-slate-500">
-              {hasValidInvite
-                ? 'Link-authenticated school portal session.'
-                : 'Single-owner sign-in; schools & parents use their Email/SMS links.'}
+              {registrationMode
+                ? 'After verification, the school registration form opens automatically.'
+                : hasValidInvite
+                  ? 'Link-authenticated school portal session.'
+                  : 'Single-owner sign-in; schools & parents use their Email/SMS links.'}
             </div>
             {onOpenPatronageInquiry && (
               <button
