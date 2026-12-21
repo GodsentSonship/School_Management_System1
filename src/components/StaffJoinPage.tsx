@@ -197,6 +197,13 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
         });
         if (error) throw error;
 
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          setAuthError(
+            `An account with ${cleanEmail} already exists. Switch to "Sign In" to access your invite.`
+          );
+          return;
+        }
+
         if (data.session && data.user?.email_confirmed_at) {
           await syncUserProfile({
             uid: data.user.id,
@@ -217,9 +224,21 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
         });
         if (error) throw error;
         if (!data.user?.email_confirmed_at) {
-          await supabase.auth.resend({ type: 'signup', email: cleanEmail });
+          const redirectTo =
+            typeof window !== 'undefined'
+              ? `${window.location.origin}/join-school/${encodeURIComponent(token)}`
+              : undefined;
+          const { error: resendErr } = await supabase.auth.resend({
+            type: 'signup',
+            email: cleanEmail,
+            options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+          });
           setAwaitingVerification(true);
-          setAuthNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+          if (resendErr) {
+            setAuthError(resendErr.message);
+          } else {
+            setAuthNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+          }
         } else {
           await syncUserProfile({
             uid: data.user.id,

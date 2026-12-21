@@ -551,6 +551,18 @@ export default function App() {
     if (lower.includes('password should be at least')) {
       return 'Password must be at least 6 characters long.';
     }
+    if (lower.includes('over_email_send_rate_limit') || lower.includes('email rate limit')) {
+      return (
+        'Email sending limit reached in Supabase (the default built-in mailer only allows a few emails per hour). ' +
+        'Wait for the limit to reset, or configure Custom SMTP (e.g. Resend/Brevo/Gmail SMTP) in Supabase Dashboard → Authentication → Emails → SMTP Settings.'
+      );
+    }
+    if (lower.includes('error sending confirmation email') || lower.includes('error sending recovery email') || lower.includes('error sending magic link')) {
+      return (
+        'Supabase could not send the verification email. Check Supabase Dashboard → Authentication → Emails → SMTP Settings ' +
+        '(and Authentication → Providers → Email → Confirm email), or check Authentication → Logs for the SMTP error.'
+      );
+    }
     if (lower.includes('rate limit') || lower.includes('too many requests')) {
       return 'Too many attempts detected. Please wait a minute before trying again.';
     }
@@ -746,6 +758,14 @@ export default function App() {
           throw new Error('Could not create user account.');
         }
 
+        // Supabase anti-enumeration: existing confirmed accounts return identities: [] with no email sent.
+        if (Array.isArray(sbUser.identities) && sbUser.identities.length === 0) {
+          setAuthModalError(
+            `An account with ${cleanEmail} already exists. Switch to "Sign In" (or use "Reset Password" if you forgot your password).`
+          );
+          return;
+        }
+
         if (!isEmailConfirmed(sbUser) || !data.session) {
           pendingSignupCredsRef.current = {
             email: cleanEmail,
@@ -773,13 +793,11 @@ export default function App() {
         if (error) {
           if (error.message.toLowerCase().includes('email not confirmed')) {
             const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
-            await supabase.auth
-              .resend({
-                type: 'signup',
-                email: cleanEmail,
-                options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
-              })
-              .catch(() => {});
+            const { error: resendErr } = await supabase.auth.resend({
+              type: 'signup',
+              email: cleanEmail,
+              options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+            });
             pendingSignupCredsRef.current = {
               email: cleanEmail,
               password: opts.password,
@@ -793,7 +811,11 @@ export default function App() {
               parentVerification: opts.parentVerification,
             });
             setNeedsEmailVerification(true);
-            setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+            if (resendErr) {
+              setAuthModalError(formatSupabaseAuthError(resendErr));
+            } else {
+              setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+            }
             return;
           }
           throw error;
@@ -805,13 +827,11 @@ export default function App() {
 
         if (!isEmailConfirmed(sbUser)) {
           const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
-          await supabase.auth
-            .resend({
-              type: 'signup',
-              email: cleanEmail,
-              options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
-            })
-            .catch(() => {});
+          const { error: resendErr } = await supabase.auth.resend({
+            type: 'signup',
+            email: cleanEmail,
+            options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+          });
           pendingSignupCredsRef.current = {
             email: cleanEmail,
             password: opts.password,
@@ -825,7 +845,11 @@ export default function App() {
             parentVerification: opts.parentVerification,
           });
           setNeedsEmailVerification(true);
-          setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+          if (resendErr) {
+            setAuthModalError(formatSupabaseAuthError(resendErr));
+          } else {
+            setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
+          }
           return;
         }
       }

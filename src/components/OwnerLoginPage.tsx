@@ -314,6 +314,11 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
         });
         if (signUpErr) throw signUpErr;
 
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          setError(`An account with ${cleanEmail} already exists. Switch to Sign In.`);
+          return;
+        }
+
         if (data.session && data.user?.email_confirmed_at) {
           await verifyOrProceedAsOwner();
           return;
