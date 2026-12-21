@@ -170,7 +170,6 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   const [policyAccepted, setPolicyAccepted] = useState(false);
 
   const [ownerAccountExists, setOwnerAccountExists] = useState<boolean | null>(null);
-  const [ownerEmailHint, setOwnerEmailHint] = useState('');
   const [inviteMeta, setInviteMeta] = useState<PublicInviteMeta | null>(null);
   const [inviteChecking, setInviteChecking] = useState(false);
   const [inviteLookupError, setInviteLookupError] = useState('');
@@ -179,14 +178,11 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     if (!open) return;
     let active = true;
     fetch(buildApiUrl('/api/supabase/status'))
-      .then((r) => (r.ok ? safeReadJsonOrNull<{ ownerAccountExists?: boolean; ownerEmail?: string }>(r) : null))
+      .then((r) => (r.ok ? safeReadJsonOrNull<{ ownerAccountExists?: boolean }>(r) : null))
       .then((data) => {
         if (!active || !data) return;
         if (typeof data.ownerAccountExists === 'boolean') {
           setOwnerAccountExists(data.ownerAccountExists);
-        }
-        if (data.ownerEmail) {
-          setOwnerEmailHint(data.ownerEmail);
         }
       })
       .catch(() => {});
@@ -618,11 +614,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               <Input
                 className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
                 type="email"
-                placeholder={
-                  !hasValidInvite && ownerEmailHint
-                    ? `Owner email (${ownerEmailHint})`
-                    : 'Email address (e.g. name@school.edu.gh)'
-                }
+                placeholder="Email address (e.g. name@school.edu.gh)"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />

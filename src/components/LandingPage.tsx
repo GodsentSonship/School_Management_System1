@@ -1679,6 +1679,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="border-t border-slate-200 bg-white py-4 px-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-2 gap-y-1">
           <span>© {new Date().getFullYear()} EDUGAP · G’GAP Business Enterprise</span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
           <button
             type="button"
             onClick={() => setPrivacyModalOpen(true)}
@@ -1686,6 +1687,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           >
             Privacy Policy
           </button>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <a
+            href="/owner-login"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              window.history.pushState({}, '', '/owner-login');
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }}
+            className="text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300 transition-colors"
+          >
+            Owner Portal
+          </a>
         </div>
       </footer>
 

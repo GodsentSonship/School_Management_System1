@@ -585,23 +585,44 @@ export async function syncUserProfile(params: {
   return session.profile;
 }
 
-export async function verifyPlatformOwnerSession(): Promise<{ ok: boolean; ownerEmail?: string }> {
+export async function verifyPlatformOwnerSession(accessCode?: string): Promise<{
+  ok: boolean;
+  ownerEmail?: string;
+  mfaEnrolled?: boolean;
+  accessCodeEnabled?: boolean;
+}> {
   const res = await authenticatedFetch('/api/auth/owner-verify', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify({ accessCode: accessCode || '' }),
   });
-  const payload = await parseJsonResponse(res) as { ok?: boolean; ownerEmail?: string; error?: string };
+  const payload = (await parseJsonResponse(res)) as {
+    ok?: boolean;
+    ownerEmail?: string;
+    mfaEnrolled?: boolean;
+    accessCodeEnabled?: boolean;
+    code?: string;
+    error?: string;
+  };
   if (!res.ok || !payload.ok) {
     const err = new Error(payload.error || 'Platform Owner access denied.') as Error & {
       status?: number;
+      code?: string;
+      mfaEnrolled?: boolean;
     };
     err.status = res.status;
+    err.code = payload.code;
+    err.mfaEnrolled = payload.mfaEnrolled;
     throw err;
   }
-  return { ok: true, ownerEmail: payload.ownerEmail };
+  return {
+    ok: true,
+    ownerEmail: payload.ownerEmail,
+    mfaEnrolled: payload.mfaEnrolled,
+    accessCodeEnabled: payload.accessCodeEnabled,
+  };
 }
 
-export async function checkOwnerInitAllowed(email?: string): Promise<{
+export async function checkOwnerInitAllowed(email?: string, accessCode?: string): Promise<{
   allowed: boolean;
   ownerAccountExists: boolean;
   error?: string;
@@ -609,7 +630,7 @@ export async function checkOwnerInitAllowed(email?: string): Promise<{
   const res = await fetch(buildApiUrl('/api/auth/owner-init-check'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email || '' }),
+    body: JSON.stringify({ email: email || '', accessCode: accessCode || '' }),
   });
   const payload = (await parseJsonResponse<{
     allowed?: boolean;
@@ -1072,7 +1093,7 @@ export async function createPortalInvite(params: {
   temporaryPassword?: string;
   accountStatus?: ProvisionAccountStatus;
   accountDetail?: string;
-  smsResult?: { status: SmsLog['status']; error?: string };
+  smsResult?: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string; sandbox?: boolean };
   emailResult?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
 }> {
   const origin = params.appOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
@@ -1104,7 +1125,7 @@ export async function createPortalInvite(params: {
     accountStatus?: ProvisionAccountStatus;
     accountDetail?: string;
     emailResult?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
-    smsResult?: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string };
+    smsResult?: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string; sandbox?: boolean };
     error?: string;
   };
 
@@ -1121,14 +1142,16 @@ export async function createPortalInvite(params: {
   const temporaryPassword = provPayload.temporaryPassword;
   const accountStatus = provPayload.accountStatus;
 
-  let smsResult: { status: SmsLog['status']; error?: string } | undefined;
+  let smsResult: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string; sandbox?: boolean } | undefined;
   if (provPayload.smsResult) {
-    if (provPayload.smsResult.status !== 'skipped') {
-      smsResult = {
-        status: provPayload.smsResult.status,
-        error: provPayload.smsResult.error || (provPayload.smsResult.status !== 'delivered' ? provPayload.smsResult.detail : undefined),
-      };
-    }
+    smsResult = {
+      status: provPayload.smsResult.status,
+      detail: provPayload.smsResult.detail,
+      sandbox: provPayload.smsResult.sandbox,
+      error:
+        provPayload.smsResult.error ||
+        (provPayload.smsResult.status !== 'delivered' ? provPayload.smsResult.detail : undefined),
+    };
   } else if (params.sendSms && params.targetPhone?.trim()) {
     const cleanName = params.targetName.trim();
     const smsText = temporaryPassword
@@ -1162,6 +1185,63 @@ export async function createPortalInvite(params: {
     accountDetail: provPayload.accountDetail,
     smsResult,
     emailResult: provPayload.emailResult,
+  };
+}
+
+export async function resendPortalInviteSms(params: {
+  schoolId: string;
+  inviteId: string;
+  phone?: string;
+  appOrigin?: string;
+  regeneratePassword?: boolean;
+}): Promise<{
+  ok: boolean;
+  inviteId: string;
+  targetPhone?: string;
+  signupUrl?: string;
+  temporaryPassword?: string;
+  accountStatus?: ProvisionAccountStatus;
+  accountDetail?: string;
+  smsResult: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string; sandbox?: boolean };
+}> {
+  const origin = params.appOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const res = await authenticatedFetch('/api/invites/resend-sms', {
+    method: 'POST',
+    body: JSON.stringify({
+      schoolId: params.schoolId,
+      inviteId: params.inviteId,
+      phone: params.phone?.trim() || undefined,
+      appOrigin: origin || undefined,
+      regeneratePassword: Boolean(params.regeneratePassword),
+    }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    inviteId?: string;
+    targetPhone?: string;
+    signupUrl?: string;
+    temporaryPassword?: string;
+    accountStatus?: ProvisionAccountStatus;
+    accountDetail?: string;
+    smsResult?: { status: SmsLog['status'] | 'skipped'; detail?: string; error?: string; sandbox?: boolean };
+    error?: string;
+  };
+  if (!res.ok && !payload.smsResult) {
+    throw new Error(payload.error || 'Failed to resend invite SMS.');
+  }
+  return {
+    ok: Boolean(payload.ok),
+    inviteId: payload.inviteId || params.inviteId,
+    targetPhone: payload.targetPhone,
+    signupUrl: payload.signupUrl,
+    temporaryPassword: payload.temporaryPassword,
+    accountStatus: payload.accountStatus,
+    accountDetail: payload.accountDetail,
+    smsResult: payload.smsResult || {
+      status: 'failed',
+      detail: payload.error || 'SMS resend failed.',
+      error: payload.error || 'SMS resend failed.',
+    },
   };
 }
 

@@ -376,12 +376,19 @@ export default function App() {
             if (
               hydrated?.isSuper &&
               typeof window !== 'undefined' &&
+              !parseOwnerLoginFromPath() &&
               (window.location.hash.includes('access_token') ||
-                window.location.search.includes('code=') ||
-                parseOwnerLoginFromPath())
+                window.location.search.includes('code='))
             ) {
-              setIsOwnerRoute(false);
-              setView('super_admin');
+              try {
+                await verifyPlatformOwnerSession();
+                setIsOwnerRoute(false);
+                setView('super_admin');
+              } catch {
+                // Keep user on /owner-login so passcode / 2FA challenge completes first
+                window.history.pushState({}, '', '/owner-login');
+                setIsOwnerRoute(true);
+              }
             }
           } catch (err) {
             console.error(err);
@@ -556,11 +563,23 @@ export default function App() {
     try {
       await verifyPlatformOwnerSession();
     } catch (verifyErr) {
-      const httpStatus = (verifyErr as { status?: number })?.status;
-      if (httpStatus === 403) {
-        setAuthModalError('Platform Owner access denied for this account.');
+      const errObj = verifyErr as { status?: number; code?: string };
+      if (errObj?.code === 'MFA_REQUIRED') {
+        setAuthModalOpen(false);
+        if (typeof window !== 'undefined') {
+          window.history.pushState({}, '', '/owner-login');
+        }
+        setIsOwnerRoute(true);
         return;
       }
+      setAuthModalError(
+        errObj?.status === 403
+          ? 'Platform Owner verification requires signing in through the protected Owner Portal.'
+          : verifyErr instanceof Error
+            ? verifyErr.message
+            : 'Platform Owner verification failed.'
+      );
+      return;
     }
     setAuthModalOpen(false);
     setView('super_admin');
@@ -850,7 +869,14 @@ export default function App() {
       (user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
       profile?.role === 'Platform Super Admin';
     if (isSuper && !activeSchool) {
-      setView('super_admin');
+      verifyPlatformOwnerSession()
+        .then(() => setView('super_admin'))
+        .catch(() => {
+          if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', '/owner-login');
+          }
+          setIsOwnerRoute(true);
+        });
     } else if (activeSchool) {
       setView('school_workspace');
     } else {

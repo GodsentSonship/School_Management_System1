@@ -142,6 +142,7 @@ function normalizeSmsPhone(raw: string): string {
   if (cleaned.startsWith('2330') && cleaned.length === 13) return `+233${cleaned.slice(4)}`;
   if (cleaned.startsWith('0') && cleaned.length === 10) return `+233${cleaned.slice(1)}`;
   if (cleaned.startsWith('233') && cleaned.length === 12) return `+${cleaned}`;
+  if (/^[235]\d{8}$/.test(cleaned)) return `+233${cleaned}`;
   return cleaned;
 }
 
@@ -150,7 +151,7 @@ async function sendServerSms(params: {
   senderId?: string;
   recipient: string;
   message: string;
-}): Promise<{ status: 'delivered' | 'requires_credentials' | 'failed'; detail: string }> {
+}): Promise<{ status: 'delivered' | 'requires_credentials' | 'failed'; detail: string; sandbox?: boolean }> {
   const creds = await resolvePlatformSmsCredentials(params.adminClient);
   const apiKey = creds.apiKey;
   const phone = normalizeSmsPhone(params.recipient);
@@ -202,20 +203,42 @@ async function sendServerSms(params: {
     let attempt = await trySend(cleanSender);
     if (!attempt.ok) {
       const msg = String(attempt.data.message || attempt.data.error || '').toLowerCase();
-      const isSenderErr = msg.includes('sender') || msg.includes('not registered') || msg.includes('unapproved');
-      if (isSenderErr && defaultEnvSender && defaultEnvSender.replace(/\s+/g, '').length >= 3 && cleanSender !== defaultEnvSender) {
-        attempt = await trySend(defaultEnvSender);
+      const isSenderErr =
+        msg.includes('sender') ||
+        msg.includes('not registered') ||
+        msg.includes('unapproved') ||
+        msg.includes('not approved') ||
+        msg.includes('pending') ||
+        msg.includes('invalid') ||
+        msg.includes('not active') ||
+        msg.includes('does not exist');
+      const fallbackCandidates = [defaultEnvSender, 'EDUGAP']
+        .map((s) => sanitizeSenderId(s))
+        .filter((s) => s.replace(/\s+/g, '').length >= 3 && s !== cleanSender);
+      for (const fallbackSender of fallbackCandidates) {
+        if (!isSenderErr) break;
+        attempt = await trySend(fallbackSender);
+        if (attempt.ok) break;
       }
     }
     if (!attempt.ok) {
       return {
         status: 'failed',
         detail: String(attempt.data.message || attempt.data.error || `Arkesel status ${attempt.httpStatus}`),
+        sandbox,
       };
     }
-    return { status: 'delivered', detail: sandbox ? 'Delivered (Sandbox)' : 'Delivered via Arkesel' };
+    if (sandbox) {
+      return {
+        status: 'delivered',
+        sandbox: true,
+        detail:
+          'Simulated in Sandbox Mode — no real text message was sent to the phone. Disable Arkesel Sandbox Mode in Gateways to deliver live SMS.',
+      };
+    }
+    return { status: 'delivered', sandbox: false, detail: 'Delivered via Arkesel (Live)' };
   } catch (err) {
-    return { status: 'failed', detail: err instanceof Error ? err.message : 'SMS dispatch error' };
+    return { status: 'failed', detail: err instanceof Error ? err.message : 'SMS dispatch error', sandbox };
   }
 }
 
@@ -1340,11 +1363,44 @@ export function registerSupabaseRoutes(
   app: express.Express,
   checkRateLimit: (key: string, maxRequests?: number, windowMs?: number) => boolean
 ) {
+  const getReqIp = (req: express.Request): string =>
+    String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim()
+      .slice(0, 64);
+
+  const safeSecretEqual = (provided: string, expected: string): boolean => {
+    const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  };
+
+  // Strict per-IP failed-attempt lockout for /api/auth/owner-verify (5 failures / 15 min -> 15 min block)
+  const ownerVerifyFailMap = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
+  const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
+  const OWNER_LOCKOUT_MS = 15 * 60 * 1000;
+  const OWNER_MAX_FAILURES = 5;
+
+  const readJwtAalClaim = (req: express.Request): string => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const parts = token.split('.');
+    if (parts.length !== 3) return '';
+    try {
+      const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+      const decoded = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as { aal?: string };
+      return String(decoded.aal || '');
+    } catch {
+      return '';
+    }
+  };
+
   app.get('/api/supabase/status', async (_req, res) => {
     const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
     const anon = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
     const service = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-    let ownerEmail = getPlatformOwnerEmail();
+    const ownerAccessCodeRequired = Boolean((process.env.OWNER_ACCESS_CODE || '').trim());
     let schemaReady = false;
     let ownerAccountExists = false;
 
@@ -1362,7 +1418,6 @@ export function registerSupabaseRoutes(
 
       const ownerStatus = await findPlatformOwnerStatus(adminRes.client);
       ownerAccountExists = ownerStatus.ownerAccountExists;
-      ownerEmail = ownerStatus.ownerEmail;
     }
 
     res.json({
@@ -1371,12 +1426,16 @@ export function registerSupabaseRoutes(
       serverConfigured: Boolean(url && service),
       schemaReady,
       ownerAccountExists,
-      ownerEmail,
+      ownerAccessCodeRequired,
     });
   });
 
   // Single-Owner Lockout Guard: check whether owner initialization is still permitted
   app.post('/api/auth/owner-init-check', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`owner_init:${ip}`, 10, 60000)) {
+      return res.status(429).json({ allowed: false, error: 'Too many requests. Please wait and try again.' });
+    }
     const adminRes = getSupabaseAdminClient();
     if (!adminRes.ok || !adminRes.client) {
       return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
@@ -1389,14 +1448,23 @@ export function registerSupabaseRoutes(
       return res.status(403).json({
         allowed: false,
         ownerAccountExists: true,
-        error: 'An application owner already exists. Creating another owner account is permanently disabled.',
+        error: 'Owner account initialization is permanently disabled.',
+      });
+    }
+    const requiredAccessCode = (process.env.OWNER_ACCESS_CODE || '').trim();
+    const providedAccessCode = String(req.body?.accessCode || '').trim();
+    if (requiredAccessCode && (!providedAccessCode || !safeSecretEqual(providedAccessCode, requiredAccessCode))) {
+      return res.status(403).json({
+        allowed: false,
+        ownerAccountExists: false,
+        error: 'Owner account initialization is restricted.',
       });
     }
     if (requestedEmail && requestedEmail !== expectedOwnerEmail) {
       return res.status(403).json({
         allowed: false,
         ownerAccountExists: false,
-        error: `Only the designated Platform Owner email (${expectedOwnerEmail}) may initialize the owner account.`,
+        error: 'Owner account initialization is restricted.',
       });
     }
     return res.json({ allowed: true, ownerAccountExists: false });
@@ -1546,15 +1614,105 @@ export function registerSupabaseRoutes(
 
   // Strict Platform Owner verification endpoint for /owner-login
   app.post('/api/auth/owner-verify', async (req, res) => {
-    const ctx = await authenticateBearer(req, res);
-    if (!ctx) return;
-    if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({
+    const ip = getReqIp(req);
+    const now = Date.now();
+    const failEntry = ownerVerifyFailMap.get(ip);
+    if (failEntry && failEntry.lockedUntil > now) {
+      const retryMinutes = Math.max(1, Math.ceil((failEntry.lockedUntil - now) / 60000));
+      return res.status(429).json({
         ok: false,
-        error: 'Access denied: this portal is restricted to the EDUGAP Platform Owner.',
+        error: `Too many failed verification attempts. Owner login is temporarily locked for ${retryMinutes} minute${retryMinutes === 1 ? '' : 's'}.`,
       });
     }
-    return res.json({ ok: true, ownerEmail: ctx.user.email, uid: ctx.user.id });
+    if (!checkRateLimit(`owner_verify:${ip}`, 10, 60000)) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many verification attempts. Please wait a minute and try again.',
+      });
+    }
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const recordOwnerFailure = () => {
+      const current = ownerVerifyFailMap.get(ip);
+      if (!current || now - current.firstAt > OWNER_FAIL_WINDOW_MS) {
+        ownerVerifyFailMap.set(ip, { count: 1, firstAt: now, lockedUntil: 0 });
+      } else {
+        const nextCount = current.count + 1;
+        ownerVerifyFailMap.set(ip, {
+          count: nextCount,
+          firstAt: current.firstAt,
+          lockedUntil: nextCount >= OWNER_MAX_FAILURES ? now + OWNER_LOCKOUT_MS : 0,
+        });
+      }
+      if (ownerVerifyFailMap.size > 500) {
+        for (const [k, v] of ownerVerifyFailMap.entries()) {
+          if (now - v.firstAt > OWNER_FAIL_WINDOW_MS && v.lockedUntil < now) {
+            ownerVerifyFailMap.delete(k);
+          }
+        }
+      }
+    };
+
+    const requiredAccessCode = (process.env.OWNER_ACCESS_CODE || '').trim();
+    const providedAccessCode = String(req.body?.accessCode || '').trim();
+    const accessCodeOk =
+      !requiredAccessCode ||
+      (Boolean(providedAccessCode) && safeSecretEqual(providedAccessCode, requiredAccessCode));
+
+    if (!ctx.isPlatformAdmin || !accessCodeOk) {
+      recordOwnerFailure();
+      try {
+        await ctx.adminClient.from('platform_activities').insert({
+          id: genId('act'),
+          actor_uid: ctx.user.id,
+          actor_email: ctx.user.email || 'unknown',
+          action: 'OWNER_LOGIN_DENIED',
+          target_type: 'auth',
+          target_id: 'owner-login',
+          summary: `Blocked unauthorized owner login attempt from IP ${ip} (${!ctx.isPlatformAdmin ? 'non-owner account' : 'invalid access passcode'}).`,
+        });
+      } catch {
+        // Do not block denial response if activity logging fails
+      }
+      return res.status(403).json({
+        ok: false,
+        error: 'Invalid owner verification credentials.',
+      });
+    }
+
+    // Enforce Authenticator App 2FA (aal2) when the owner has a verified TOTP factor enrolled
+    let hasVerifiedTotp = false;
+    try {
+      const { data: mfaData } = await ctx.adminClient.auth.admin.mfa.listFactors({ userId: ctx.user.id });
+      const factors = Array.isArray(mfaData?.factors) ? mfaData.factors : [];
+      hasVerifiedTotp = factors.some(
+        (f) => String(f.factor_type || '').toLowerCase() === 'totp' && String(f.status || '').toLowerCase() === 'verified'
+      );
+    } catch {
+      hasVerifiedTotp = false;
+    }
+
+    if (hasVerifiedTotp) {
+      const jwtAal = readJwtAalClaim(req);
+      if (jwtAal !== 'aal2') {
+        return res.status(403).json({
+          ok: false,
+          code: 'MFA_REQUIRED',
+          mfaEnrolled: true,
+          error: 'Two-factor authentication required. Enter the 6-digit code from your authenticator app.',
+        });
+      }
+    }
+
+    ownerVerifyFailMap.delete(ip);
+    return res.json({
+      ok: true,
+      ownerEmail: ctx.user.email,
+      uid: ctx.user.id,
+      mfaEnrolled: hasVerifiedTotp,
+      accessCodeEnabled: Boolean(requiredAccessCode),
+    });
   });
 
   // Register a new school tenant (during OnboardingWizard)
@@ -2565,7 +2723,12 @@ export function registerSupabaseRoutes(
 
       let emailResult: { status: 'sent' | 'skipped' | 'failed'; detail: string } | undefined;
       let smsResult:
-        | { status: 'delivered' | 'requires_credentials' | 'failed' | 'skipped'; detail: string; error?: string }
+        | {
+            status: 'delivered' | 'requires_credentials' | 'failed' | 'skipped';
+            detail: string;
+            error?: string;
+            sandbox?: boolean;
+          }
         | undefined;
       const isStaffOrAdminInvite = inviteType !== 'staff_join_link' && STAFF_INVITE_ROLES.has(role);
 
@@ -2576,7 +2739,11 @@ export function registerSupabaseRoutes(
           detail: `${role} login link and temporary password are delivered via SMS instead of email.`,
         };
         if (body.sendSms !== false && targetPhone) {
-          const senderId = sanitizeSenderId(String(schoolExtra.smsSenderId || schoolCode || 'EDUGAP')) || 'EDUGAP';
+          // Use the school's custom Sender ID only after Arkesel approval; otherwise use the platform's approved default Sender ID
+          const approvedSchoolSender =
+            String(schoolExtra.smsSenderStatus || '').toLowerCase() === 'approved' && schoolExtra.smsSenderId
+              ? sanitizeSenderId(String(schoolExtra.smsSenderId))
+              : undefined;
           const smsMessage = temporaryPassword
             ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
                 targetEmail ? ` | Email: ${targetEmail}` : ''
@@ -2586,13 +2753,14 @@ export function registerSupabaseRoutes(
               : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
           const sentSms = await sendServerSms({
             adminClient,
-            senderId,
+            senderId: approvedSchoolSender,
             recipient: targetPhone,
             message: smsMessage,
           });
           smsResult = {
             status: sentSms.status,
             detail: sentSms.detail,
+            sandbox: sentSms.sandbox,
             error: sentSms.status !== 'delivered' ? sentSms.detail : undefined,
           };
         } else if (body.sendSms !== false && !targetPhone) {
@@ -2629,6 +2797,155 @@ export function registerSupabaseRoutes(
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to provision portal invite.',
+      });
+    }
+  });
+
+  // Resend SMS for an existing pending portal invite (e.g. School Administrator or Staff)
+  app.post('/api/invites/resend-sms', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`resend_sms:${ip}`, 15, 60000)) {
+      return res.status(429).json({ error: 'Too many SMS resend requests. Please wait a moment.' });
+    }
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const { schoolId, inviteId, phone, appOrigin, regeneratePassword } = (req.body || {}) as {
+      schoolId?: string;
+      inviteId?: string;
+      phone?: string;
+      appOrigin?: string;
+      regeneratePassword?: boolean;
+    };
+
+    const cleanSchoolId = String(schoolId || '').trim();
+    const cleanInviteId = String(inviteId || '').trim();
+    if (!cleanSchoolId || !cleanInviteId) {
+      return res.status(400).json({ error: 'schoolId and inviteId are required.' });
+    }
+
+    const adminAllowed = await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!adminAllowed) {
+      return res.status(403).json({ error: 'Only School Administrators or the Platform Owner may resend invite SMS.' });
+    }
+
+    try {
+      const { data: invRow } = await ctx.adminClient
+        .from('portal_invites')
+        .select('*')
+        .eq('id', cleanInviteId)
+        .eq('school_id', cleanSchoolId)
+        .maybeSingle();
+
+      if (!invRow) {
+        return res.status(404).json({ error: 'Portal invite not found.' });
+      }
+      if (String(invRow.status || '') !== 'pending') {
+        return res.status(400).json({ error: 'Only pending invitations can have their SMS resent.' });
+      }
+
+      const recipientPhone = String(phone || invRow.target_phone || '').trim();
+      if (!recipientPhone) {
+        return res.status(400).json({
+          ok: false,
+          smsResult: {
+            status: 'skipped',
+            detail: 'No phone number provided for SMS delivery.',
+            error: 'Enter a valid phone number before resending SMS.',
+          },
+        });
+      }
+
+      const { data: schoolRow } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', cleanSchoolId)
+        .maybeSingle();
+      const schoolExtra = (schoolRow?.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+      const schoolName = String(schoolRow?.name || schoolExtra.name || 'EDUGAP School');
+
+      if (phone && phone.trim() !== String(invRow.target_phone || '').trim()) {
+        const nextData = {
+          ...(invRow.data && typeof invRow.data === 'object' ? (invRow.data as Record<string, unknown>) : {}),
+          targetPhone: recipientPhone,
+        };
+        await ctx.adminClient
+          .from('portal_invites')
+          .update({ target_phone: recipientPhone, data: nextData })
+          .eq('id', cleanInviteId);
+      }
+
+      const originHeader =
+        typeof appOrigin === 'string' && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(appOrigin.trim())
+          ? appOrigin.trim()
+          : getSafeOrigin(req);
+      const role = String(invRow.role || 'Staff');
+      const targetEmail = String(invRow.target_email || '').trim().toLowerCase();
+      const targetName = String(invRow.target_name || '').trim();
+      const inviteType = String(invRow.invite_type || 'direct');
+      const signupUrl =
+        inviteType === 'staff_join_link'
+          ? `${originHeader}/join-school/${cleanInviteId}`
+          : `${originHeader}/?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`;
+
+      let temporaryPassword: string | undefined;
+      let accountStatus: ProvisionAccountStatus | undefined;
+      let accountDetail: string | undefined;
+
+      if (regeneratePassword && inviteType !== 'staff_join_link' && STAFF_INVITE_ROLES.has(role) && targetEmail) {
+        const provisioned = await provisionStaffAuthWithTempPassword({
+          adminClient: ctx.adminClient,
+          email: targetEmail,
+          displayName: targetName,
+          schoolId: cleanSchoolId,
+          inviteId: cleanInviteId,
+          role,
+        });
+        temporaryPassword = provisioned.temporaryPassword;
+        accountStatus = provisioned.accountStatus;
+        accountDetail = provisioned.detail;
+      }
+
+      const approvedSchoolSender =
+        String(schoolExtra.smsSenderStatus || '').toLowerCase() === 'approved' && schoolExtra.smsSenderId
+          ? sanitizeSenderId(String(schoolExtra.smsSenderId))
+          : undefined;
+
+      const smsMessage = temporaryPassword
+        ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
+            targetEmail ? ` | Email: ${targetEmail}` : ''
+          } | Temp Password: ${temporaryPassword} (Change password after login)`
+        : accountStatus === 'existing_active_account'
+          ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
+          : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
+
+      const sentSms = await sendServerSms({
+        adminClient: ctx.adminClient,
+        senderId: approvedSchoolSender,
+        recipient: recipientPhone,
+        message: smsMessage,
+      });
+
+      const smsResult = {
+        status: sentSms.status,
+        detail: sentSms.detail,
+        sandbox: sentSms.sandbox,
+        error: sentSms.status !== 'delivered' ? sentSms.detail : undefined,
+      };
+
+      return res.json({
+        ok: sentSms.status === 'delivered' && !sentSms.sandbox,
+        inviteId: cleanInviteId,
+        targetPhone: recipientPhone,
+        signupUrl,
+        temporaryPassword,
+        accountStatus,
+        accountDetail,
+        smsResult,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to resend invite SMS.',
       });
     }
   });
@@ -3509,14 +3826,20 @@ export function registerSupabaseRoutes(
         ? `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Admin Login Link: ${activationLink} | Email: ${appRow.proposed_admin_email} | Temp Password: ${adminProvision.temporaryPassword} (Change password after login)`
         : `EDUGAP Approved: ${appRow.school_name} (${schoolCode}) is active! Activate School Admin portal: ${activationLink} Code: ${activationCode}`;
 
+      const { data: latestSch } = await adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle();
+      const latestSchData = (latestSch?.data && typeof latestSch.data === 'object' ? latestSch.data : {}) as Record<string, unknown>;
+      const approvedSchoolSender =
+        String(latestSchData.smsSenderStatus || '').toLowerCase() === 'approved' && latestSchData.smsSenderId
+          ? sanitizeSenderId(String(latestSchData.smsSenderId))
+          : undefined;
+
       const sms = await sendServerSms({
         adminClient,
-        senderId: schoolData.smsSenderId,
+        senderId: approvedSchoolSender,
         recipient: invitePayload.targetPhone,
         message: smsMessage,
       });
 
-      const { data: latestSch } = await adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle();
       return res.json({
         school: mapSchoolRowToModel((latestSch || insertedSchool) as Record<string, unknown>),
         inviteId,
@@ -3526,6 +3849,7 @@ export function registerSupabaseRoutes(
         accountStatus: adminProvision.accountStatus,
         smsStatus: sms.status,
         smsDetail: sms.detail,
+        smsSandbox: sms.sandbox,
         emailStatus: emailRes.status,
         emailDetail: emailRes.detail,
       });

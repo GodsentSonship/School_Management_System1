@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Building2,
   CheckCircle2,
   ClipboardList,
@@ -10,13 +11,16 @@ import {
   FileCheck2,
   FileText,
   KeyRound,
+  Lock,
   Megaphone,
   MessageSquare,
   PauseCircle,
   Pencil,
   Plus,
   RefreshCw,
+  Send,
   Shield,
+  Smartphone,
   Ticket,
   Trash2,
   Upload,
@@ -24,6 +28,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import type {
   ModuleKey,
   PatronageLead,
@@ -61,6 +66,7 @@ import {
   listSchoolApplicationsForAdmin,
   listSchoolPortalInvites,
   listSupportTickets,
+  resendPortalInviteSms,
   revokePortalInvite,
   savePlatformConfig,
   savePlatformGatewaySettings,
@@ -73,7 +79,7 @@ import {
   updateSupportTicketStatus,
   updateUserStatusByAdmin,
 } from '../services/edugapService';
-import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull } from '../lib/supabase';
+import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull, supabase } from '../lib/supabase';
 import { formatMoney } from '../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 
@@ -96,7 +102,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   announcements,
   defaultTrialDays,
   actorUid,
-  actorEmail = 'godsentbuz@gmail.com',
+  actorEmail = '',
   setupWarning = '',
   onRefreshConfig,
   onOpenSchool,
@@ -215,9 +221,30 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     sendSms: true,
   });
   const [latestAdminUrl, setLatestAdminUrl] = useState('');
+  const [latestAdminInviteId, setLatestAdminInviteId] = useState('');
   const [latestAdminTempPassword, setLatestAdminTempPassword] = useState('');
   const [latestAdminNote, setLatestAdminNote] = useState('');
+  const [latestAdminSmsResult, setLatestAdminSmsResult] = useState<{
+    status: string;
+    detail?: string;
+    error?: string;
+    sandbox?: boolean;
+  } | null>(null);
+  const [adminModalError, setAdminModalError] = useState('');
+  const [resendingInviteId, setResendingInviteId] = useState('');
   const [assigningAdmin, setAssigningAdmin] = useState(false);
+
+  // Platform Owner Authenticator App 2FA (TOTP MFA) state
+  const [mfaFactors, setMfaFactors] = useState<{ id: string; friendly_name?: string; status: string }[]>([]);
+  const [mfaLoading, setMfaLoading] = useState(false);
+  const [mfaEnrollData, setMfaEnrollData] = useState<{
+    factorId: string;
+    qrCodeUri: string;
+    secret: string;
+  } | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaMessage, setMfaMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ownerAccessCodeActive, setOwnerAccessCodeActive] = useState<boolean | null>(null);
 
   // Firestore -> Supabase migration importer state
   const [migrationJson, setMigrationJson] = useState('');
@@ -537,11 +564,145 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
   };
 
+  const loadOwnerSecurityState = async () => {
+    setMfaLoading(true);
+    try {
+      const [{ data }, statusData] = await Promise.all([
+        supabase.auth.mfa.listFactors(),
+        fetch(buildApiUrl('/api/supabase/status'))
+          .then((r) => (r.ok ? safeReadJsonOrNull<{ ownerAccessCodeRequired?: boolean }>(r) : null))
+          .catch(() => null),
+      ]);
+      const totp = (data?.totp || []).map((f) => ({
+        id: f.id,
+        friendly_name: f.friendly_name,
+        status: String(f.status || ''),
+      }));
+      setMfaFactors(totp);
+      if (statusData && typeof statusData.ownerAccessCodeRequired === 'boolean') {
+        setOwnerAccessCodeActive(statusData.ownerAccessCodeRequired);
+      }
+    } catch {
+      // Ignore if MFA list isn't available yet
+    } finally {
+      setMfaLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'migration') {
+      loadOwnerSecurityState().catch(() => {});
+    }
+  }, [tab]);
+
+  const handleStartMfaEnroll = async () => {
+    setMfaLoading(true);
+    setMfaMessage(null);
+    try {
+      const { data, error } = await supabase.auth.mfa.enroll({
+        factorType: 'totp',
+        friendlyName: 'EDUGAP Owner Authenticator',
+      });
+      if (error || !data) {
+        throw error || new Error('Unable to start authenticator enrollment.');
+      }
+      setMfaEnrollData({
+        factorId: data.id,
+        qrCodeUri: data.totp.uri,
+        secret: data.totp.secret,
+      });
+      setMfaVerifyCode('');
+    } catch (err) {
+      setMfaMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to start 2FA setup.',
+      });
+    } finally {
+      setMfaLoading(false);
+    }
+  };
+
+  const handleConfirmMfaEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaEnrollData || !/^\d{6}$/.test(mfaVerifyCode.trim())) {
+      setMfaMessage({ ok: false, text: 'Enter the 6-digit code shown in your authenticator app.' });
+      return;
+    }
+    setMfaLoading(true);
+    setMfaMessage(null);
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: mfaEnrollData.factorId,
+        code: mfaVerifyCode.trim(),
+      });
+      if (error) throw error;
+      setMfaEnrollData(null);
+      setMfaVerifyCode('');
+      setMfaMessage({
+        ok: true,
+        text: 'Authenticator App 2FA is now active. Your Owner login now requires a 6-digit code after password sign-in.',
+      });
+      await loadOwnerSecurityState();
+    } catch (err) {
+      setMfaMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Invalid verification code. Try again.',
+      });
+    } finally {
+      setMfaLoading(false);
+    }
+  };
+
+  const handleRemoveMfaFactor = async (factorId: string) => {
+    setMfaLoading(true);
+    setMfaMessage(null);
+    try {
+      const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      if (error) throw error;
+      setMfaMessage({
+        ok: true,
+        text: 'Authenticator factor removed. You can enroll a new device anytime.',
+      });
+      await loadOwnerSecurityState();
+    } catch (err) {
+      setMfaMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to remove authenticator factor.',
+      });
+    } finally {
+      setMfaLoading(false);
+    }
+  };
+
+  const handleSwitchArkeselLiveMode = async () => {
+    setSavingGw(true);
+    setGwSaveAlert(null);
+    try {
+      const nextStatus = await savePlatformGatewaySettings({ arkeselSandbox: false });
+      setPlatformGwStatus(nextStatus);
+      setGwForm((prev) => ({ ...prev, arkeselSandbox: false }));
+      const msg =
+        'Switched Platform Arkesel SMS to Live Mode. New School Administrator & Staff invites will now deliver real SMS messages to handsets.';
+      setGwSaveAlert({ ok: true, text: msg });
+      setStatusMessage(msg);
+      await loadData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to switch Arkesel to Live Mode.';
+      setGwSaveAlert({ ok: false, text: msg });
+      setStatusMessage(msg);
+    } finally {
+      setSavingGw(false);
+    }
+  };
+
   const openAssignAdminModal = async (school: School) => {
     setAdminModalSchool(school);
     setLatestAdminUrl('');
+    setLatestAdminInviteId('');
     setLatestAdminTempPassword('');
     setLatestAdminNote('');
+    setLatestAdminSmsResult(null);
+    setAdminModalError('');
     setAdminInviteForm({
       targetName: school.headteacherName || '',
       targetEmail: school.email || '',
@@ -560,6 +721,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     e.preventDefault();
     if (!adminModalSchool || !adminInviteForm.targetName.trim()) return;
     setAssigningAdmin(true);
+    setAdminModalError('');
+    setLatestAdminSmsResult(null);
     try {
       const res = await createPortalInvite({
         school: adminModalSchool,
@@ -571,24 +734,68 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         sendSms: adminInviteForm.sendSms && Boolean(adminInviteForm.targetPhone.trim()),
       });
       setLatestAdminUrl(res.signupUrl);
+      setLatestAdminInviteId(res.invite.id);
       setLatestAdminTempPassword(res.temporaryPassword || '');
       setLatestAdminNote(res.accountDetail || '');
+      setLatestAdminSmsResult(res.smsResult || null);
       const list = await listSchoolPortalInvites(adminModalSchool.id);
       setAdminInvites(list);
       const smsNote = res.smsResult
-        ? res.smsResult.status === 'delivered'
-          ? ' · SMS: delivered'
-          : ` · SMS: ${res.smsResult.status}${res.smsResult.error ? ` (${res.smsResult.error})` : ''}`
+        ? res.smsResult.sandbox
+          ? ' · SMS: simulated in Sandbox Mode (not delivered to handset)'
+          : res.smsResult.status === 'delivered'
+            ? ' · SMS: delivered live'
+            : ` · SMS: ${res.smsResult.status}${res.smsResult.error ? ` (${res.smsResult.error})` : ''}`
         : '';
       setStatusMessage(
         `Created School Administrator login link for ${adminInviteForm.targetName.trim()} at ${adminModalSchool.name}${
           res.temporaryPassword ? ' with temporary password' : ''
-        } (sent via SMS instead of email)${smsNote}.`
+        }${smsNote}.`
       );
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Unable to generate School Administrator invite.');
+      const msg = err instanceof Error ? err.message : 'Unable to generate School Administrator invite.';
+      setAdminModalError(msg);
+      setStatusMessage(msg);
     } finally {
       setAssigningAdmin(false);
+    }
+  };
+
+  const handleResendAdminInviteSms = async (params: {
+    inviteId: string;
+    phone?: string;
+    regeneratePassword?: boolean;
+  }) => {
+    if (!adminModalSchool) return;
+    setResendingInviteId(params.inviteId);
+    setAdminModalError('');
+    try {
+      const res = await resendPortalInviteSms({
+        schoolId: adminModalSchool.id,
+        inviteId: params.inviteId,
+        phone: params.phone?.trim() || adminInviteForm.targetPhone.trim() || undefined,
+        regeneratePassword: params.regeneratePassword,
+      });
+      setLatestAdminInviteId(res.inviteId);
+      if (res.signupUrl) setLatestAdminUrl(res.signupUrl);
+      if (res.temporaryPassword) setLatestAdminTempPassword(res.temporaryPassword);
+      if (res.accountDetail) setLatestAdminNote(res.accountDetail);
+      setLatestAdminSmsResult(res.smsResult);
+      setStatusMessage(
+        res.smsResult.sandbox
+          ? 'SMS simulated in Sandbox Mode — disable Sandbox Mode in Gateways to deliver real SMS.'
+          : res.smsResult.status === 'delivered'
+            ? `Resent School Administrator SMS to ${res.targetPhone || 'recipient'}.`
+            : `SMS resend failed: ${res.smsResult.error || res.smsResult.detail || res.smsResult.status}`
+      );
+      const list = await listSchoolPortalInvites(adminModalSchool.id);
+      setAdminInvites(list);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resend invite SMS.';
+      setAdminModalError(msg);
+      setLatestAdminSmsResult({ status: 'failed', detail: msg, error: msg });
+    } finally {
+      setResendingInviteId('');
     }
   };
 
@@ -1770,6 +1977,28 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </div>
           )}
 
+          {(platformGwStatus?.arkeselSandbox === true || gatewayStatus.modes?.arkeselSandbox === true) && (
+            <div className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 max-w-2xl">
+                <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold">Arkesel Sandbox Mode Is Active — Real SMS Messages Are Not Being Sent</div>
+                  <p className="text-[11px] leading-relaxed">
+                    While Sandbox Mode is enabled, Arkesel simulates API responses without delivering text messages to real phone numbers (including School Administrator and Staff invites). Switch to Live SMS Mode to deliver messages to handsets.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={savingGw}
+                onClick={handleSwitchArkeselLiveMode}
+              >
+                {savingGw ? 'Switching...' : 'Switch to Live SMS Mode'}
+              </Button>
+            </div>
+          )}
+
           {gwSaveAlert && (
             <div
               className={`rounded-xl border p-4 text-xs font-medium ${
@@ -2110,10 +2339,114 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60 space-y-1">
                 <div className="font-semibold text-slate-900 dark:text-white">Active Owner Account</div>
-                <div className="font-mono text-[11px]">{actorEmail}</div>
-                <div className="text-[11px] text-slate-500">
-                  Supabase Auth Free Plan · Email/Password Auth + Arkesel SMS + Row Level Security (RLS)
+                {actorEmail && <div className="font-mono text-[11px]">{actorEmail}</div>}
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <span className={ownerAccessCodeActive ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-300 font-medium'}>
+                    <Lock className="inline h-3 w-3 mr-1" />
+                    {ownerAccessCodeActive
+                      ? 'Owner Access Passcode: Active'
+                      : 'Optional: set OWNER_ACCESS_CODE secret for an extra passcode layer'}
+                  </span>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3.5 dark:border-emerald-900 dark:bg-emerald-950/30 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                      <Smartphone className="h-3.5 w-3.5" />
+                      Two-Factor Authentication (Authenticator App)
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      Require a 6-digit rotating code from Google Authenticator, Authy, or 1Password every time the Owner signs in.
+                    </p>
+                  </div>
+                </div>
+
+                {mfaFactors.filter((f) => f.status === 'verified').length > 0 ? (
+                  <div className="space-y-2">
+                    {mfaFactors
+                      .filter((f) => f.status === 'verified')
+                      .map((factor) => (
+                        <div
+                          key={factor.id}
+                          className="flex items-center justify-between gap-2 rounded-md border border-emerald-300 bg-white px-2.5 py-2 dark:border-emerald-800 dark:bg-slate-900"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-emerald-800 dark:text-emerald-300">
+                              Active · {factor.friendly_name || 'Authenticator App'}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={mfaLoading}
+                            onClick={() => handleRemoveMfaFactor(factor.id)}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))}
+                  </div>
+                ) : mfaEnrollData ? (
+                  <form onSubmit={handleConfirmMfaEnroll} className="space-y-3">
+                    <div className="flex flex-col items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-white">
+                      <QRCodeSVG value={mfaEnrollData.qrCodeUri} size={156} level="M" />
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 break-all">
+                      Or enter setup key manually:{' '}
+                      <code className="font-mono font-semibold text-slate-900 dark:text-white">{mfaEnrollData.secret}</code>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        inputMode="numeric"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        placeholder="6-digit code"
+                        className="h-8 font-mono tracking-widest text-center"
+                        value={mfaVerifyCode}
+                        onChange={(e) => setMfaVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      />
+                      <Button type="submit" size="sm" disabled={mfaLoading}>
+                        {mfaLoading ? 'Verifying...' : 'Enable 2FA'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setMfaEnrollData(null);
+                          setMfaVerifyCode('');
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={mfaLoading}
+                    onClick={handleStartMfaEnroll}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    {mfaLoading ? 'Preparing...' : 'Set Up Authenticator App (2FA)'}
+                  </Button>
+                )}
+
+                {mfaMessage && (
+                  <div
+                    className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium ${
+                      mfaMessage.ok
+                        ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'
+                        : 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                    }`}
+                  >
+                    {mfaMessage.text}
+                  </div>
+                )}
               </div>
             </div>
           </Card>
@@ -2383,10 +2716,86 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </Button>
             </form>
 
+            {adminModalError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 flex items-start gap-2">
+                <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{adminModalError}</span>
+              </div>
+            )}
+
+            {latestAdminSmsResult && (
+              <div
+                className={`rounded-lg border p-3 space-y-2 ${
+                  latestAdminSmsResult.sandbox
+                    ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100'
+                    : latestAdminSmsResult.status === 'delivered'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {latestAdminSmsResult.sandbox ? (
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                  ) : latestAdminSmsResult.status === 'delivered' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
+                  ) : (
+                    <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                  )}
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-semibold">
+                      {latestAdminSmsResult.sandbox
+                        ? 'SMS Simulated in Sandbox Mode (Not Delivered to Phone)'
+                        : latestAdminSmsResult.status === 'delivered'
+                          ? 'SMS Delivered via Arkesel (Live)'
+                          : `SMS Not Delivered (${latestAdminSmsResult.status})`}
+                    </div>
+                    <p className="text-[11px] leading-snug">
+                      {latestAdminSmsResult.error || latestAdminSmsResult.detail}
+                    </p>
+                  </div>
+                </div>
+                {(latestAdminSmsResult.sandbox || latestAdminSmsResult.status === 'requires_credentials') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setAdminModalSchool(null);
+                      setTab('gateways');
+                    }}
+                  >
+                    Open Gateways to Configure Live SMS
+                  </Button>
+                )}
+              </div>
+            )}
+
             {latestAdminUrl && (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/40 space-y-2">
-                <div className="font-semibold text-emerald-950 dark:text-emerald-200">
-                  Administrator Sign-Up Link Ready
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-emerald-950 dark:text-emerald-200">
+                    Administrator Sign-Up Link Ready
+                  </div>
+                  {latestAdminInviteId && (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={resendingInviteId === latestAdminInviteId}
+                        onClick={() =>
+                          handleResendAdminInviteSms({
+                            inviteId: latestAdminInviteId,
+                            phone: adminInviteForm.targetPhone,
+                            regeneratePassword: !latestAdminTempPassword,
+                          })
+                        }
+                      >
+                        <Send className="h-3 w-3" />
+                        {resendingInviteId === latestAdminInviteId ? 'Sending...' : 'Resend SMS'}
+                      </Button>
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Input readOnly value={latestAdminUrl} className="font-mono text-[11px] h-8" />
@@ -2425,20 +2834,58 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               {adminInvites.length === 0 ? (
                 <p className="text-slate-500">No invites issued for this school yet.</p>
               ) : (
-                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-56 overflow-y-auto">
                   {adminInvites.map((inv) => {
                     const link = `${typeof window !== 'undefined' ? window.location.origin : ''}/?invite=${inv.id}`;
+                    const isBusy = resendingInviteId === inv.id;
                     return (
-                      <div key={inv.id} className="py-2 flex items-center justify-between gap-2">
+                      <div key={inv.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-semibold truncate">
                             {inv.targetName} · {inv.role}
                           </div>
                           <div className="font-mono text-[11px] text-slate-500">
                             {inv.id} · {inv.status}
+                            {inv.targetPhone ? ` · ${inv.targetPhone}` : ''}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {inv.status === 'pending' && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                title="Resend SMS to this invite phone number"
+                                onClick={() =>
+                                  handleResendAdminInviteSms({
+                                    inviteId: inv.id,
+                                    phone: inv.targetPhone || adminInviteForm.targetPhone,
+                                    regeneratePassword: false,
+                                  })
+                                }
+                              >
+                                <Send className="h-3 w-3" /> {isBusy ? 'Sending...' : 'Resend SMS'}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                title="Generate a fresh temporary password and resend via SMS"
+                                onClick={() =>
+                                  handleResendAdminInviteSms({
+                                    inviteId: inv.id,
+                                    phone: inv.targetPhone || adminInviteForm.targetPhone,
+                                    regeneratePassword: true,
+                                  })
+                                }
+                              >
+                                <KeyRound className="h-3 w-3" /> New PW + SMS
+                              </Button>
+                            </>
+                          )}
                           <Button
                             type="button"
                             size="sm"
