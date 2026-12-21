@@ -81,6 +81,7 @@ import {
   updateUserStatusByAdmin,
 } from '../services/edugapService';
 import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull, supabase } from '../lib/supabase';
+import { isSchoolPlanExpired } from '../lib/subscription';
 import { formatMoney } from '../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 
@@ -92,6 +93,7 @@ interface SuperAdminPortalProps {
   actorUid: string;
   actorEmail?: string;
   setupWarning?: string;
+  onClearSetupWarning?: () => void;
   onRefreshConfig: () => Promise<void>;
   onOpenSchool: (school: School) => void;
   onRegisterNewSchool: () => void;
@@ -105,6 +107,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   actorUid,
   actorEmail = '',
   setupWarning = '',
+  onClearSetupWarning,
   onRefreshConfig,
   onOpenSchool,
   onRegisterNewSchool,
@@ -270,7 +273,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setLoading(true);
     setLoadWarning('');
     try {
-      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes, platGw] = await Promise.all([
+      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes, platGw, sbStatus] = await Promise.all([
         listAllSchoolsForAdmin().catch((err) => {
           setLoadWarning(
             err instanceof Error
@@ -289,7 +292,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           .then((d) => d || {})
           .catch(() => ({})),
         getPlatformGatewaySettings().catch(() => null),
+        fetch(buildApiUrl('/api/supabase/status'))
+          .then((r) => (r.ok ? safeReadJsonOrNull<{ serverConfigured?: boolean }>(r) : null))
+          .catch(() => null),
       ]);
+      if (sbStatus?.serverConfigured && onClearSetupWarning) {
+        onClearSetupWarning();
+      }
       setSchools(allSchools);
       setApplications(allApps);
       setActivities(allActs);
@@ -361,14 +370,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   }, [plans, pricingRules, defaultTrialDays]);
 
   const handleToggleSchoolStatus = async (school: School, nextStatus: SubscriptionStatus) => {
-    await suspendOrReactivateSchool({
+    const expired = isSchoolPlanExpired(school);
+    const res = await suspendOrReactivateSchool({
       school,
       suspend: nextStatus === 'suspended',
       reason: nextStatus === 'suspended' ? 'Suspended by Platform Owner' : undefined,
+      extendDays: nextStatus === 'active' && expired ? 30 : undefined,
       actorUid,
       actorEmail,
     });
-    setStatusMessage(`${nextStatus === 'suspended' ? 'Suspended' : 'Reactivated'} ${school.name}.`);
+    setStatusMessage(
+      nextStatus === 'suspended'
+        ? `Suspended ${school.name}.`
+        : res.subscriptionExpiresAt
+          ? `Reactivated ${school.name} (extended through ${res.subscriptionExpiresAt.slice(0, 10)}).`
+          : `Reactivated ${school.name}.`
+    );
     await loadData();
   };
 
@@ -679,9 +696,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       });
       setMfaVerifyCode('');
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to start 2FA setup.';
       setMfaMessage({
         ok: false,
-        text: err instanceof Error ? err.message : 'Unable to start 2FA setup.',
+        text: rawMsg.toLowerCase().includes('auth session missing')
+          ? 'Your sign-in session has expired. Sign out and sign back in to manage 2FA.'
+          : rawMsg,
       });
     } finally {
       setMfaLoading(false);
@@ -710,9 +730,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       });
       await loadOwnerSecurityState();
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Invalid verification code. Try again.';
       setMfaMessage({
         ok: false,
-        text: err instanceof Error ? err.message : 'Invalid verification code. Try again.',
+        text: rawMsg.toLowerCase().includes('auth session missing')
+          ? 'Your sign-in session has expired. Sign out and sign back in to manage 2FA.'
+          : rawMsg,
       });
     } finally {
       setMfaLoading(false);
@@ -731,9 +754,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       });
       await loadOwnerSecurityState();
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to remove authenticator factor.';
       setMfaMessage({
         ok: false,
-        text: err instanceof Error ? err.message : 'Unable to remove authenticator factor.',
+        text: rawMsg.toLowerCase().includes('auth session missing')
+          ? 'Your sign-in session has expired. Sign out and sign back in to manage 2FA.'
+          : rawMsg,
       });
     } finally {
       setMfaLoading(false);
@@ -921,8 +947,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       s.town.toLowerCase().includes(search.toLowerCase())
   );
 
-  const activeCount = schools.filter((s) => s.approved && s.subscriptionStatus !== 'suspended').length;
-  const suspendedCount = schools.filter((s) => s.subscriptionStatus === 'suspended').length;
+  const activeCount = schools.filter(
+    (s) => s.approved && s.subscriptionStatus !== 'suspended' && !isSchoolPlanExpired(s)
+  ).length;
+  const suspendedCount = schools.filter(
+    (s) => s.subscriptionStatus === 'suspended' || isSchoolPlanExpired(s)
+  ).length;
   const pendingAppsCount = applications.filter((a) => a.status === 'Pending Review' || a.status === 'Under Review').length;
   const approvedAppsCount = applications.filter((a) => a.status === 'Approved').length;
   const rejectedAppsCount = applications.filter((a) => a.status === 'Rejected').length;
@@ -938,7 +968,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     return matchesStatus && matchesSearch;
   });
   const estimatedArr = schools.reduce((sum, s) => {
-    if (s.subscriptionStatus === 'suspended') return sum;
+    if (s.subscriptionStatus === 'suspended' || isSchoolPlanExpired(s)) return sum;
     const quote = calculateSchoolSubscriptionQuote({
       plans,
       pricingRules,
@@ -1313,10 +1343,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           </div>
                         </td>
                         <td className="px-5 py-3.5 text-xs">
-                          <div className={`font-semibold capitalize ${s.subscriptionStatus === 'suspended' ? 'text-red-600' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                            {s.subscriptionStatus} {s.approved ? '· Approved' : '· Pending'}
-                          </div>
-                          <div className="text-slate-500 font-mono tabular-nums">Exp: {s.subscriptionExpiresAt}</div>
+                          {(() => {
+                            const expired = isSchoolPlanExpired(s);
+                            const isBlocked = s.subscriptionStatus === 'suspended' || expired;
+                            return (
+                              <>
+                                <div className={`font-semibold capitalize ${isBlocked ? 'text-red-600' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                  {expired ? 'Expired' : s.subscriptionStatus} {s.approved ? '· Approved' : '· Pending'}
+                                </div>
+                                <div className="text-slate-500 font-mono tabular-nums">
+                                  Exp: {s.subscriptionExpiresAt ? String(s.subscriptionExpiresAt).slice(0, 10) : '—'}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="px-5 py-3.5 text-right space-x-1.5 whitespace-nowrap">
                           <Button
@@ -1354,9 +1394,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <Button size="sm" variant="outline" onClick={() => onOpenSchool(s)}>
                             Enter Portal
                           </Button>
-                          {s.subscriptionStatus === 'suspended' ? (
+                          {s.subscriptionStatus === 'suspended' || isSchoolPlanExpired(s) ? (
                             <Button size="sm" onClick={() => handleToggleSchoolStatus(s, 'active')}>
-                              Reactivate
+                              {isSchoolPlanExpired(s) ? 'Reactivate (+30d)' : 'Reactivate'}
                             </Button>
                           ) : (
                             <Button size="sm" variant="ghost" onClick={() => handleToggleSchoolStatus(s, 'suspended')}>
@@ -2638,7 +2678,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
-              <div><strong>Region / District:</strong> {reviewingApp.region} / {reviewingApp.district}</div>
+              <div><strong>Location:</strong> {reviewingApp.country || 'Ghana'} · {reviewingApp.region} / {reviewingApp.district}</div>
               <div><strong>Town / Location:</strong> {reviewingApp.town}</div>
               <div className="sm:col-span-2"><strong>Physical Address:</strong> {reviewingApp.address}</div>
               <div><strong>Official Email:</strong> {reviewingApp.officialEmail}</div>

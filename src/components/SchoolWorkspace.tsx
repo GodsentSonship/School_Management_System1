@@ -32,6 +32,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Receipt,
+  RefreshCw,
   Search,
   Settings,
   ShieldAlert,
@@ -110,7 +111,9 @@ import {
 import { TeacherPortalModule, type TeacherTab } from './modules/TeacherPortalModule';
 import { ComplaintsInboxModule } from './modules/ComplaintsInboxModule';
 import { ChatRoomModule } from './modules/ChatRoomModule';
+import { getSchoolExpiryIso, isSchoolPlanExpired } from '../lib/subscription';
 import { SmsTopUpModal } from './modals/SmsTopUpModal';
+import { ReactivateSubscriptionModal } from './modals/ReactivateSubscriptionModal';
 import { DocumentTemplateStudio } from './DocumentTemplateStudio';
 import { AccountantDashboard } from './dashboards/AccountantDashboard';
 import { AdminDashboardOverview, handleAdminCompleteActivation } from './dashboards/AdminDashboardOverview';
@@ -420,10 +423,22 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     setActiveNav(getDefaultNavForRole());
   }, [effectiveRole, school.id]);
 
+  const [reactivateOpen, setReactivateOpen] = useState(false);
+  const [expiryNowMs, setExpiryNowMs] = useState(() => Date.now());
+
   const currentSchool = liveSchool && liveSchool.id === school.id ? liveSchool : school;
+  const isLiveSchoolExpired = !isSuperAdmin && isSchoolPlanExpired(currentSchool, expiryNowMs);
   const isLiveSchoolLocked =
     !isSuperAdmin &&
-    (currentSchool.approved !== true || currentSchool.subscriptionStatus === 'suspended');
+    (currentSchool.approved !== true ||
+      currentSchool.subscriptionStatus === 'suspended' ||
+      isLiveSchoolExpired);
+
+  useEffect(() => {
+    if (isSuperAdmin || isLiveSchoolExpired) return;
+    const id = window.setInterval(() => setExpiryNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [isSuperAdmin, isLiveSchoolExpired]);
 
   useEffect(() => {
     if (!isAdminOrOwner || isLiveSchoolLocked || !currentSchool.id || !currentSchool.smsSenderId) return;
@@ -1869,7 +1884,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
                 {currentSchool.approved !== true
                   ? 'School Pending Platform Owner Approval'
-                  : 'School Workspace Suspended'}
+                  : isLiveSchoolExpired
+                    ? 'Your Subscription Is Expired'
+                    : 'School Workspace Suspended'}
               </h2>
               <p className="text-xs text-slate-500">
                 {currentSchool.name} ({currentSchool.schoolCode})
@@ -1879,7 +1896,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             {currentSchool.approved !== true
               ? 'This school tenant has not been approved by the EDUGAP Platform Owner yet.'
-              : currentSchool.statusReason || 'Access to this school workspace has been suspended by the Platform Owner.'}
+              : isLiveSchoolExpired
+                ? `Your subscription is expired${
+                    getSchoolExpiryIso(currentSchool)
+                      ? ` (expired ${new Date(getSchoolExpiryIso(currentSchool)!).toLocaleDateString()})`
+                      : ''
+                  }. Reactivate your plan to regain access to your school workspace.`
+                : currentSchool.statusReason || 'Access to this school workspace has been suspended by the Platform Owner.'}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
             {isSuperAdmin && allAccessibleSchools.length > 1 && (
@@ -1896,11 +1919,35 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 ))}
               </Select>
             )}
+            {isLiveSchoolExpired && (
+              <Button
+                size="sm"
+                className="bg-red-600 text-white hover:bg-red-700"
+                onClick={() => setReactivateOpen(true)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Reactivate Subscription
+              </Button>
+            )}
             <Button size="sm" variant="gold" onClick={onSignOut}>
               <LogOut className="h-3.5 w-3.5" /> Sign Out
             </Button>
           </div>
         </Card>
+        <ReactivateSubscriptionModal
+          open={reactivateOpen}
+          info={
+            isLiveSchoolExpired
+              ? {
+                  schoolId: currentSchool.id,
+                  schoolName: currentSchool.name,
+                  schoolCode: currentSchool.schoolCode,
+                  expiredAt: getSchoolExpiryIso(currentSchool),
+                }
+              : null
+          }
+          defaultEmail={actorEmail}
+          onClose={() => setReactivateOpen(false)}
+        />
       </div>
     );
   }

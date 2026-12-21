@@ -51,6 +51,8 @@ import {
   submitSchoolApplication,
 } from '../services/edugapService';
 import { Button, Card, Input, PWAInstallButton, Select, Textarea } from './ui/Primitives';
+import { LocationCascadeFields, SearchableSelect } from './ui/SearchableSelect';
+import { loadCountries, type CountryOption } from '../data/locations';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
 
 interface LandingPageProps {
@@ -140,6 +142,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     logoUrl: '',
     schoolType: 'Basic School' as SchoolType,
     registrationNumber: '',
+    country: 'Ghana',
     region: '',
     district: '',
     town: '',
@@ -161,6 +164,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [statusChecking, setStatusChecking] = useState(false);
   const [statusResult, setStatusResult] = useState<ApplicationPublicStatus | null>(null);
   const [statusNotFound, setStatusNotFound] = useState(false);
+
+  // Lazy-loaded world countries list for the Setup Quote Inquiry form
+  const [worldCountries, setWorldCountries] = useState<CountryOption[]>([]);
+  React.useEffect(() => {
+    if (!inquiryOpen || worldCountries.length > 0) return;
+    let active = true;
+    loadCountries().then((list) => {
+      if (active) setWorldCountries(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [inquiryOpen, worldCountries.length]);
 
   const handleCheckStatus = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -449,19 +465,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block font-medium mb-1.5">Region *</label>
-                    <Input required placeholder="e.g. Greater Accra" value={applyForm.region} onChange={(e) => setApplyForm({ ...applyForm, region: e.target.value })} />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1.5">District / Municipality *</label>
-                    <Input required placeholder="e.g. Ayawaso West" value={applyForm.district} onChange={(e) => setApplyForm({ ...applyForm, district: e.target.value })} />
-                  </div>
+                  <LocationCascadeFields
+                    country={applyForm.country}
+                    region={applyForm.region}
+                    district={applyForm.district}
+                    required
+                    labelClassName="block font-medium mb-1.5"
+                    onChange={(next) =>
+                      setApplyForm({
+                        ...applyForm,
+                        country: next.country,
+                        region: next.region,
+                        district: next.district,
+                      })
+                    }
+                  />
                   <div>
                     <label className="block font-medium mb-1.5">Town / Suburb *</label>
                     <Input required placeholder="e.g. East Legon, Accra" value={applyForm.town} onChange={(e) => setApplyForm({ ...applyForm, town: e.target.value })} />
                   </div>
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="block font-medium mb-1.5">Physical / Digital Address *</label>
                     <Input required placeholder="Street / Plot No. / GhanaPost GPS (e.g. GA-123-4567)" value={applyForm.address} onChange={(e) => setApplyForm({ ...applyForm, address: e.target.value })} />
                   </div>
@@ -698,10 +721,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
                 <div>
                   <label className="block font-medium mb-1.5">Country</label>
-                  <Input
-                    placeholder="Ghana"
+                  <SearchableSelect
                     value={inquiryForm.country}
-                    onChange={(e) => setInquiryForm({ ...inquiryForm, country: e.target.value })}
+                    onChange={(nextCountry) => setInquiryForm({ ...inquiryForm, country: nextCountry })}
+                    options={worldCountries.map((c) => ({
+                      value: c.name,
+                      label: c.name,
+                      badge: c.code,
+                      keywords: c.code,
+                    }))}
+                    pinnedValues={['Ghana', 'Nigeria', 'Kenya', 'South Africa', 'United Kingdom', 'United States']}
+                    placeholder="Select country..."
+                    searchPlaceholder="Search all countries or code (e.g. GH)..."
+                    loading={inquiryOpen && worldCountries.length === 0}
+                    icon={<Globe className="h-3.5 w-3.5" />}
                   />
                 </div>
               </div>

@@ -13,6 +13,7 @@ import type {
   AssessmentComponent,
   AssignmentSubmission,
   AttendanceRecord,
+  BillingCycle,
   ClassRoom,
   ClassroomSlide,
   Employee,
@@ -1542,20 +1543,69 @@ export async function claimPortalInvite(params: {
         : {}),
     }),
   });
-  const payload = await parseJsonResponse(res) as {
+  const payload = (await parseJsonResponse(res)) as {
     invite?: PortalInvite;
     school?: School | null;
     member?: SchoolMember;
+    code?: string;
+    schoolId?: string;
+    schoolName?: string;
+    schoolCode?: string;
+    expiredAt?: string | null;
     error?: string;
   };
   if (!res.ok || !payload.invite || !payload.member) {
-    throw new Error(payload.error || 'Failed to activate portal invitation.');
+    const err = new Error(payload.error || 'Failed to activate portal invitation.') as Error & {
+      code?: string;
+      status?: number;
+      schoolId?: string;
+      schoolName?: string;
+      schoolCode?: string;
+      expiredAt?: string;
+    };
+    err.status = res.status;
+    err.code = payload.code;
+    err.schoolId = payload.schoolId;
+    err.schoolName = payload.schoolName;
+    err.schoolCode = payload.schoolCode;
+    err.expiredAt = payload.expiredAt || undefined;
+    throw err;
   }
   return {
     invite: payload.invite,
     school: payload.school || null,
     member: payload.member,
   };
+}
+
+export async function requestSubscriptionReactivation(params: {
+  schoolId: string;
+  inviteCode?: string;
+  contactName: string;
+  contactEmail?: string;
+  contactPhone: string;
+  billingCycle: BillingCycle;
+  note?: string;
+}): Promise<{ ok: boolean; ticketId: string }> {
+  const { data: sess } = await supabase.auth.getSession();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (sess.session?.access_token) {
+    headers.Authorization = `Bearer ${sess.session.access_token}`;
+  }
+  const res = await fetch(buildApiUrl('/api/subscriptions/reactivate-request'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  const payload = (await parseJsonResponse(res, '/api/subscriptions/reactivate-request')) as {
+    ok?: boolean;
+    ticketId?: string;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Unable to submit reactivation request.');
+  }
+  return { ok: true, ticketId: payload.ticketId || '' };
 }
 
 // ============================================================
@@ -3077,6 +3127,7 @@ export async function submitSchoolApplication(params: {
   logoUrl?: string;
   schoolType: SchoolType;
   registrationNumber?: string;
+  country?: string;
   region: string;
   district: string;
   town: string;
@@ -3108,6 +3159,7 @@ export async function submitSchoolApplication(params: {
       logoUrl: params.logoUrl || '',
       schoolType: params.schoolType,
       registrationNumber: params.registrationNumber?.trim() || '',
+      country: params.country?.trim() || 'Ghana',
       region: params.region.trim(),
       district: params.district.trim(),
       town: params.town.trim(),
@@ -3285,9 +3337,10 @@ export async function suspendOrReactivateSchool(params: {
   school: School;
   suspend: boolean;
   reason?: string;
+  extendDays?: number;
   actorUid: string;
   actorEmail: string;
-}) {
+}): Promise<{ subscriptionExpiresAt?: string }> {
   const res = await authenticatedFetch('/api/admin/schools/status', {
     method: 'POST',
     body: JSON.stringify({
@@ -3295,12 +3348,18 @@ export async function suspendOrReactivateSchool(params: {
       schoolName: params.school.name,
       subscriptionStatus: params.suspend ? 'suspended' : 'active',
       reason: params.reason || '',
+      ...(typeof params.extendDays === 'number' ? { extendDays: params.extendDays } : {}),
     }),
   });
-  const payload = await parseJsonResponse(res) as { ok?: boolean; error?: string };
+  const payload = (await parseJsonResponse(res)) as {
+    ok?: boolean;
+    subscriptionExpiresAt?: string;
+    error?: string;
+  };
   if (!res.ok || !payload.ok) {
     throw new Error(payload.error || 'Failed to update school workspace status.');
   }
+  return { subscriptionExpiresAt: payload.subscriptionExpiresAt };
 }
 
 export async function deleteSchoolByAdmin(params: {

@@ -1025,6 +1025,27 @@ function doesServerFeeApplyToStudent(params: {
   return true;
 }
 
+function getSchoolExpiryString(row: { data?: unknown }): string | undefined {
+  const extra = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : {};
+  const raw = extra.subscriptionExpiresAt || extra.trialEndsAt;
+  return raw ? String(raw).trim() : undefined;
+}
+
+function isSchoolSubscriptionExpired(row?: {
+  subscription_status?: unknown;
+  data?: unknown;
+} | null): boolean {
+  if (!row) return false;
+  if (String(row.subscription_status || '').toLowerCase() === 'expired') return true;
+  const raw = getSchoolExpiryString(row);
+  if (!raw) return false;
+  const endMs = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? new Date(`${raw}T23:59:59.999Z`).getTime()
+    : new Date(raw).getTime();
+  if (!Number.isFinite(endMs)) return false;
+  return endMs <= Date.now();
+}
+
 export async function verifySchoolAdminAccess(
   client: SupabaseClient,
   schoolId: string,
@@ -1034,10 +1055,15 @@ export async function verifySchoolAdminAccess(
   if (isPlatformAdmin) return true;
   const { data: sch } = await client
     .from('schools')
-    .select('id, approved, subscription_status, owner_uid')
+    .select('id, approved, subscription_status, owner_uid, data')
     .eq('id', schoolId)
     .maybeSingle();
-  if (!sch || sch.approved !== true || sch.subscription_status === 'suspended') {
+  if (
+    !sch ||
+    sch.approved !== true ||
+    sch.subscription_status === 'suspended' ||
+    isSchoolSubscriptionExpired(sch)
+  ) {
     return false;
   }
   if (sch.owner_uid && String(sch.owner_uid) === uid) {
@@ -1062,10 +1088,15 @@ export async function verifySchoolMemberAccess(
   if (isPlatformAdmin) return { allowed: true, role: 'Platform Super Admin' };
   const { data: sch } = await client
     .from('schools')
-    .select('id, approved, subscription_status, owner_uid')
+    .select('id, approved, subscription_status, owner_uid, data')
     .eq('id', schoolId)
     .maybeSingle();
-  if (!sch || sch.approved !== true || sch.subscription_status === 'suspended') {
+  if (
+    !sch ||
+    sch.approved !== true ||
+    sch.subscription_status === 'suspended' ||
+    isSchoolSubscriptionExpired(sch)
+  ) {
     return { allowed: false };
   }
   const { data: mem } = await client
@@ -1123,6 +1154,7 @@ function mapSchoolRowToModel(row: Record<string, unknown>): Record<string, unkno
     approved: Boolean(row.approved),
     subscriptionPlan: row.subscription_plan,
     subscriptionStatus: row.subscription_status,
+    subscriptionExpired: isSchoolSubscriptionExpired(row),
     statusReason: row.status_reason ?? extra.statusReason,
     customSubscriptionPriceGhs:
       row.custom_subscription_price_ghs !== null && row.custom_subscription_price_ghs !== undefined
@@ -1933,6 +1965,7 @@ export function registerSupabaseRoutes(
     }
 
     const schoolName = String(b.schoolName || '').trim();
+    const country = String(b.country || 'Ghana').trim() || 'Ghana';
     const region = String(b.region || '').trim();
     const district = String(b.district || '').trim();
     const town = String(b.town || '').trim();
@@ -1972,6 +2005,7 @@ export function registerSupabaseRoutes(
       logoUrl: logoUrlRaw,
       schoolType: String(b.schoolType || 'Primary School'),
       registrationNumber: String(b.registrationNumber || '').trim(),
+      country,
       region,
       district,
       town,
@@ -2193,6 +2227,18 @@ export function registerSupabaseRoutes(
       const { data: schoolRow } = await adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle();
       if (!schoolRow) {
         return res.status(404).json({ error: 'Associated school tenant was not found.' });
+      }
+      if (!isPlatformAdmin && isSchoolSubscriptionExpired(schoolRow)) {
+        const expiredAt = getSchoolExpiryString(schoolRow);
+        return res.status(403).json({
+          code: 'SUBSCRIPTION_EXPIRED',
+          schoolId: String(schoolRow.id),
+          schoolName: String(schoolRow.name || ''),
+          schoolCode: String(schoolRow.school_code || ''),
+          expiredAt: expiredAt || null,
+          error:
+            'Your subscription is expired. Reactivate your plan to regain access to your school workspace.',
+        });
       }
       if (!isPlatformAdmin && (schoolRow.approved !== true || schoolRow.subscription_status === 'suspended')) {
         return res.status(403).json({ error: 'This school is pending approval or currently suspended.' });
@@ -2503,6 +2549,11 @@ export function registerSupabaseRoutes(
       });
     }
     if (meta) {
+      const { data: schMeta } = await adminRes.client
+        .from('schools')
+        .select('subscription_status, data')
+        .eq('id', String(meta.school_id))
+        .maybeSingle();
       return res.json({
         id: meta.id,
         inviteCode: meta.invite_code,
@@ -2518,6 +2569,8 @@ export function registerSupabaseRoutes(
         usageCount: meta.usage_count ?? 0,
         requiredFields: Array.isArray(meta.required_fields) ? meta.required_fields : [],
         defaultRoleHint: meta.default_role_hint || 'Teacher',
+        subscriptionExpired: schMeta ? isSchoolSubscriptionExpired(schMeta) : false,
+        subscriptionExpiresAt: schMeta ? getSchoolExpiryString(schMeta) : undefined,
         createdAt: meta.created_at,
       });
     }
@@ -2544,7 +2597,7 @@ export function registerSupabaseRoutes(
 
     const { data: sch } = await adminRes.client
       .from('schools')
-      .select('name, school_code, data')
+      .select('name, school_code, subscription_status, data')
       .eq('id', String(invRow.school_id))
       .maybeSingle();
     const invExtra = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
@@ -2565,8 +2618,172 @@ export function registerSupabaseRoutes(
       usageCount: invRow.usage_count ?? 0,
       requiredFields: Array.isArray(invRow.required_fields) ? invRow.required_fields : [],
       defaultRoleHint: String(invRow.role || 'Teacher'),
+      subscriptionExpired: sch ? isSchoolSubscriptionExpired(sch) : false,
+      subscriptionExpiresAt: sch ? getSchoolExpiryString(sch) : undefined,
       createdAt: invRow.created_at,
     });
+  });
+
+  // Rate-limited subscription reactivation request (for expired/suspended schools from login modal or lock screen)
+  app.post('/api/subscriptions/reactivate-request', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`reactivate_req:${ip}`, 6, 15 * 60 * 1000)) {
+      return res.status(429).json({
+        error: 'Too many reactivation requests. Please wait a few minutes before trying again.',
+      });
+    }
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+    const body = (req.body || {}) as {
+      schoolId?: string;
+      inviteCode?: string;
+      contactName?: string;
+      contactEmail?: string;
+      contactPhone?: string;
+      billingCycle?: string;
+      note?: string;
+    };
+
+    const schoolId = String(body.schoolId || '').trim();
+    const contactName = String(body.contactName || '').trim().slice(0, 120);
+    const contactPhone = String(body.contactPhone || '').trim().slice(0, 40);
+    const contactEmail = String(body.contactEmail || '').trim().toLowerCase().slice(0, 160);
+    const billingCycle = ['monthly', 'quarterly', 'annual'].includes(String(body.billingCycle || ''))
+      ? String(body.billingCycle)
+      : 'annual';
+    const note = String(body.note || '').trim().slice(0, 1000);
+    const inviteCode = String(body.inviteCode || '').trim().slice(0, 120);
+
+    if (!schoolId || !contactName || !contactPhone) {
+      return res.status(400).json({
+        error: 'schoolId, contactName, and contactPhone are required.',
+      });
+    }
+
+    try {
+      const { data: sch } = await adminClient
+        .from('schools')
+        .select('id, name, school_code, owner_uid, subscription_status, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (!sch) {
+        return res.status(404).json({ error: 'School record not found.' });
+      }
+
+      // Authorize caller via authenticated school membership OR a valid invite belonging to this school
+      let authorized = false;
+      const authHeader = String(req.headers.authorization || '');
+      let requesterUid = '';
+      if (authHeader.startsWith('Bearer ')) {
+        const token = authHeader.slice(7).trim();
+        const { data: userRes } = await adminClient.auth.getUser(token);
+        if (userRes?.user) {
+          requesterUid = userRes.user.id;
+          if (String(sch.owner_uid || '') === requesterUid) {
+            authorized = true;
+          } else {
+            const { data: mem } = await adminClient
+              .from('school_members')
+              .select('id')
+              .eq('school_id', schoolId)
+              .eq('uid', requesterUid)
+              .maybeSingle();
+            if (mem) authorized = true;
+          }
+        }
+      }
+      if (!authorized && inviteCode && /^[a-zA-Z0-9_-]{4,80}$/.test(inviteCode)) {
+        const { data: inv } = await adminClient
+          .from('portal_invites')
+          .select('id, school_id, status')
+          .or(`id.eq.${inviteCode},invite_code.eq.${inviteCode}`)
+          .eq('school_id', schoolId)
+          .neq('status', 'revoked')
+          .maybeSingle();
+        if (inv) authorized = true;
+      }
+
+      if (!authorized) {
+        return res.status(403).json({
+          error: 'Sign in with your school account or provide your school invite link to request reactivation.',
+        });
+      }
+
+      const schoolName = String(sch.name || 'EDUGAP School');
+      const schoolCode = String(sch.school_code || '');
+      const ticketId = genId('tkt');
+      const nowIso = new Date().toISOString();
+      const expiredAt = getSchoolExpiryString(sch) || 'N/A';
+
+      const ticketPayload = {
+        id: ticketId,
+        schoolId,
+        schoolName,
+        createdByUid: requesterUid || 'expired_login_requester',
+        createdByName: contactName,
+        category: 'billing_reactivation',
+        subject: `Subscription Reactivation Request · ${schoolName} (${schoolCode})`,
+        message: [
+          `Preferred Renewal Cycle: ${billingCycle}`,
+          `Contact Name: ${contactName}`,
+          `Contact Phone: ${contactPhone}`,
+          contactEmail ? `Contact Email: ${contactEmail}` : '',
+          `Expired On: ${expiredAt}`,
+          note ? `Notes / Payment Ref: ${note}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        priority: 'high',
+        status: 'open',
+        createdAt: nowIso,
+      };
+
+      await adminClient.from('support_tickets').insert({
+        id: ticketId,
+        school_id: schoolId,
+        status: 'open',
+        data: ticketPayload,
+      });
+
+      await adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: requesterUid || 'expired_user',
+        actor_email: contactEmail || 'unauthenticated-invite',
+        action: 'SUBSCRIPTION_REACTIVATION_REQUESTED',
+        target_type: 'school',
+        target_id: schoolId,
+        summary: `Reactivation requested for ${schoolName} (${schoolCode}) by ${contactName} (${contactPhone}) · Cycle: ${billingCycle}.`,
+      });
+
+      // Notify Platform Owner via Resend if configured (best-effort)
+      const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+      const resendFrom = (process.env.RESEND_FROM_EMAIL || '').trim();
+      const ownerEmail = getPlatformOwnerEmail();
+      if (resendApiKey && resendFrom && ownerEmail) {
+        fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: resendFrom,
+            to: [ownerEmail],
+            subject: `Subscription Reactivation Request: ${schoolName} (${schoolCode})`,
+            text: `${ticketPayload.subject}\n\n${ticketPayload.message}\n\nTicket ID: ${ticketId}`,
+          }),
+        }).catch(() => {});
+      }
+
+      return res.json({ ok: true, ticketId });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit reactivation request.',
+      });
+    }
   });
 
   // Provision a portal invite (with automatic server-side temporary password for staff & school admin emails)
@@ -3923,29 +4140,59 @@ export function registerSupabaseRoutes(
     }
   });
 
-  // Platform Owner: Suspend or Reactivate School
+  // Platform Owner: Suspend or Reactivate School (extends expiry if currently expired)
   app.post('/api/admin/schools/status', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
     const { user, adminClient } = ctx;
-    const { schoolId, schoolName, subscriptionStatus, reason } = req.body as {
+    const { schoolId, schoolName, subscriptionStatus, reason, extendDays } = req.body as {
       schoolId?: string;
       schoolName?: string;
       subscriptionStatus?: string;
       reason?: string;
+      extendDays?: number;
     };
     if (!schoolId || !subscriptionStatus) {
       return res.status(400).json({ error: 'schoolId and subscriptionStatus are required.' });
     }
     try {
+      let nextExpiryIso: string | undefined;
+      const updatePayload: Record<string, unknown> = {
+        approved: true,
+        subscription_status: subscriptionStatus,
+        status_reason: reason || null,
+      };
+
+      if (subscriptionStatus === 'active') {
+        const { data: currentSch } = await adminClient
+          .from('schools')
+          .select('subscription_status, data')
+          .eq('id', schoolId)
+          .maybeSingle();
+        const extra =
+          currentSch?.data && typeof currentSch.data === 'object'
+            ? { ...(currentSch.data as Record<string, unknown>) }
+            : {};
+        const wasExpired = currentSch ? isSchoolSubscriptionExpired(currentSch) : false;
+        const requestedExtend =
+          typeof extendDays === 'number' && Number.isFinite(extendDays) && extendDays > 0
+            ? Math.min(3660, Math.floor(extendDays))
+            : wasExpired
+              ? 30
+              : 0;
+        if (requestedExtend > 0) {
+          nextExpiryIso = new Date(Date.now() + requestedExtend * 86400000).toISOString();
+          extra.subscriptionExpiresAt = nextExpiryIso;
+          extra.trialEndsAt = nextExpiryIso;
+          extra.subscriptionStatus = 'active';
+          updatePayload.data = extra;
+        }
+      }
+
       await adminClient
         .from('schools')
-        .update({
-          approved: true,
-          subscription_status: subscriptionStatus,
-          status_reason: reason || null,
-        })
+        .update(updatePayload)
         .eq('id', schoolId);
 
       await adminClient.from('platform_activities').insert({
@@ -3955,10 +4202,12 @@ export function registerSupabaseRoutes(
         action: subscriptionStatus === 'suspended' ? 'SCHOOL_SUSPENDED' : 'SCHOOL_ACTIVATED',
         target_type: 'school',
         target_id: schoolId,
-        summary: `${subscriptionStatus === 'suspended' ? 'Suspended' : 'Activated'} ${schoolName || schoolId}${reason ? ` — ${reason}` : ''}`,
+        summary: `${subscriptionStatus === 'suspended' ? 'Suspended' : 'Reactivated'} ${schoolName || schoolId}${
+          nextExpiryIso ? ` (extended through ${nextExpiryIso.slice(0, 10)})` : ''
+        }${reason ? ` — ${reason}` : ''}`,
       });
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, subscriptionExpiresAt: nextExpiryIso });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update school status.' });
     }

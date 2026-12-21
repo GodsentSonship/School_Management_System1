@@ -10,7 +10,7 @@ export type SchoolType =
 
 export type SubscriptionPlanId = 'STARTER' | 'STANDARD' | 'PROFESSIONAL' | 'ENTERPRISE' | 'CUSTOM';
 export type BillingCycle = 'monthly' | 'quarterly' | 'annual';
-export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
+export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended' | 'expired';
 export type PricingModelType = 'hybrid' | 'per_student' | 'flat_tier';
 
 export type RoleName =
@@ -282,6 +282,7 @@ export interface School {
   subscriptionStatus: SubscriptionStatus;
   trialEndsAt: string;
   subscriptionExpiresAt: string;
+  subscriptionExpired?: boolean;
   graceDays: number;
   approved: boolean;
   ownerUid: string;
@@ -1087,6 +1088,7 @@ export interface SchoolApplication {
   logoUrl?: string;
   schoolType: SchoolType;
   registrationNumber?: string;
+  country?: string;
   region: string;
   district: string;
   town: string;
@@ -1135,6 +1137,8 @@ export interface PublicInviteMeta {
   maxUses?: number | null;
   usageCount?: number;
   requiredFields?: string[];
+  subscriptionExpired?: boolean;
+  subscriptionExpiresAt?: string;
   createdAt: string;
 }
 

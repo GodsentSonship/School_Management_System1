@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
-import { AlertTriangle, Clock, KeyRound, LogOut, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Clock, KeyRound, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull, supabase, testSupabaseConnection } from './lib/supabase';
+import { getSchoolExpiryIso, isSchoolPlanExpired } from './lib/subscription';
 import {
   checkOwnerInitAllowed,
   claimPortalInvite,
@@ -37,6 +38,10 @@ import {
   type PortalAuthSubmitOpts,
   type PortalLoginRole,
 } from './components/PortalAuthModal';
+import {
+  ReactivateSubscriptionModal,
+  type ExpiredSchoolInfo,
+} from './components/modals/ReactivateSubscriptionModal';
 
 type AppView = 'landing' | 'onboarding' | 'super_admin' | 'school_workspace';
 
@@ -159,6 +164,10 @@ export default function App() {
   // Brute-force / failed login throttle
   const [failedLoginCount, setFailedLoginCount] = useState(0);
   const [loginLockoutUntil, setLoginLockoutUntil] = useState(0);
+
+  // Expired subscription banner & reactivation modal state
+  const [expiredLoginInfo, setExpiredLoginInfo] = useState<ExpiredSchoolInfo | null>(null);
+  const [reactivateModalInfo, setReactivateModalInfo] = useState<ExpiredSchoolInfo | null>(null);
 
   const hydratingUidRef = useRef<string>('');
   const pendingSignupCredsRef = useRef<{ email: string; password: string; fullName: string } | null>(null);
@@ -532,6 +541,7 @@ export default function App() {
       });
 
       setPendingInviteId('');
+      setExpiredLoginInfo(null);
       if (typeof window !== 'undefined' && window.location.search.includes('invite=')) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
@@ -766,6 +776,27 @@ export default function App() {
         await completeVerifiedPortalEntry(sbUser, opts);
       }
     } catch (err) {
+      const errObj = err as {
+        code?: string;
+        schoolId?: string;
+        schoolName?: string;
+        schoolCode?: string;
+        expiredAt?: string;
+      };
+      if (errObj?.code === 'SUBSCRIPTION_EXPIRED' && errObj.schoolId) {
+        setExpiredLoginInfo({
+          schoolId: errObj.schoolId,
+          schoolName: errObj.schoolName,
+          schoolCode: errObj.schoolCode,
+          expiredAt: errObj.expiredAt,
+          inviteCode: opts.inviteCode ? extractInviteCode(opts.inviteCode) : undefined,
+        });
+        // Prevent staying signed in with an expired school session
+        await supabase.auth.signOut().catch(() => {});
+        setUser(null);
+        setAuthModalError('Your subscription is expired. Reactivate your plan to log in again.');
+        return;
+      }
       if (opts.emailMode === 'signin') {
         const nextCount = failedLoginCount + 1;
         if (nextCount >= 5) {
@@ -917,9 +948,19 @@ export default function App() {
     }
     setRecoveryBusy(true);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
+      let { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session && typeof window !== 'undefined') {
+        const recoveryCode = new URLSearchParams(window.location.search).get('code');
+        if (recoveryCode) {
+          await supabase.auth.exchangeCodeForSession(recoveryCode).catch(() => {});
+          sessionData = (await supabase.auth.getSession()).data;
+        }
+      }
       if (!sessionData.session) {
-        throw new Error('Auth session missing!');
+        setRecoveryError(
+          'Your password reset session is missing or has expired. Request a fresh reset link and open it in this same browser.'
+        );
+        return;
       }
       const { error } = await supabase.auth.updateUser({ password: recoveryPassword });
       if (error) throw error;
@@ -969,10 +1010,16 @@ export default function App() {
     ((user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
       profile?.role === 'Platform Super Admin');
 
+  const isSchoolExpired = Boolean(
+    activeSchool && !isSuperAdmin && isSchoolPlanExpired(activeSchool)
+  );
+
   const isSchoolSuspendedOrPending = Boolean(
     activeSchool &&
       !isSuperAdmin &&
-      (activeSchool.approved !== true || activeSchool.subscriptionStatus === 'suspended')
+      (activeSchool.approved !== true ||
+        activeSchool.subscriptionStatus === 'suspended' ||
+        isSchoolExpired)
   );
 
   const isMemberBlocked = Boolean(
@@ -1160,6 +1207,7 @@ export default function App() {
             actorUid={user.id}
             actorEmail={user.email || SUPER_ADMIN_EMAIL}
             setupWarning={setupWarning}
+            onClearSetupWarning={() => setSetupWarning('')}
             onRefreshConfig={loadPlatform}
             onOpenSchool={(school) => {
               setActiveSchool(school);
@@ -1189,7 +1237,9 @@ export default function App() {
                       ? 'Staff / Member Account Suspended'
                       : activeSchool.approved !== true
                         ? 'School Registration Awaiting Platform Approval'
-                        : 'School Workspace Suspended'}
+                        : isSchoolExpired
+                          ? 'Your Subscription Is Expired'
+                          : 'School Workspace Suspended'}
                 </h2>
                 <p className="text-xs text-slate-500">
                   {activeSchool.name} ({activeSchool.schoolCode}) · Signed in as {user.email}
@@ -1214,6 +1264,19 @@ export default function App() {
                   This school application is pending verification and activation by the EDUGAP Platform Owner. Once
                   approved, your School Administrator will receive the activation link via email/SMS.
                 </p>
+              ) : isSchoolExpired ? (
+                <>
+                  <p className="flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-400">
+                    <AlertTriangle className="h-4 w-4" /> Your subscription is expired
+                  </p>
+                  <p>
+                    Access to <strong>{activeSchool.name}</strong> is locked because your subscription plan expired
+                    {getSchoolExpiryIso(activeSchool)
+                      ? ` on ${new Date(getSchoolExpiryIso(activeSchool)!).toLocaleDateString()}`
+                      : ''}
+                    . Reactivate your subscription to regain access to your school workspace.
+                  </p>
+                </>
               ) : (
                 <>
                   <p className="flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-400">
@@ -1237,6 +1300,22 @@ export default function App() {
                   }}
                 >
                   Switch School
+                </Button>
+              )}
+              {isSchoolExpired && (
+                <Button
+                  size="sm"
+                  className="bg-red-600 text-white hover:bg-red-700"
+                  onClick={() =>
+                    setReactivateModalInfo({
+                      schoolId: activeSchool.id,
+                      schoolName: activeSchool.name,
+                      schoolCode: activeSchool.schoolCode,
+                      expiredAt: getSchoolExpiryIso(activeSchool),
+                    })
+                  }
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Reactivate Subscription
                 </Button>
               )}
               <Button size="sm" variant="outline" onClick={() => setView('landing')}>
@@ -1311,7 +1390,10 @@ export default function App() {
 
       <PortalAuthModal
         open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setExpiredLoginInfo(null);
+        }}
         initialRole={authModalRole}
         pendingInviteId={pendingInviteId}
         isSignedIn={Boolean(user)}
@@ -1321,6 +1403,7 @@ export default function App() {
         authNotice={authModalNotice}
         needsEmailVerification={needsEmailVerification}
         loading={authModalLoading}
+        expiredSubscription={expiredLoginInfo}
         privacyPolicyTitle={pricingRules.privacyPolicyTitle}
         privacyPolicyText={pricingRules.privacyPolicyText}
         privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
@@ -1335,6 +1418,7 @@ export default function App() {
         onSwitchAccount={async () => {
           setAuthModalError('');
           setAuthModalNotice('');
+          setExpiredLoginInfo(null);
           await handleSignOut();
         }}
         onOpenPatronageInquiry={() => {
@@ -1342,6 +1426,17 @@ export default function App() {
           setView('landing');
           setPatronageModalTrigger((c) => c + 1);
         }}
+        onReactivateSubscription={(info) => {
+          setAuthModalOpen(false);
+          setReactivateModalInfo(info);
+        }}
+      />
+
+      <ReactivateSubscriptionModal
+        open={Boolean(reactivateModalInfo)}
+        info={reactivateModalInfo}
+        defaultEmail={user?.email || ''}
+        onClose={() => setReactivateModalInfo(null)}
       />
 
       {/* Supabase Password Recovery Modal */}

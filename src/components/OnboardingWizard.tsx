@@ -20,6 +20,7 @@ import {
 } from '../services/edugapService';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
 import { Button, Card, Input, Select } from './ui/Primitives';
+import { LocationCascadeFields } from './ui/SearchableSelect';
 
 interface OnboardingWizardProps {
   ownerUid: string;
@@ -423,18 +424,18 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     <option value="KES">KES (Kenyan Shilling)</option>
                   </Select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Country</label>
-                  <Input value={country} onChange={(e) => setCountry(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Region / State</label>
-                  <Input value={region} onChange={(e) => setRegion(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">District</label>
-                  <Input value={district} onChange={(e) => setDistrict(e.target.value)} />
-                </div>
+                <LocationCascadeFields
+                  country={country}
+                  region={region}
+                  district={district}
+                  required
+                  labelClassName="block text-xs font-medium mb-1"
+                  onChange={(next) => {
+                    setCountry(next.country);
+                    setRegion(next.region);
+                    setDistrict(next.district);
+                  }}
+                />
                 <div>
                   <label className="block text-xs font-medium mb-1">Town / City</label>
                   <Input value={town} onChange={(e) => setTown(e.target.value)} />

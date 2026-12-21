@@ -50,6 +50,13 @@ interface PortalAuthModalProps {
   authNotice?: string;
   needsEmailVerification?: boolean;
   loading?: boolean;
+  expiredSubscription?: {
+    schoolId: string;
+    schoolName?: string;
+    schoolCode?: string;
+    expiredAt?: string;
+    inviteCode?: string;
+  } | null;
   privacyPolicyTitle?: string;
   privacyPolicyText?: string;
   privacyPolicyUpdatedAt?: string;
@@ -59,6 +66,13 @@ interface PortalAuthModalProps {
   onSwitchToSignIn?: () => void;
   onSwitchAccount?: () => Promise<void>;
   onOpenPatronageInquiry?: () => void;
+  onReactivateSubscription?: (info: {
+    schoolId: string;
+    schoolName?: string;
+    schoolCode?: string;
+    expiredAt?: string;
+    inviteCode?: string;
+  }) => void;
 }
 
 const ROLE_CARDS: {
@@ -147,6 +161,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   authNotice,
   needsEmailVerification = false,
   loading = false,
+  expiredSubscription = null,
   privacyPolicyTitle,
   privacyPolicyText,
   privacyPolicyUpdatedAt,
@@ -156,6 +171,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   onSwitchToSignIn,
   onSwitchAccount,
   onOpenPatronageInquiry,
+  onReactivateSubscription,
 }) => {
   const [selectedRole, setSelectedRole] = useState<PortalLoginRole>(initialRole);
   const [inviteInput, setInviteInput] = useState(pendingInviteId);
@@ -367,7 +383,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           </div>
         )}
 
-        {hasValidInvite && inviteMeta && (
+        {hasValidInvite && inviteMeta && !inviteMeta.subscriptionExpired && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200 flex items-start gap-2.5">
             <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
             <div>
@@ -379,6 +395,48 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             </div>
           </div>
         )}
+
+        {((hasValidInvite && inviteMeta?.subscriptionExpired) || expiredSubscription) && (() => {
+          const expInfo = expiredSubscription || {
+            schoolId: inviteMeta!.schoolId,
+            schoolName: inviteMeta!.schoolName,
+            schoolCode: inviteMeta!.schoolCode,
+            expiredAt: inviteMeta!.subscriptionExpiresAt,
+            inviteCode: inviteMeta!.id,
+          };
+          const expDateLabel = expInfo.expiredAt
+            ? (() => {
+                const d = new Date(expInfo.expiredAt);
+                return Number.isFinite(d.getTime()) ? d.toLocaleDateString() : expInfo.expiredAt;
+              })()
+            : '';
+          return (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-xs text-red-950 dark:border-red-800 dark:bg-red-950/40 dark:text-red-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-red-900 dark:text-red-200">
+                    Your subscription is expired
+                  </div>
+                  <p className="text-[11px] leading-relaxed">
+                    Access to <strong>{expInfo.schoolName || 'this school portal'}</strong> is locked
+                    {expDateLabel ? ` (expired ${expDateLabel})` : ''}. Reactivate your plan to log in again.
+                  </p>
+                </div>
+              </div>
+              {onReactivateSubscription && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-red-600 text-white hover:bg-red-700 shrink-0"
+                  onClick={() => onReactivateSubscription(expInfo)}
+                >
+                  Reactivate Subscription
+                </Button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Role Selector: Owner active by default; School Admin / Teacher / Parent / Student inactive unless via personal Email/SMS link */}
         <div>
@@ -704,7 +762,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               <Button
                 type="button"
                 size="sm"
-                disabled={loading || !canSubmit}
+                disabled={loading || !canSubmit || Boolean(hasValidInvite && inviteMeta?.subscriptionExpired)}
                 onClick={() => triggerSubmit(primaryIntent)}
               >
                 {getPrimaryLabel()}
