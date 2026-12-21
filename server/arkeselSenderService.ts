@@ -391,6 +391,23 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
             updated_at: nowIso,
           })
           .eq('id', params.schoolId);
+
+        if (statusRes.rejected && prevStatus !== 'rejected') {
+          await Promise.all([
+            createSchoolNotification(
+              params.adminClient,
+              params.schoolId,
+              `SMS Sender ID Rejected: ${cleanSender}`,
+              msg
+            ),
+            createSchoolAuditLog(
+              params.adminClient,
+              params.schoolId,
+              'SMS_SENDER_REJECTED',
+              msg
+            ),
+          ]);
+        }
       }
 
       return {

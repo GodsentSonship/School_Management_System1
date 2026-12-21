@@ -1485,7 +1485,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div>
                 <h2 className="text-base font-semibold">SMS Top-Up Packages (School Self-Service Amounts)</h2>
                 <p className="text-xs text-slate-500">
-                  Set the exact bundle credits and GHS prices offered to schools whenever they hit their assigned SMS limit and trigger a top-up.
+                  Set the exact bundle credits and GHS prices offered to schools whenever they hit their assigned SMS limit and trigger a top-up. When a school pays for a top-up, <strong>80%</strong> of the package units are automatically credited to their account (20% retained as platform margin).
                 </p>
               </div>
               <div className="flex items-center gap-2">

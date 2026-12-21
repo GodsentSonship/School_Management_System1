@@ -120,6 +120,9 @@ export interface SmsTopUpRecord {
   providerReference?: string;
   method: string;
   creditsPurchased: number;
+  creditsCredited?: number;
+  platformRetainedUnits?: number;
+  creditRatePercent?: number;
   amountGhs: number;
   status: 'pending' | 'verified' | 'failed';
   checkoutUrl?: string;

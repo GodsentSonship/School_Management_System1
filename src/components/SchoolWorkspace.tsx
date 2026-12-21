@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardList,
+  Clock,
   CreditCard,
   FileSpreadsheet,
   GraduationCap,
@@ -199,6 +200,60 @@ interface SchoolWorkspaceProps {
   onRegisterNewSchool: () => void;
   onSignOut: () => void;
 }
+
+const AdminSubscriptionCountdown: React.FC<{
+  targetIso?: string;
+  isTrial?: boolean;
+}> = ({ targetIso, isTrial }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!targetIso) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [targetIso]);
+
+  if (!targetIso) return null;
+  const endMs = new Date(targetIso).getTime();
+  if (!Number.isFinite(endMs)) return null;
+
+  const diffMs = endMs - nowMs;
+  const expired = diffMs <= 0;
+  const totalSec = Math.max(0, Math.floor(diffMs / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const urgent = !expired && days < 3;
+
+  const colorCls = expired
+    ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-800/80 dark:bg-red-950/40 dark:text-red-300'
+    : urgent
+      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-amber-950/40 dark:text-amber-300'
+      : 'border-emerald-200 bg-emerald-50/80 text-emerald-900 dark:border-emerald-700/50 dark:bg-emerald-950/30 dark:text-emerald-300';
+
+  return (
+    <div
+      className={`hidden sm:flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 ${colorCls}`}
+      title={
+        expired
+          ? 'School subscription has expired'
+          : `Remaining ${isTrial ? 'trial' : 'subscription'} time until ${new Date(targetIso).toLocaleString()}`
+      }
+    >
+      <Clock className="h-3.5 w-3.5 shrink-0" />
+      {expired ? (
+        <span>Plan Expired</span>
+      ) : (
+        <span>
+          {isTrial ? 'Trial: ' : 'Time Left: '}
+          {days}d {pad(hours)}h {pad(mins)}m {pad(secs)}s
+        </span>
+      )}
+    </div>
+  );
+};
 
 export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   school,
@@ -1965,6 +2020,16 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               {terms[0]?.name ? <span>· {terms[0].name}</span> : null}
             </div>
 
+            {isAdminOrOwner &&
+              !isParentRole &&
+              !isStudentRole &&
+              (!isTrueAdminOrOwner || adminViewMode === 'Administrator') && (
+                <AdminSubscriptionCountdown
+                  targetIso={currentSchool.subscriptionExpiresAt || currentSchool.trialEndsAt}
+                  isTrial={currentSchool.subscriptionStatus === 'trial'}
+                />
+              )}
+
             <PWAInstallButton compact />
 
             {isSuperAdmin && (
@@ -2106,6 +2171,89 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               </Button>
             </Card>
           )}
+
+          {isAdminOrOwner &&
+            !isParentRole &&
+            !isStudentRole &&
+            (!isTrueAdminOrOwner || adminViewMode === 'Administrator') &&
+            (currentSchool.adminActivationCompleted === false || showAdminActivationBanner) &&
+            !activationDismissed &&
+            activeNav !== 'dashboard' && (
+              <Card className="mb-5 p-4 border-emerald-300 bg-emerald-50/80 dark:border-emerald-800 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="text-xs">
+                    <div className="font-bold text-emerald-950 dark:text-emerald-200">
+                      Finish Your School Setup
+                    </div>
+                    <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                      Complete your school details, logo, phone, SMS Sender ID, and payment settings before marking setup complete.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {mustChangePassword && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setPasswordError('');
+                        setPasswordSuccess('');
+                        setPasswordModalOpen(true);
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" /> Set Password
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActiveNav('settings')}
+                  >
+                    <Settings className="h-3.5 w-3.5" /> School Settings
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={completingActivation}
+                    onClick={async () => {
+                      setCompletingActivation(true);
+                      try {
+                        await updateSchoolProfile(currentSchool.id, { adminActivationCompleted: true });
+                        setLiveSchool((prev) => ({ ...prev, adminActivationCompleted: true }));
+                        setActivationDismissed(true);
+                      } finally {
+                        setCompletingActivation(false);
+                      }
+                    }}
+                  >
+                    {completingActivation ? 'Saving...' : 'Mark Setup Complete'}
+                  </Button>
+                </div>
+              </Card>
+            )}
+
+          {isAdminOrOwner &&
+            !isParentRole &&
+            !isStudentRole &&
+            (!isTrueAdminOrOwner || adminViewMode === 'Administrator') &&
+            currentSchool.smsCredits <= 0 && (
+              <Card className="mb-5 p-4 border-amber-300 bg-amber-50/90 dark:border-amber-700 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <MessageSquare className="h-5 w-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs">
+                    <div className="font-bold text-amber-950 dark:text-amber-200">
+                      SMS Credits Finished (0 Remaining) — Top Up Required
+                    </div>
+                    <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                      Your school has used up all {currentSchool.smsLimit ?? 100} assigned SMS credits. Top up a package to continue sending SMS alerts. Verified top-ups credit 80% of purchased units to your school account.
+                    </p>
+                  </div>
+                </div>
+                <Button size="sm" variant="gold" onClick={() => setTopUpOpen(true)}>
+                  <CreditCard className="h-3.5 w-3.5" /> Top Up SMS Package
+                </Button>
+              </Card>
+            )}
 
           {isAdminOrOwner &&
             !isParentRole &&

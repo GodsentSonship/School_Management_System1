@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AlertTriangle, Clock, KeyRound, LogOut, ShieldAlert } from 'lucide-react';
-import { isSupabaseConfigured, supabase, testSupabaseConnection } from './lib/supabase';
+import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull, supabase, testSupabaseConnection } from './lib/supabase';
 import {
   checkOwnerInitAllowed,
   claimPortalInvite,
@@ -141,9 +141,10 @@ export default function App() {
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
   const [setupWarning, setSetupWarning] = useState('');
+  const [ownerAccountExists, setOwnerAccountExists] = useState(false);
   const [pendingPostVerifyOpts, setPendingPostVerifyOpts] = useState<Pick<
     PortalAuthSubmitOpts,
-    'selectedRole' | 'inviteCode' | 'intent'
+    'selectedRole' | 'inviteCode' | 'intent' | 'parentVerification'
   > | null>(null);
   const [patronageModalTrigger, setPatronageModalTrigger] = useState(0);
 
@@ -247,6 +248,15 @@ export default function App() {
         console.warn('Supabase Connection Check:', diagMessage);
       }
     });
+    fetch(buildApiUrl('/api/supabase/status'))
+      .then((r) => (r.ok ? safeReadJsonOrNull<{ ownerAccountExists?: boolean }>(r) : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (typeof data.ownerAccountExists === 'boolean') {
+          setOwnerAccountExists(data.ownerAccountExists);
+        }
+      })
+      .catch(() => {});
     loadPlatform();
     return () => {
       active = false;
@@ -497,7 +507,7 @@ export default function App() {
 
   const completeVerifiedPortalEntry = async (
     sbUser: User,
-    opts: Pick<PortalAuthSubmitOpts, 'selectedRole' | 'inviteCode' | 'intent'>
+    opts: Pick<PortalAuthSubmitOpts, 'selectedRole' | 'inviteCode' | 'intent' | 'parentVerification'>
   ) => {
     if (opts.intent === 'claim_invite' && opts.inviteCode) {
       const cleanCode = extractInviteCode(opts.inviteCode);
@@ -511,6 +521,7 @@ export default function App() {
         uid: sbUser.id,
         email: sbUser.email || '',
         displayName: getUserDisplayName(sbUser) || 'Portal User',
+        parentVerification: opts.parentVerification,
       });
 
       setPendingInviteId('');
@@ -656,6 +667,7 @@ export default function App() {
             selectedRole: opts.selectedRole,
             inviteCode: opts.inviteCode,
             intent: opts.intent,
+            parentVerification: opts.parentVerification,
           });
           setNeedsEmailVerification(true);
           setAuthModalNotice(
@@ -688,6 +700,7 @@ export default function App() {
               selectedRole: opts.selectedRole,
               inviteCode: opts.inviteCode,
               intent: opts.intent,
+              parentVerification: opts.parentVerification,
             });
             setNeedsEmailVerification(true);
             setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
@@ -719,6 +732,7 @@ export default function App() {
             selectedRole: opts.selectedRole,
             inviteCode: opts.inviteCode,
             intent: opts.intent,
+            parentVerification: opts.parentVerification,
           });
           setNeedsEmailVerification(true);
           setAuthModalNotice(`Confirmation link re-sent to ${cleanEmail}. Please confirm your email first.`);
@@ -1043,6 +1057,7 @@ export default function App() {
           userEmail={user?.email}
           userUid={user?.id}
           pendingInviteId={pendingInviteId}
+          ownerAccountExists={ownerAccountExists}
           darkMode={darkMode}
           patronageModalTrigger={patronageModalTrigger}
           onToggleDark={() => setDarkMode(!darkMode)}

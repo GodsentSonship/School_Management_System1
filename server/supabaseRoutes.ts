@@ -1746,6 +1746,232 @@ export function registerSupabaseRoutes(
     }
   });
 
+  // In-memory rate limit bucket for public school registration submissions
+  const appSubmitRateMap = new Map<string, number[]>();
+
+  // Public school registration submission (creates application, sends applicant SMS & emails System Owner)
+  app.post('/api/applications/submit', async (req, res) => {
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+
+    const ipKey = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim();
+    const nowMs = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (appSubmitRateMap.get(ipKey) || []).filter((t) => nowMs - t < windowMs);
+    if (recent.length >= 10) {
+      return res.status(429).json({ error: 'Too many school registration submissions. Please wait 15 minutes and try again.' });
+    }
+    recent.push(nowMs);
+    appSubmitRateMap.set(ipKey, recent);
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.termsAccepted !== true) {
+      return res.status(400).json({ error: 'You must accept the EDUGAP Terms and Conditions to submit an application.' });
+    }
+
+    const schoolName = String(b.schoolName || '').trim();
+    const region = String(b.region || '').trim();
+    const district = String(b.district || '').trim();
+    const town = String(b.town || '').trim();
+    const address = String(b.address || '').trim();
+    const officialEmail = String(b.officialEmail || '').trim().toLowerCase();
+    const phone = String(b.phone || '').trim();
+    const headteacherName = String(b.headteacherName || '').trim();
+    const proposedAdminName = String(b.proposedAdminName || '').trim();
+    const proposedAdminEmail = String(b.proposedAdminEmail || '').trim().toLowerCase();
+    const proposedAdminPhone = String(b.proposedAdminPhone || '').trim();
+
+    if (!schoolName || schoolName.length < 2) {
+      return res.status(400).json({ error: 'School name is required.' });
+    }
+    if (!region || !district || !town || !address) {
+      return res.status(400).json({ error: 'School region, district, town, and address are required.' });
+    }
+    if (!officialEmail.includes('@') || !proposedAdminEmail.includes('@')) {
+      return res.status(400).json({ error: 'Valid official and proposed administrator email addresses are required.' });
+    }
+    if (!phone || !proposedAdminPhone) {
+      return res.status(400).json({ error: 'School phone and proposed administrator phone number are required.' });
+    }
+    if (!headteacherName || !proposedAdminName) {
+      return res.status(400).json({ error: 'Headteacher and proposed administrator names are required.' });
+    }
+
+    const appId = genId('app');
+    const referenceNumber = `APP-EDG-${crypto.randomInt(100000, 1000000)}`;
+    const nowIso = new Date().toISOString();
+    const logoUrlRaw = typeof b.logoUrl === 'string' && b.logoUrl.length <= 450000 ? b.logoUrl : '';
+
+    const fullApp = {
+      id: appId,
+      referenceNumber,
+      schoolName,
+      logoUrl: logoUrlRaw,
+      schoolType: String(b.schoolType || 'Primary School'),
+      registrationNumber: String(b.registrationNumber || '').trim(),
+      region,
+      district,
+      town,
+      address,
+      officialEmail,
+      phone,
+      headteacherName,
+      proposedAdminName,
+      proposedAdminEmail,
+      proposedAdminPhone,
+      studentCount: Math.max(0, Number(b.studentCount) || 0),
+      staffCount: Math.max(0, Number(b.staffCount) || 0),
+      additionalInfo: String(b.additionalInfo || '').trim().slice(0, 2000),
+      termsAccepted: true,
+      status: 'Pending Review',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    try {
+      const { error: insErr } = await adminClient.from('school_applications').insert({
+        id: appId,
+        reference_number: referenceNumber,
+        school_name: schoolName,
+        official_email: officialEmail,
+        proposed_admin_email: proposedAdminEmail,
+        status: 'Pending Review',
+        data: fullApp,
+      });
+      if (insErr) throw insErr;
+
+      await adminClient.from('application_statuses').insert({
+        id: referenceNumber,
+        reference_number: referenceNumber,
+        school_name: schoolName,
+        status: 'Pending Review',
+      });
+
+      await adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: 'public',
+        actor_email: proposedAdminEmail,
+        action: 'SCHOOL_APPLICATION_SUBMITTED',
+        target_type: 'schoolApplication',
+        target_id: referenceNumber,
+        summary: `New school application submitted: ${schoolName} (${referenceNumber})`,
+        created_at: nowIso,
+      });
+
+      // Send applicant reference SMS via server Arkesel credentials
+      const applicantSmsMsg = `EDUGAP: Thank you for applying on behalf of ${schoolName}. Your application reference number is ${referenceNumber}. Track status anytime on EDUGAP.`;
+      const sentSms = await sendServerSms({
+        adminClient,
+        senderId: 'EDUGAP',
+        recipient: proposedAdminPhone || phone,
+        message: applicantSmsMsg,
+      });
+
+      // Send System Owner email alert via Resend
+      const ownerEmail = getPlatformOwnerEmail();
+      const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+      const resendFrom = (process.env.RESEND_FROM_EMAIL || '').trim();
+      let ownerEmailResult: { status: 'sent' | 'skipped' | 'failed'; detail: string } = {
+        status: 'skipped',
+        detail: 'RESEND_API_KEY or RESEND_FROM_EMAIL is not configured on the server.',
+      };
+
+      if (ownerEmail && resendApiKey && resendFrom) {
+        try {
+          const safeSchool = escapeHtmlText(schoolName);
+          const safeRef = escapeHtmlText(referenceNumber);
+          const safeType = escapeHtmlText(fullApp.schoolType);
+          const safeLoc = escapeHtmlText(`${town}, ${district}, ${region}`);
+          const safeAdmin = escapeHtmlText(proposedAdminName);
+          const safeAdminEmail = escapeHtmlText(proposedAdminEmail);
+          const safeAdminPhone = escapeHtmlText(proposedAdminPhone);
+          const safeHead = escapeHtmlText(headteacherName);
+          const safeOfficialEmail = escapeHtmlText(officialEmail);
+          const safePhone = escapeHtmlText(phone);
+          const reviewUrl = escapeHtmlText(`${getSafeOrigin(req)}/owner-login`);
+
+          const htmlBody = `
+            <div style="font-family:Inter,Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
+              <h2 style="margin:0 0 10px;color:#064e3b;">New School Registration Request</h2>
+              <p style="margin:0 0 16px;color:#334155;font-size:14px;">A new school has submitted a registration application on EDUGAP and is awaiting your review and approval.</p>
+              <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:14px;font-size:13px;line-height:1.6;">
+                <p style="margin:4px 0;"><strong>Reference:</strong> ${safeRef}</p>
+                <p style="margin:4px 0;"><strong>School Name:</strong> ${safeSchool} (${safeType})</p>
+                <p style="margin:4px 0;"><strong>Location:</strong> ${safeLoc}</p>
+                <p style="margin:4px 0;"><strong>School Contact:</strong> ${safeOfficialEmail} · ${safePhone}</p>
+                <p style="margin:4px 0;"><strong>Headteacher:</strong> ${safeHead}</p>
+                <p style="margin:4px 0;"><strong>Proposed Admin:</strong> ${safeAdmin} · ${safeAdminEmail} · ${safeAdminPhone}</p>
+                <p style="margin:4px 0;"><strong>Estimated Size:</strong> ${fullApp.studentCount} students · ${fullApp.staffCount} staff</p>
+              </div>
+              <p style="margin:18px 0 0;">
+                <a href="${reviewUrl}" style="display:inline-block;background:#065f46;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:13px;">Open Owner Console to Review</a>
+              </p>
+            </div>
+          `;
+          const textBody = [
+            `EDUGAP - New School Registration Request`,
+            `Reference: ${referenceNumber}`,
+            `School: ${schoolName} (${fullApp.schoolType})`,
+            `Location: ${town}, ${district}, ${region}`,
+            `School Email/Phone: ${officialEmail} | ${phone}`,
+            `Headteacher: ${headteacherName}`,
+            `Proposed Admin: ${proposedAdminName} | ${proposedAdminEmail} | ${proposedAdminPhone}`,
+            `Size: ${fullApp.studentCount} students, ${fullApp.staffCount} staff`,
+            `Review & Approve at: ${getSafeOrigin(req)}/owner-login`,
+          ].join('\n');
+
+          const rRes = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: resendFrom,
+              to: [ownerEmail],
+              subject: `EDUGAP: New School Registration — ${schoolName} (${referenceNumber})`,
+              html: htmlBody,
+              text: textBody,
+            }),
+          });
+          if (rRes.ok) {
+            ownerEmailResult = {
+              status: 'sent',
+              detail: `Owner notification email sent to ${ownerEmail}.`,
+            };
+          } else {
+            const errTxt = await rRes.text().catch(() => '');
+            ownerEmailResult = {
+              status: 'failed',
+              detail: `Resend rejected owner email (HTTP ${rRes.status})${errTxt ? `: ${errTxt.slice(0, 180)}` : ''}.`,
+            };
+          }
+        } catch (emailErr) {
+          ownerEmailResult = {
+            status: 'failed',
+            detail: emailErr instanceof Error ? emailErr.message : 'Failed to send owner notification email.',
+          };
+        }
+      }
+
+      return res.json({
+        application: fullApp,
+        smsResult: {
+          status: sentSms.status,
+          error: sentSms.status !== 'delivered' ? sentSms.detail : undefined,
+        },
+        ownerEmailResult,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit school application.' });
+    }
+  });
+
   // Claim a direct portal invite (Admin, Parent, Student, Teacher)
   app.post('/api/invites/claim', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
@@ -1918,9 +2144,99 @@ export function registerSupabaseRoutes(
       const existingLinked = Array.isArray(existingMember?.linked_student_ids)
         ? (existingMember.linked_student_ids as string[])
         : [];
-      const inviteLinked = Array.isArray(inviteRow.linked_student_ids)
+      let inviteLinked = Array.isArray(inviteRow.linked_student_ids)
         ? (inviteRow.linked_student_ids as string[])
         : [];
+      let verifiedParentPhone = '';
+
+      // Parent registration strictly verifies child full name, date of birth, and admission parent phone
+      if (String(inviteRow.role) === 'Parent') {
+        const rawChildName = String(req.body?.childFullName || '').trim();
+        const rawChildDob = String(req.body?.childDob || '').trim().slice(0, 10);
+        const rawParentPhone = String(req.body?.parentPhone || '').trim();
+
+        if (!rawChildName || !rawChildDob || !rawParentPhone) {
+          return res.status(400).json({
+            error:
+              'Please enter your child’s full name, date of birth, and the parent telephone number used during admission to link your child’s profile.',
+          });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawChildDob)) {
+          return res.status(400).json({
+            error: 'Please enter a valid child date of birth (YYYY-MM-DD).',
+          });
+        }
+
+        const normalizedInputPhone = normalizeSmsPhone(rawParentPhone);
+        const inputPhoneKey = normalizedInputPhone.slice(-9);
+        if (inputPhoneKey.length < 9) {
+          return res.status(400).json({
+            error: 'Please enter a valid parent telephone number used during admission.',
+          });
+        }
+
+        const normalizeName = (val: string) =>
+          val
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const targetNameNorm = normalizeName(rawChildName);
+
+        const { data: studentRows, error: stuErr } = await adminClient
+          .from('students')
+          .select('id, data')
+          .eq('school_id', schoolId);
+        if (stuErr) throw stuErr;
+
+        const matchedIds: string[] = [];
+        for (const sRow of studentRows || []) {
+          const sd = (sRow.data && typeof sRow.data === 'object' ? sRow.data : {}) as Record<string, unknown>;
+          const dobVal = String(sd.dateOfBirth || sd.dob || '').trim().slice(0, 10);
+          if (dobVal !== rawChildDob) continue;
+
+          const first = String(sd.firstName || '').trim();
+          const middle = String(sd.otherNames || '').trim();
+          const last = String(sd.lastName || '').trim();
+          const candidateNames = new Set(
+            [
+              normalizeName(String(sd.fullName || '')),
+              normalizeName(`${first} ${last}`),
+              normalizeName(`${first} ${middle} ${last}`),
+              normalizeName(`${last} ${first}`),
+              normalizeName(`${last} ${first} ${middle}`),
+            ].filter(Boolean)
+          );
+          if (!candidateNames.has(targetNameNorm)) continue;
+
+          const candidatePhones = [
+            String(sd.guardianPhone || ''),
+            String(sd.fatherPhone || ''),
+            String(sd.motherPhone || ''),
+            String(sd.emergencyContactPhone || ''),
+            ...(Array.isArray(sd.extraGuardians)
+              ? (sd.extraGuardians as Array<{ phone?: string }>).map((g) => String(g?.phone || ''))
+              : []),
+          ]
+            .map((p) => normalizeSmsPhone(p).slice(-9))
+            .filter((k) => k.length >= 9);
+
+          if (candidatePhones.includes(inputPhoneKey)) {
+            matchedIds.push(String(sRow.id));
+          }
+        }
+
+        if (matchedIds.length === 0) {
+          return res.status(403).json({
+            error:
+              'We could not match a student record with that full name, date of birth, and parent telephone number. Please verify the exact details used during admission or contact your school.',
+          });
+        }
+
+        inviteLinked = Array.from(new Set([...inviteLinked, ...matchedIds]));
+        verifiedParentPhone = rawParentPhone;
+      }
+
       const mergedLinked = Array.from(new Set([...existingLinked, ...inviteLinked]));
       const memberDisplayName =
         String(req.body?.displayName || user.user_metadata?.displayName || inviteRow.target_name || '').trim() ||
@@ -1936,7 +2252,7 @@ export function registerSupabaseRoutes(
             uid: user.id,
             email: user.email || '',
             display_name: memberDisplayName,
-            phone: inviteRow.target_phone || existingMember?.phone || null,
+            phone: verifiedParentPhone || inviteRow.target_phone || existingMember?.phone || null,
             role: String(inviteRow.role),
             linked_student_ids: mergedLinked,
             employee_id: inviteRow.employee_id || existingMember?.employee_id || null,
@@ -1957,6 +2273,7 @@ export function registerSupabaseRoutes(
           claimed_by_uid: user.id,
           claimed_by_email: user.email || '',
           claimed_at: claimedAt,
+          linked_student_ids: mergedLinked,
           usage_count: Number(inviteRow.usage_count || 0) + 1,
         })
         .eq('id', String(inviteRow.id))
@@ -1986,11 +2303,14 @@ export function registerSupabaseRoutes(
       }
 
       if (inviteRow.role === 'Parent' && mergedLinked.length > 0 && user.email) {
-        await adminClient
-          .from('guardians')
-          .update({ email: user.email })
-          .eq('school_id', schoolId)
-          .eq('phone', String(inviteRow.target_phone || ''));
+        const phoneToUpdate = verifiedParentPhone || String(inviteRow.target_phone || '');
+        if (phoneToUpdate) {
+          await adminClient
+            .from('guardians')
+            .update({ email: user.email })
+            .eq('school_id', schoolId)
+            .eq('phone', phoneToUpdate);
+        }
       }
 
       return res.json({
@@ -2247,13 +2567,13 @@ export function registerSupabaseRoutes(
       let smsResult:
         | { status: 'delivered' | 'requires_credentials' | 'failed' | 'skipped'; detail: string; error?: string }
         | undefined;
-      const isAdminInvite = inviteType !== 'staff_join_link' && ADMIN_INVITE_ROLES.has(role);
+      const isStaffOrAdminInvite = inviteType !== 'staff_join_link' && STAFF_INVITE_ROLES.has(role);
 
-      if (isAdminInvite) {
-        // School Administrator onboarding credentials are sent via SMS instead of email
+      if (isStaffOrAdminInvite) {
+        // School Administrators and Staff receive their login link and temporary password via SMS
         emailResult = {
           status: 'skipped',
-          detail: 'School Administrator login link and temporary password are delivered via SMS instead of email.',
+          detail: `${role} login link and temporary password are delivered via SMS instead of email.`,
         };
         if (body.sendSms !== false && targetPhone) {
           const senderId = sanitizeSenderId(String(schoolExtra.smsSenderId || schoolCode || 'EDUGAP')) || 'EDUGAP';

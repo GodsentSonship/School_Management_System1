@@ -377,6 +377,23 @@ app.get('/api/sms/balance', async (_req, res) => {
   }
 });
 
+const SMS_TOPUP_CREDIT_RATE = 0.8;
+const SMS_TOPUP_CREDIT_RATE_PERCENT = 80;
+
+function computeCreditedSmsUnits(purchasedUnits: number): {
+  creditsPurchased: number;
+  creditsCredited: number;
+  platformRetainedUnits: number;
+} {
+  const creditsPurchased = Math.max(0, Math.floor(Number(purchasedUnits) || 0));
+  const creditsCredited = Math.floor(creditsPurchased * SMS_TOPUP_CREDIT_RATE);
+  return {
+    creditsPurchased,
+    creditsCredited,
+    platformRetainedUnits: Math.max(0, creditsPurchased - creditsCredited),
+  };
+}
+
 // Available SMS Top-Up Packages (configured by Super Admin) & Platform Billing gateway availability
 app.get('/api/sms/topup/packages', async (_req, res) => {
   const adminRes = getSupabaseAdminClient();
@@ -390,6 +407,7 @@ app.get('/api/sms/topup/packages', async (_req, res) => {
   return res.json({
     packages,
     perSmsGhs,
+    creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
     gateways: {
       paystack: Boolean(billingCreds.paystackSecretKey),
       hubtel: Boolean(billingCreds.hubtelClientId && billingCreds.hubtelClientSecret && billingCreds.hubtelPosId),
@@ -501,6 +519,7 @@ app.post('/api/sms/topup/initiate', async (req, res) => {
       throw insErr;
     }
 
+    const breakdown = computeCreditedSmsUnits(chosenPkg.credits);
     return res.json({
       topupId,
       package: chosenPkg,
@@ -509,6 +528,10 @@ app.post('/api/sms/topup/initiate', async (req, res) => {
       checkoutUrl,
       sandboxMode: Boolean(initRes.body.sandboxMode),
       method,
+      creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
+      creditsPurchased: breakdown.creditsPurchased,
+      creditsToCredit: breakdown.creditsCredited,
+      platformRetainedUnits: breakdown.platformRetainedUnits,
     });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to initiate SMS package top-up.' });
@@ -559,11 +582,15 @@ app.post('/api/sms/topup/verify', async (req, res) => {
     if (topup.status === 'verified') {
       const { data: sch } = await ctx.adminClient.from('schools').select('data').eq('id', schoolId).maybeSingle();
       const schData = (sch?.data || {}) as Record<string, unknown>;
+      const breakdown = computeCreditedSmsUnits(Number(topup.credits_purchased));
       return res.json({
         verified: true,
         alreadyCredited: true,
         transactionStatus: 'verified',
-        creditsAdded: Number(topup.credits_purchased),
+        creditsPurchased: breakdown.creditsPurchased,
+        creditsAdded: breakdown.creditsCredited,
+        platformRetainedUnits: breakdown.platformRetainedUnits,
+        creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
         smsCredits: Number(schData.smsCredits ?? 0),
         smsLimit: Number(schData.smsLimit ?? 100),
       });
@@ -646,20 +673,26 @@ app.post('/api/sms/topup/verify', async (req, res) => {
     const currentCredits = Math.max(0, Number(prevData.smsCredits ?? 0));
     const currentLimit = Math.max(0, Number(prevData.smsLimit ?? 100));
 
+    const breakdown = computeCreditedSmsUnits(Number(topup.credits_purchased));
+
     if (!claimedTopup) {
       return res.json({
         verified: true,
         alreadyCredited: true,
         transactionStatus: 'verified',
-        creditsAdded: Number(topup.credits_purchased),
+        creditsPurchased: breakdown.creditsPurchased,
+        creditsAdded: breakdown.creditsCredited,
+        platformRetainedUnits: breakdown.platformRetainedUnits,
+        creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
         smsCredits: currentCredits,
         smsLimit: currentLimit,
       });
     }
 
-    const creditsAdded = Number(topup.credits_purchased);
+    const creditsAdded = breakdown.creditsCredited;
     const newCredits = currentCredits + creditsAdded;
     const newLimit = Math.max(currentLimit, newCredits);
+    const nowIso = new Date().toISOString();
 
     await ctx.adminClient
       .from('schools')
@@ -668,11 +701,29 @@ app.post('/api/sms/topup/verify', async (req, res) => {
           ...prevData,
           smsCredits: newCredits,
           smsLimit: newLimit,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       })
       .eq('id', schoolId);
+
+    const notifId = `not_${crypto.randomBytes(6).toString('hex')}`;
+    await ctx.adminClient
+      .from('notifications')
+      .insert({
+        id: notifId,
+        school_id: schoolId,
+        data: {
+          id: notifId,
+          schoolId,
+          category: 'System',
+          title: `SMS Top-Up Verified: +${creditsAdded.toLocaleString()} Credits Added`,
+          body: `Your ${String(topup.package_name)} top-up (${breakdown.creditsPurchased.toLocaleString()} units, GHS ${topup.amount_ghs}) is verified. Under the ${SMS_TOPUP_CREDIT_RATE_PERCENT}% crediting policy, ${creditsAdded.toLocaleString()} SMS credits were added (${breakdown.platformRetainedUnits.toLocaleString()} units retained). New available balance: ${newCredits.toLocaleString()} credits.`,
+          read: false,
+          createdAt: nowIso,
+        },
+      })
+      .then(() => null, () => null);
 
     await ctx.adminClient.from('platform_activities').insert({
       id: `act_${crypto.randomBytes(6).toString('hex')}`,
@@ -681,16 +732,19 @@ app.post('/api/sms/topup/verify', async (req, res) => {
       action: 'SCHOOL_SMS_TOPUP_VERIFIED',
       target_type: 'school',
       target_id: schoolId,
-      summary: `${String(sch?.name || schoolId)} topped up ${creditsAdded} SMS credits (${topup.package_name}, GHS ${topup.amount_ghs}).`,
+      summary: `${String(sch?.name || schoolId)} topped up ${breakdown.creditsPurchased} SMS units (${topup.package_name}, GHS ${topup.amount_ghs}); credited ${creditsAdded} units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%) and retained ${breakdown.platformRetainedUnits} units (${100 - SMS_TOPUP_CREDIT_RATE_PERCENT}%).`,
     });
 
     return res.json({
       verified: true,
       transactionStatus: 'verified',
+      creditsPurchased: breakdown.creditsPurchased,
       creditsAdded,
+      platformRetainedUnits: breakdown.platformRetainedUnits,
+      creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
       smsCredits: newCredits,
       smsLimit: newLimit,
-      gatewayMessage: verifyRes.body.gatewayMessage || 'SMS credits added to school account.',
+      gatewayMessage: `Verified! Credited ${creditsAdded.toLocaleString()} of ${breakdown.creditsPurchased.toLocaleString()} purchased SMS units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%).`,
     });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to verify SMS top-up.' });
@@ -728,22 +782,29 @@ app.get('/api/sms/topup/history', async (req, res) => {
   }
 
   return res.json({
-    topups: (data || []).map((r) => ({
-      id: r.id,
-      schoolId: r.school_id,
-      packageId: r.package_id,
-      packageName: r.package_name,
-      reference: r.reference,
-      providerReference: r.provider_reference,
-      method: r.method,
-      creditsPurchased: Number(r.credits_purchased),
-      amountGhs: Number(r.amount_ghs),
-      status: r.status,
-      checkoutUrl: r.checkout_url,
-      gatewayMessage: r.gateway_message,
-      createdAt: r.created_at,
-      verifiedAt: r.verified_at,
-    })),
+    creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
+    topups: (data || []).map((r) => {
+      const breakdown = computeCreditedSmsUnits(Number(r.credits_purchased));
+      return {
+        id: r.id,
+        schoolId: r.school_id,
+        packageId: r.package_id,
+        packageName: r.package_name,
+        reference: r.reference,
+        providerReference: r.provider_reference,
+        method: r.method,
+        creditsPurchased: breakdown.creditsPurchased,
+        creditsCredited: breakdown.creditsCredited,
+        platformRetainedUnits: breakdown.platformRetainedUnits,
+        creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
+        amountGhs: Number(r.amount_ghs),
+        status: r.status,
+        checkoutUrl: r.checkout_url,
+        gatewayMessage: r.gateway_message,
+        createdAt: r.created_at,
+        verifiedAt: r.verified_at,
+      };
+    }),
   });
 });
 
@@ -1190,6 +1251,46 @@ app.post('/api/sms/send', async (req, res) => {
           updated_at: nowIso,
         })
         .eq('id', schoolId);
+
+      if (customApprovedNow && schoolRowData.smsSenderStatus !== 'approved') {
+        const approveNotifId = `not_${crypto.randomBytes(6).toString('hex')}`;
+        await schoolAdminCtx.adminClient
+          .from('notifications')
+          .insert({
+            id: approveNotifId,
+            school_id: schoolId,
+            data: {
+              id: approveNotifId,
+              schoolId,
+              category: 'System',
+              title: `SMS Sender ID Approved: ${activeSender}`,
+              body: `Arkesel has approved "${activeSender}" on the platform account. Your school SMS messages are now being delivered under "${activeSender}".`,
+              read: false,
+              createdAt: nowIso,
+            },
+          })
+          .then(() => null, () => null);
+      }
+
+      if (currentCredits > 0 && remainingCredits === 0) {
+        const emptyNotifId = `not_${crypto.randomBytes(6).toString('hex')}`;
+        await schoolAdminCtx.adminClient
+          .from('notifications')
+          .insert({
+            id: emptyNotifId,
+            school_id: schoolId,
+            data: {
+              id: emptyNotifId,
+              schoolId,
+              category: 'System',
+              title: 'SMS Credits Exhausted — Top Up Required',
+              body: `Your school has used all assigned SMS credits (0 remaining). Top up an SMS package from the Bulk SMS or Settings page to resume notifications. Note: ${SMS_TOPUP_CREDIT_RATE_PERCENT}% of purchased units are credited to your account.`,
+              read: false,
+              createdAt: nowIso,
+            },
+          })
+          .then(() => null, () => null);
+      }
     }
 
     return res.json({

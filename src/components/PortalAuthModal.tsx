@@ -31,6 +31,11 @@ export interface PortalAuthSubmitOpts {
   email?: string;
   password?: string;
   fullName?: string;
+  parentVerification?: {
+    childFullName: string;
+    childDob: string;
+    parentPhone: string;
+  };
 }
 
 interface PortalAuthModalProps {
@@ -158,6 +163,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [childFullName, setChildFullName] = useState('');
+  const [childDob, setChildDob] = useState('');
+  const [parentPhone, setParentPhone] = useState('');
   const [policyRead, setPolicyRead] = useState(false);
   const [policyAccepted, setPolicyAccepted] = useState(false);
 
@@ -285,11 +293,22 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     return role === 'Owner';
   };
 
+  const requiresParentVerification =
+    hasValidInvite &&
+    (inviteMeta?.role === 'Parent' || selectedRole === 'Parent') &&
+    inviteMeta?.status !== 'claimed';
+  const parentVerificationComplete =
+    !requiresParentVerification ||
+    (childFullName.trim().length >= 2 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(childDob.trim()) &&
+      parentPhone.replace(/\D/g, '').length >= 9);
+
   const requiresPolicyAcceptance =
     !readyVerifiedSession && emailMode === 'signup' && allowCreateAccount;
   const canSubmit =
     !inviteChecking &&
     (hasValidInvite || selectedRole === 'Owner') &&
+    parentVerificationComplete &&
     (!requiresPolicyAcceptance || (policyRead && policyAccepted));
 
   const triggerSubmit = (intent: 'signin' | 'claim_invite') => {
@@ -303,6 +322,13 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
       email: email.trim(),
       password,
       fullName: fullName.trim(),
+      parentVerification: requiresParentVerification
+        ? {
+            childFullName: childFullName.trim(),
+            childDob: childDob.trim(),
+            parentPhone: parentPhone.trim(),
+          }
+        : undefined,
     });
   };
 
@@ -438,6 +464,41 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             <p className="text-[11px] text-red-700 dark:text-red-400">{inviteLookupError}</p>
           )}
         </div>
+
+        {/* Child & Admission Verification for new Parent portal registration */}
+        {requiresParentVerification && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+              <Users className="h-3.5 w-3.5 shrink-0" />
+              <span>Child &amp; Admission Verification (Required to Link Your Child)</span>
+            </div>
+            <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
+              Enter your child&apos;s exact full name, date of birth, and the parent telephone number used during admission.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <Input
+                className="h-9 text-xs sm:col-span-3"
+                placeholder="Child's Full Name (as used at admission)"
+                value={childFullName}
+                onChange={(e) => setChildFullName(e.target.value)}
+              />
+              <Input
+                className="h-9 text-xs sm:col-span-1"
+                type="date"
+                aria-label="Child's Date of Birth"
+                value={childDob}
+                onChange={(e) => setChildDob(e.target.value)}
+              />
+              <Input
+                className="h-9 text-xs sm:col-span-2"
+                type="tel"
+                placeholder="Parent Telephone Number used for admission (e.g. 0241234567)"
+                value={parentPhone}
+                onChange={(e) => setParentPhone(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Verification Notice */}
         {(needsEmailVerification || (isSignedIn && !isEmailVerified)) && (

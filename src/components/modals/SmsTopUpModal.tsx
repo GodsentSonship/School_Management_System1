@@ -34,6 +34,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
   onSuccess,
 }) => {
   const [packages, setPackages] = useState<SmsTopUpPackage[]>(DEFAULT_SMS_TOPUP_PACKAGES);
+  const [creditRatePercent, setCreditRatePercent] = useState<number>(80);
   const [gateways, setGateways] = useState<{ paystack: boolean; hubtel: boolean; mtnMomo: boolean }>({
     paystack: false,
     hubtel: false,
@@ -54,6 +55,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
     checkoutUrl?: string;
     method: string;
     credits: number;
+    creditsToCredit: number;
     amountGhs: number;
     sandboxMode?: boolean;
   } | null>(null);
@@ -67,6 +69,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
         getSmsTopUpHistory(school.id),
       ]);
       setPackages(pkgRes.packages);
+      setCreditRatePercent(pkgRes.creditRatePercent || 80);
       setGateways(pkgRes.gateways);
       setHistory(hist);
       if (pkgRes.packages.length > 0 && !pkgRes.packages.some((p) => p.id === selectedPkgId)) {
@@ -116,7 +119,8 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
         reference: res.reference,
         checkoutUrl: res.checkoutUrl,
         method: res.method,
-        credits: res.package.credits,
+        credits: res.creditsPurchased || res.package.credits,
+        creditsToCredit: res.creditsToCredit ?? Math.floor((res.package.credits * creditRatePercent) / 100),
         amountGhs: res.package.priceGhs,
         sandboxMode: res.sandboxMode,
       });
@@ -142,7 +146,11 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
       const res = await verifySmsTopUp({ schoolId: school.id, reference });
       if (res.verified) {
         setStatusMsg(
-          `Payment verified! Credited ${res.creditsAdded ?? 0} SMS units. Available balance: ${res.smsCredits ?? school.smsCredits} credits.`
+          `Payment verified! Credited ${(res.creditsAdded ?? 0).toLocaleString()} SMS units${
+            res.creditsPurchased
+              ? ` (${res.creditRatePercent ?? creditRatePercent}% of ${res.creditsPurchased.toLocaleString()} purchased units)`
+              : ''
+          }. Available balance: ${(res.smsCredits ?? school.smsCredits).toLocaleString()} credits.`
         );
         setActiveOrder(null);
         const hist = await getSmsTopUpHistory(school.id);
@@ -197,6 +205,13 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
           </span>
         </div>
 
+        <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
+          <strong>Credit Allocation Policy:</strong> Each verified SMS top-up credits{' '}
+          <strong>{creditRatePercent}%</strong> of the purchased units to your school account (e.g., a 1,000-unit top-up credits{' '}
+          <strong>{Math.floor((1000 * creditRatePercent) / 100).toLocaleString()} SMS credits</strong>;{' '}
+          {100 - creditRatePercent}% is retained as platform allocation).
+        </div>
+
         {errorMsg && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
             {errorMsg}
@@ -219,7 +234,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
           <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 space-y-2.5 dark:border-emerald-800 dark:bg-emerald-950/20">
             <div className="flex items-center justify-between font-semibold text-emerald-950 dark:text-emerald-200">
               <span>
-                Order {activeOrder.reference} · {activeOrder.credits.toLocaleString()} SMS ({formatMoney(activeOrder.amountGhs, 'GHS')})
+                Order {activeOrder.reference} · {activeOrder.creditsToCredit.toLocaleString()} credited ({creditRatePercent}% of {activeOrder.credits.toLocaleString()}) · {formatMoney(activeOrder.amountGhs, 'GHS')}
               </span>
               <span className="font-mono text-[11px]">{activeOrder.method}</span>
             </div>
@@ -254,7 +269,8 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {packages.map((pkg) => {
                 const selected = selectedPkg?.id === pkg.id;
-                const unitCost = pkg.credits > 0 ? pkg.priceGhs / pkg.credits : 0;
+                const credited = Math.floor((pkg.credits * creditRatePercent) / 100);
+                const effectiveUnitCost = credited > 0 ? pkg.priceGhs / credited : 0;
                 return (
                   <button
                     key={pkg.id}
@@ -270,13 +286,16 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
                       <span className="font-semibold text-slate-950 dark:text-white">{pkg.name}</span>
                       {selected && <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />}
                     </div>
-                    <div className="mt-1 flex items-baseline justify-between">
+                    <div className="mt-1 flex items-baseline justify-between gap-2">
                       <span className="font-mono font-bold text-emerald-800 dark:text-emerald-400">
                         {formatMoney(pkg.priceGhs, 'GHS')}
                       </span>
-                      <span className="text-[11px] text-slate-500 font-mono">
-                        {pkg.credits.toLocaleString()} SMS (~GHS {unitCost.toFixed(3)}/SMS)
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                        +{credited.toLocaleString()} SMS ({creditRatePercent}%)
                       </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500 font-mono">
+                      {pkg.credits.toLocaleString()} unit pack · ~GHS {effectiveUnitCost.toFixed(3)}/credited SMS
                     </div>
                   </button>
                 );
@@ -321,7 +340,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
               {initiating
                 ? 'Initiating Payment...'
                 : selectedPkg
-                  ? `Pay ${formatMoney(selectedPkg.priceGhs, 'GHS')} for ${selectedPkg.credits.toLocaleString()} SMS`
+                  ? `Pay ${formatMoney(selectedPkg.priceGhs, 'GHS')} (+${Math.floor((selectedPkg.credits * creditRatePercent) / 100).toLocaleString()} SMS credited)`
                   : 'Pay & Top Up'}
             </Button>
           </div>
@@ -338,7 +357,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
                 <div key={item.id} className="py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-medium truncate">
-                      {item.packageName} · {item.creditsPurchased.toLocaleString()} SMS ({formatMoney(item.amountGhs, 'GHS')})
+                      {item.packageName} · +{(item.creditsCredited ?? Math.floor((item.creditsPurchased * creditRatePercent) / 100)).toLocaleString()} credited ({item.creditRatePercent ?? creditRatePercent}% of {item.creditsPurchased.toLocaleString()}) · {formatMoney(item.amountGhs, 'GHS')}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500">
                       {item.reference} · {item.method} · {formatDate(item.createdAt)}

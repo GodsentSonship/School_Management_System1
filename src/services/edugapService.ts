@@ -1380,7 +1380,7 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
     }
 
     const signupUrl = `${origin}/?invite=${inviteId}&role=Parent`;
-    const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has successfully been admitted to ${params.school.name}. Your EDUGAP Parent Portal account is ready. Sign in via your personal link: ${signupUrl}`;
+    const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has been admitted to ${params.school.name}. Register on the EDUGAP Parent Portal using your child's full name, date of birth, and this phone number: ${signupUrl}`;
     const [smsRes, emailRes] = await Promise.all([
       parent.phone
         ? sendSchoolSmsDispatch({
@@ -1442,12 +1442,24 @@ export async function claimPortalInvite(params: {
   uid: string;
   email: string;
   displayName: string;
+  parentVerification?: {
+    childFullName: string;
+    childDob: string;
+    parentPhone: string;
+  };
 }): Promise<{ invite: PortalInvite; school: School | null; member: SchoolMember }> {
   const res = await authenticatedFetch('/api/invites/claim', {
     method: 'POST',
     body: JSON.stringify({
       inviteCode: params.inviteId,
       displayName: params.displayName,
+      ...(params.parentVerification
+        ? {
+            childFullName: params.parentVerification.childFullName.trim(),
+            childDob: params.parentVerification.childDob.trim(),
+            parentPhone: params.parentVerification.parentPhone.trim(),
+          }
+        : {}),
     }),
   });
   const payload = await parseJsonResponse(res) as {
@@ -3002,79 +3014,53 @@ export async function submitSchoolApplication(params: {
 }): Promise<{
   application: SchoolApplication;
   smsResult: { status: SmsLog['status']; error?: string };
+  ownerEmailResult: { status: 'sent' | 'skipped' | 'failed'; detail: string };
 }> {
   if (!params.termsAccepted) {
     throw new Error('You must accept the EDUGAP Terms and Conditions to submit an application.');
   }
-  const appId = generateId('app');
-  const randomCode = Math.floor(100000 + Math.random() * 900000);
-  const referenceNumber = `APP-EDG-${randomCode}`;
-  const nowIso = new Date().toISOString();
 
-  const fullApp: SchoolApplication = {
-    id: appId,
-    referenceNumber,
-    schoolName: params.schoolName.trim(),
-    logoUrl: params.logoUrl || '',
-    schoolType: params.schoolType,
-    registrationNumber: params.registrationNumber?.trim() || '',
-    region: params.region.trim(),
-    district: params.district.trim(),
-    town: params.town.trim(),
-    address: params.address.trim(),
-    officialEmail: params.officialEmail.trim().toLowerCase(),
-    phone: params.phone.trim(),
-    headteacherName: params.headteacherName.trim(),
-    proposedAdminName: params.proposedAdminName.trim(),
-    proposedAdminEmail: params.proposedAdminEmail.trim().toLowerCase(),
-    proposedAdminPhone: params.proposedAdminPhone.trim(),
-    studentCount: Math.max(0, Number(params.studentCount) || 0),
-    staffCount: Math.max(0, Number(params.staffCount) || 0),
-    additionalInfo: params.additionalInfo?.trim() || '',
-    termsAccepted: true,
-    status: 'Pending Review',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+  const res = await fetch(buildApiUrl('/api/applications/submit'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      schoolName: params.schoolName.trim(),
+      logoUrl: params.logoUrl || '',
+      schoolType: params.schoolType,
+      registrationNumber: params.registrationNumber?.trim() || '',
+      region: params.region.trim(),
+      district: params.district.trim(),
+      town: params.town.trim(),
+      address: params.address.trim(),
+      officialEmail: params.officialEmail.trim().toLowerCase(),
+      phone: params.phone.trim(),
+      headteacherName: params.headteacherName.trim(),
+      proposedAdminName: params.proposedAdminName.trim(),
+      proposedAdminEmail: params.proposedAdminEmail.trim().toLowerCase(),
+      proposedAdminPhone: params.proposedAdminPhone.trim(),
+      studentCount: Math.max(0, Number(params.studentCount) || 0),
+      staffCount: Math.max(0, Number(params.staffCount) || 0),
+      additionalInfo: params.additionalInfo?.trim() || '',
+      termsAccepted: true,
+    }),
+  });
+
+  const payload = (await parseJsonResponse(res)) as {
+    application?: SchoolApplication;
+    smsResult?: { status: SmsLog['status']; error?: string };
+    ownerEmailResult?: { status: 'sent' | 'skipped' | 'failed'; detail: string };
+    error?: string;
   };
 
-  try {
-    const { error } = await supabase.from('school_applications').insert({
-      id: appId,
-      reference_number: referenceNumber,
-      school_name: fullApp.schoolName,
-      official_email: fullApp.officialEmail,
-      proposed_admin_email: fullApp.proposedAdminEmail,
-      status: 'Pending Review',
-      data: fullApp,
-    });
-    if (error) throw error;
-
-    await supabase.from('application_statuses').insert({
-      id: referenceNumber,
-      reference_number: referenceNumber,
-      school_name: fullApp.schoolName,
-      status: 'Pending Review',
-    });
-  } catch (error) {
-    handleSupabaseError(error, OperationType.CREATE, `school_applications/${appId}`);
+  if (!res.ok || !payload.application) {
+    throw new Error(payload.error || 'Unable to submit school application.');
   }
 
-  await recordPlatformActivity({
-    action: 'SCHOOL_APPLICATION_SUBMITTED',
-    targetType: 'schoolApplication',
-    targetId: referenceNumber,
-    summary: `New school application submitted: ${fullApp.schoolName} (${referenceNumber})`,
-  });
-
-  const smsMessage = `EDUGAP: Thank you for applying on behalf of ${fullApp.schoolName}. Your application reference number is ${referenceNumber}. Track status anytime on EDUGAP.`;
-  const smsResult = await sendPlatformSmsNotification({
-    senderId: 'EDUGAP',
-    recipients: [fullApp.proposedAdminPhone || fullApp.phone],
-    message: smsMessage,
-    applicationReference: referenceNumber,
-  });
-
-  return { application: fullApp, smsResult };
+  return {
+    application: payload.application,
+    smsResult: payload.smsResult || { status: 'failed', error: 'SMS status unavailable.' },
+    ownerEmailResult: payload.ownerEmailResult || { status: 'skipped', detail: 'Owner email status unavailable.' },
+  };
 }
 
 export async function checkSchoolApplicationStatus(
@@ -3662,12 +3648,14 @@ export async function testSchoolPaymentSettings(
 export async function getSmsTopUpPackages(): Promise<{
   packages: SmsTopUpPackage[];
   perSmsGhs: number;
+  creditRatePercent: number;
   gateways: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
 }> {
   const res = await fetch(buildApiUrl('/api/sms/topup/packages'));
   const data = await parseJsonResponse(res) as {
     packages?: SmsTopUpPackage[];
     perSmsGhs?: number;
+    creditRatePercent?: number;
     gateways?: { paystack: boolean; hubtel: boolean; mtnMomo: boolean };
     error?: string;
   };
@@ -3677,6 +3665,7 @@ export async function getSmsTopUpPackages(): Promise<{
   return {
     packages: data.packages && data.packages.length > 0 ? data.packages : DEFAULT_SMS_TOPUP_PACKAGES,
     perSmsGhs: Number(data.perSmsGhs ?? 0.08),
+    creditRatePercent: Number(data.creditRatePercent ?? 80),
     gateways: data.gateways || { paystack: false, hubtel: false, mtnMomo: false },
   };
 }
@@ -3695,6 +3684,10 @@ export async function initiateSmsTopUp(params: {
   checkoutUrl?: string;
   sandboxMode?: boolean;
   method: string;
+  creditRatePercent: number;
+  creditsPurchased: number;
+  creditsToCredit: number;
+  platformRetainedUnits: number;
 }> {
   const res = await authenticatedFetch('/api/sms/topup/initiate', {
     method: 'POST',
@@ -3708,11 +3701,17 @@ export async function initiateSmsTopUp(params: {
     checkoutUrl?: string;
     sandboxMode?: boolean;
     method?: string;
+    creditRatePercent?: number;
+    creditsPurchased?: number;
+    creditsToCredit?: number;
+    platformRetainedUnits?: number;
     error?: string;
   };
   if (!res.ok || !data.reference || !data.package) {
     throw new Error(data.error || 'Unable to initiate SMS package top-up.');
   }
+  const purchased = Number(data.creditsPurchased ?? data.package.credits);
+  const credited = Number(data.creditsToCredit ?? Math.floor(purchased * 0.8));
   return {
     topupId: data.topupId || data.reference,
     package: data.package,
@@ -3721,6 +3720,10 @@ export async function initiateSmsTopUp(params: {
     checkoutUrl: data.checkoutUrl,
     sandboxMode: data.sandboxMode,
     method: data.method || params.method,
+    creditRatePercent: Number(data.creditRatePercent ?? 80),
+    creditsPurchased: purchased,
+    creditsToCredit: credited,
+    platformRetainedUnits: Number(data.platformRetainedUnits ?? Math.max(0, purchased - credited)),
   };
 }
 
@@ -3730,7 +3733,10 @@ export async function verifySmsTopUp(params: {
 }): Promise<{
   verified: boolean;
   transactionStatus: 'verified' | 'pending' | 'failed';
+  creditsPurchased?: number;
   creditsAdded?: number;
+  platformRetainedUnits?: number;
+  creditRatePercent?: number;
   smsCredits?: number;
   smsLimit?: number;
   gatewayMessage?: string;
@@ -3742,7 +3748,10 @@ export async function verifySmsTopUp(params: {
   const data = await parseJsonResponse(res) as {
     verified?: boolean;
     transactionStatus?: 'verified' | 'pending' | 'failed';
+    creditsPurchased?: number;
     creditsAdded?: number;
+    platformRetainedUnits?: number;
+    creditRatePercent?: number;
     smsCredits?: number;
     smsLimit?: number;
     gatewayMessage?: string;
@@ -3754,7 +3763,10 @@ export async function verifySmsTopUp(params: {
   return {
     verified: Boolean(data.verified),
     transactionStatus: data.transactionStatus || (data.verified ? 'verified' : 'pending'),
+    creditsPurchased: data.creditsPurchased,
     creditsAdded: data.creditsAdded,
+    platformRetainedUnits: data.platformRetainedUnits,
+    creditRatePercent: data.creditRatePercent,
     smsCredits: data.smsCredits,
     smsLimit: data.smsLimit,
     gatewayMessage: data.gatewayMessage,

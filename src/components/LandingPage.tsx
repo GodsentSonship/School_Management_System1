@@ -61,6 +61,7 @@ interface LandingPageProps {
   userEmail?: string | null;
   userUid?: string | null;
   pendingInviteId?: string;
+  ownerAccountExists?: boolean;
   darkMode: boolean;
   patronageModalTrigger?: number;
   onToggleDark: () => void;
@@ -80,6 +81,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   userEmail,
   userUid,
   pendingInviteId,
+  ownerAccountExists = false,
   darkMode,
   patronageModalTrigger = 0,
   onToggleDark,
@@ -131,6 +133,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     referenceNumber: string;
     schoolName: string;
     smsStatus: string;
+    ownerEmailStatus?: string;
   } | null>(null);
   const [applyForm, setApplyForm] = useState({
     schoolName: '',
@@ -207,6 +210,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         referenceNumber: res.application.referenceNumber,
         schoolName: applyForm.schoolName.trim(),
         smsStatus: res.smsResult.status,
+        ownerEmailStatus: res.ownerEmailResult?.status,
       });
       setStatusRefInput(res.application.referenceNumber);
     } catch (err) {
@@ -346,10 +350,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="inline-block rounded-xl border border-emerald-300 bg-emerald-50 px-8 py-4 font-mono text-xl font-bold text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                 {submittedRef.referenceNumber}
               </div>
-              <p className="text-xs text-slate-500">
-                SMS confirmation status: <span className="font-mono">{submittedRef.smsStatus}</span>
-                {submittedRef.smsStatus !== 'delivered' && ' (Save your reference number above for status tracking)'}
-              </p>
+              <div className="text-xs text-slate-500 space-y-1">
+                <p>
+                  SMS confirmation status: <span className="font-mono">{submittedRef.smsStatus}</span>
+                  {submittedRef.smsStatus !== 'delivered' && ' (Save your reference number above for status tracking)'}
+                </p>
+                {submittedRef.ownerEmailStatus && (
+                  <p>
+                    System Owner email alert: <span className="font-mono">{submittedRef.ownerEmailStatus}</span>
+                    {submittedRef.ownerEmailStatus === 'sent'
+                      ? ' — the platform owner has been notified for review.'
+                      : ' — your application is saved and queued for review in the owner console.'}
+                  </p>
+                )}
+              </div>
               <div className="flex flex-wrap justify-center gap-3 pt-2">
                 <Button
                   variant="outline"
@@ -812,13 +826,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               About EDUGAP
             </a>
-            <button
-              type="button"
-              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
-              className="hover:text-[#14356b] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {isSignedIn ? 'Open Workspace' : 'Log in'}
-            </button>
+            {(!ownerAccountExists || isSignedIn) && (
+              <button
+                type="button"
+                onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
+                className="hover:text-[#14356b] dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isSignedIn ? 'Open Workspace' : 'Log in'}
+              </button>
+            )}
           </nav>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -847,17 +863,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <a href="#ecosystem" onClick={() => setMobileMenuOpen(false)}>Our Ecosystem</a>
               <a href="#pricing" onClick={() => setMobileMenuOpen(false)}>Pricing</a>
               <a href="#about-edugap" onClick={() => setMobileMenuOpen(false)}>About EDUGAP</a>
-              <button
-                type="button"
-                className="text-left font-semibold text-[#14356b] dark:text-emerald-400 cursor-pointer"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  if (isSignedIn) onEnterWorkspace();
-                  else onSignIn();
-                }}
-              >
-                {isSignedIn ? 'Open Workspace' : 'Log in'}
-              </button>
+              {(!ownerAccountExists || isSignedIn) && (
+                <button
+                  type="button"
+                  className="text-left font-semibold text-[#14356b] dark:text-emerald-400 cursor-pointer"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (isSignedIn) onEnterWorkspace();
+                    else onSignIn();
+                  }}
+                >
+                  {isSignedIn ? 'Open Workspace' : 'Log in'}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -904,18 +922,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </p>
 
           <div className="mt-7 sm:mt-8 flex w-full max-w-xs sm:max-w-none flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-3.5">
-            <button
-              type="button"
-              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn('Owner'))}
-              className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl bg-white px-6 sm:px-7 text-sm font-semibold text-[#14356b] shadow-lg shadow-slate-950/20 transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
-            >
-              {isSignedIn ? 'Open Workspace' : 'Portal Login'}
-            </button>
+            {(!ownerAccountExists || isSignedIn) && (
+              <button
+                type="button"
+                onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn('Owner'))}
+                className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl bg-white px-6 sm:px-7 text-sm font-semibold text-[#14356b] shadow-lg shadow-slate-950/20 transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+              >
+                {isSignedIn ? 'Open Workspace' : 'Portal Login'}
+              </button>
+            )}
 
             <button
               type="button"
               onClick={openSchoolRegistration}
-              className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-white/20 px-6 sm:px-7 text-sm font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/30 cursor-pointer whitespace-nowrap"
+              className={
+                ownerAccountExists && !isSignedIn
+                  ? 'inline-flex h-11 sm:h-12 items-center justify-center rounded-xl bg-white px-6 sm:px-7 text-sm font-semibold text-[#14356b] shadow-lg shadow-slate-950/20 transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap'
+                  : 'inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-white/20 px-6 sm:px-7 text-sm font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/30 cursor-pointer whitespace-nowrap'
+              }
             >
               Register Your School
             </button>
@@ -1636,15 +1660,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={openSchoolRegistration}
               className="inline-flex h-11 items-center justify-center rounded-xl bg-white px-7 text-sm font-semibold text-[#1b2f80] shadow-md transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
             >
-              Create an Account
+              Register Your School
             </button>
-            <button
-              type="button"
-              onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
-              className="inline-flex h-11 items-center justify-center rounded-xl border border-white/55 bg-white/10 px-7 text-sm font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer whitespace-nowrap"
-            >
-              {isSignedIn ? 'Open Workspace' : 'Log In'}
-            </button>
+            {(!ownerAccountExists || isSignedIn) && (
+              <button
+                type="button"
+                onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
+                className="inline-flex h-11 items-center justify-center rounded-xl border border-white/55 bg-white/10 px-7 text-sm font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer whitespace-nowrap"
+              >
+                {isSignedIn ? 'Open Workspace' : 'Log In'}
+              </button>
+            )}
           </div>
         </div>
       </section>
