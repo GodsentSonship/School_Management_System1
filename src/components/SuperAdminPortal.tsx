@@ -52,6 +52,7 @@ import {
   approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
   createPortalInvite,
+  deleteSchoolApplicationByAdmin,
   deleteSchoolByAdmin,
   DEFAULT_PRIVACY_POLICY_TEXT,
   DEFAULT_PRIVACY_POLICY_TITLE,
@@ -191,6 +192,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [deletingSchool, setDeletingSchool] = useState(false);
+
+  // Permanent school registration request deletion modal (System Owner only)
+  const [deleteModalApp, setDeleteModalApp] = useState<SchoolApplication | null>(null);
+  const [deleteAppConfirmInput, setDeleteAppConfirmInput] = useState('');
+  const [deleteAppAlsoSchool, setDeleteAppAlsoSchool] = useState(true);
+  const [deleteAppError, setDeleteAppError] = useState('');
+  const [deletingApp, setDeletingApp] = useState(false);
 
   // Platform Owner single SMS API Key + Platform Billing Gateways state
   const [platformGwStatus, setPlatformGwStatus] = useState<PlatformGatewaySettingsStatus | null>(null);
@@ -395,6 +403,64 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setDeleteError(err instanceof Error ? err.message : 'Unable to delete school.');
     } finally {
       setDeletingSchool(false);
+    }
+  };
+
+  const openDeleteAppModal = (app: SchoolApplication) => {
+    setDeleteModalApp(app);
+    setDeleteAppConfirmInput('');
+    setDeleteAppAlsoSchool(Boolean(app.approvedSchoolId && schools.some((s) => s.id === app.approvedSchoolId)));
+    setDeleteAppError('');
+  };
+
+  const handleConfirmDeleteApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteModalApp) return;
+    setDeleteAppError('');
+    const linkedSchool = deleteModalApp.approvedSchoolId
+      ? schools.find((s) => s.id === deleteModalApp.approvedSchoolId) || null
+      : null;
+    const trimmed = deleteAppConfirmInput.trim().toLowerCase();
+    const matches =
+      Boolean(trimmed) &&
+      (trimmed === deleteModalApp.schoolName.trim().toLowerCase() ||
+        trimmed === deleteModalApp.referenceNumber.trim().toLowerCase() ||
+        (linkedSchool &&
+          (trimmed === linkedSchool.name.trim().toLowerCase() ||
+            trimmed === linkedSchool.schoolCode.trim().toLowerCase())));
+    if (!matches) {
+      setDeleteAppError(
+        `Please type "${deleteModalApp.schoolName}" or "${deleteModalApp.referenceNumber}" to confirm deletion.`
+      );
+      return;
+    }
+    setDeletingApp(true);
+    try {
+      const deletedName = deleteModalApp.schoolName;
+      const deletedRef = deleteModalApp.referenceNumber;
+      const res = await deleteSchoolApplicationByAdmin({
+        applicationId: deleteModalApp.id,
+        confirmText: deleteAppConfirmInput.trim(),
+        deleteLinkedSchool: Boolean(linkedSchool && deleteAppAlsoSchool),
+      });
+      setDeleteModalApp(null);
+      setDeleteAppConfirmInput('');
+      setDeleteAppError('');
+      if (reviewingApp?.id === deleteModalApp.id) {
+        setReviewingApp(null);
+      }
+      setStatusMessage(
+        res.deletedLinkedSchoolId
+          ? `Permanently deleted registration request for ${deletedName} (${deletedRef}) and its linked school tenant.`
+          : `Deleted school registration request for ${deletedName} (${deletedRef}).`
+      );
+      await loadData();
+    } catch (err) {
+      setDeleteAppError(
+        err instanceof Error ? err.message : 'Unable to delete school registration request.'
+      );
+    } finally {
+      setDeletingApp(false);
     }
   };
 
@@ -1140,6 +1206,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             Approve &amp; Create Tenant
                           </Button>
                         )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={appActionBusy || deletingApp}
+                          title="Delete school registration request"
+                          className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                          onClick={() => openDeleteAppModal(app)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </Button>
                       </td>
                     </tr>
                   ))
@@ -2605,6 +2681,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 >
                   <XCircle className="h-3.5 w-3.5" /> Reject
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={appActionBusy || deletingApp}
+                  className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                  onClick={() => openDeleteAppModal(reviewingApp)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                </Button>
               </div>
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => setReviewingApp(null)}>
@@ -3047,6 +3132,114 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Permanent School Registration Request Deletion Modal (System Owner Only) */}
+      <Modal
+        open={Boolean(deleteModalApp)}
+        onClose={() => {
+          if (deletingApp) return;
+          setDeleteModalApp(null);
+          setDeleteAppConfirmInput('');
+          setDeleteAppError('');
+        }}
+        title={`Delete School Request · ${deleteModalApp?.schoolName || ''}`}
+        subtitle="Permanent action — removes this school registration request from the System Owner queue"
+        maxWidth="max-w-md"
+      >
+        {deleteModalApp &&
+          (() => {
+            const linkedSchool = deleteModalApp.approvedSchoolId
+              ? schools.find((s) => s.id === deleteModalApp.approvedSchoolId) || null
+              : null;
+            const trimmed = deleteAppConfirmInput.trim().toLowerCase();
+            const isConfirmed =
+              Boolean(trimmed) &&
+              (trimmed === deleteModalApp.schoolName.trim().toLowerCase() ||
+                trimmed === deleteModalApp.referenceNumber.trim().toLowerCase() ||
+                (linkedSchool &&
+                  (trimmed === linkedSchool.name.trim().toLowerCase() ||
+                    trimmed === linkedSchool.schoolCode.trim().toLowerCase())));
+            return (
+              <form onSubmit={handleConfirmDeleteApp} className="space-y-4 text-xs">
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200 space-y-1">
+                  <div className="font-semibold">This cannot be undone.</div>
+                  <p className="leading-relaxed">
+                    Deleting <strong>{deleteModalApp.schoolName}</strong> (
+                    <code className="font-mono">{deleteModalApp.referenceNumber}</code>) permanently removes
+                    this registration request and its public status tracking record.
+                  </p>
+                </div>
+
+                {linkedSchool && (
+                  <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={deleteAppAlsoSchool}
+                      onChange={(e) => setDeleteAppAlsoSchool(e.target.checked)}
+                    />
+                    <span>
+                      Also permanently delete the linked school tenant{' '}
+                      <strong>{linkedSchool.name}</strong> (
+                      <code className="font-mono">{linkedSchool.schoolCode}</code>) and all of its
+                      students, staff, classes, fees, and records.
+                    </span>
+                  </label>
+                )}
+
+                <div>
+                  <label className="block font-medium mb-1">
+                    Type <strong>{deleteModalApp.schoolName}</strong> or{' '}
+                    <code className="font-mono">{deleteModalApp.referenceNumber}</code> to confirm
+                  </label>
+                  <Input
+                    required
+                    autoComplete="off"
+                    placeholder={deleteModalApp.referenceNumber}
+                    value={deleteAppConfirmInput}
+                    onChange={(e) => {
+                      setDeleteAppConfirmInput(e.target.value);
+                      if (deleteAppError) setDeleteAppError('');
+                    }}
+                  />
+                </div>
+
+                {deleteAppError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                    {deleteAppError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={deletingApp}
+                    onClick={() => {
+                      setDeleteModalApp(null);
+                      setDeleteAppConfirmInput('');
+                      setDeleteAppError('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={deletingApp || !isConfirmed}
+                    className="bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {deletingApp
+                      ? 'Deleting...'
+                      : linkedSchool && deleteAppAlsoSchool
+                        ? 'Delete Request & School'
+                        : 'Permanently Delete Request'}
+                  </Button>
+                </div>
+              </form>
+            );
+          })()}
       </Modal>
     </div>
   );

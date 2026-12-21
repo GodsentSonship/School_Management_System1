@@ -3329,6 +3329,45 @@ export async function deleteSchoolByAdmin(params: {
   };
 }
 
+export async function deleteSchoolApplicationByAdmin(params: {
+  applicationId: string;
+  confirmText: string;
+  deleteLinkedSchool?: boolean;
+}): Promise<{
+  deletedApplicationId: string;
+  deletedSchoolName: string;
+  deletedReferenceNumber: string;
+  deletedLinkedSchoolId?: string | null;
+}> {
+  const res = await authenticatedFetch(
+    `/api/admin/applications/${encodeURIComponent(params.applicationId)}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({
+        confirmText: params.confirmText,
+        deleteLinkedSchool: Boolean(params.deleteLinkedSchool),
+      }),
+    }
+  );
+  const payload = (await parseJsonResponse(res)) as {
+    ok?: boolean;
+    deletedApplicationId?: string;
+    deletedSchoolName?: string;
+    deletedReferenceNumber?: string;
+    deletedLinkedSchoolId?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to delete school registration request.');
+  }
+  return {
+    deletedApplicationId: payload.deletedApplicationId || params.applicationId,
+    deletedSchoolName: payload.deletedSchoolName || '',
+    deletedReferenceNumber: payload.deletedReferenceNumber || '',
+    deletedLinkedSchoolId: payload.deletedLinkedSchoolId ?? null,
+  };
+}
+
 export async function fetchPlatformAggregateCounts(_schools: School[]): Promise<{
   totalAdmins: number;
   totalStaff: number;

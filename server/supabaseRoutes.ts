@@ -3964,6 +3964,209 @@ export function registerSupabaseRoutes(
     }
   });
 
+  // Shared helper for permanently deleting a school tenant and cleaning non-cascading references
+  const deleteSchoolTenantCascade = async (params: {
+    adminClient: SupabaseClient;
+    actorUid: string;
+    actorEmail: string;
+    schoolId: string;
+    schoolName: string;
+    schoolCode: string;
+    excludeApplicationId?: string;
+  }) => {
+    const { adminClient, actorUid, actorEmail, schoolId, schoolName, schoolCode, excludeApplicationId } = params;
+
+    await adminClient.from('gateway_secrets').delete().eq('scope_id', schoolId);
+
+    const { data: adminRows } = await adminClient
+      .from('platform_admins')
+      .select('user_id')
+      .eq('status', 'active');
+    const protectedUids = new Set(
+      (adminRows || []).map((r) => String(r.user_id || '')).filter(Boolean)
+    );
+    protectedUids.add(actorUid);
+
+    const { data: linkedProfiles } = await adminClient
+      .from('users_profile')
+      .select('uid, role')
+      .eq('school_id', schoolId);
+    const profileUidsToReset = (linkedProfiles || [])
+      .map((p) => String(p.uid || ''))
+      .filter((uid) => uid && !protectedUids.has(uid));
+
+    if (profileUidsToReset.length > 0) {
+      await adminClient
+        .from('users_profile')
+        .update({ school_id: '', role: 'Unassigned', employee_id: null })
+        .in('uid', profileUidsToReset)
+        .neq('role', 'Platform Super Admin');
+    }
+
+    // Detach any other approved school_applications pointing to this deleted school
+    const { data: linkedApps } = await adminClient
+      .from('school_applications')
+      .select('id, reference_number, data')
+      .eq('approved_school_id', schoolId);
+    if (linkedApps && linkedApps.length > 0) {
+      for (const appRow of linkedApps) {
+        if (excludeApplicationId && String(appRow.id) === excludeApplicationId) continue;
+        const appData =
+          appRow.data && typeof appRow.data === 'object'
+            ? (appRow.data as Record<string, unknown>)
+            : {};
+        await adminClient
+          .from('school_applications')
+          .update({
+            approved_school_id: null,
+            activation_invite_id: null,
+            data: {
+              ...appData,
+              approvedSchoolId: null,
+              activationInviteId: null,
+              deletedSchoolAt: new Date().toISOString(),
+            },
+          })
+          .eq('id', appRow.id);
+        if (appRow.reference_number) {
+          await adminClient
+            .from('application_statuses')
+            .update({
+              review_notes: `School tenant ${schoolCode || schoolName} was deleted by the System Owner.`,
+            })
+            .eq('reference_number', appRow.reference_number);
+        }
+      }
+    }
+
+    // Delete the school (ON DELETE CASCADE removes all school-scoped records)
+    const { error: delErr } = await adminClient.from('schools').delete().eq('id', schoolId);
+    if (delErr) throw delErr;
+
+    await adminClient.from('platform_activities').insert({
+      id: genId('act'),
+      actor_uid: actorUid,
+      actor_email: actorEmail,
+      action: 'SCHOOL_DELETED',
+      target_type: 'school',
+      target_id: schoolId,
+      summary: `Permanently deleted school ${schoolName} (${schoolCode}) and its school-scoped records.`,
+    });
+  };
+
+  // Platform Owner: Permanently Delete a School Registration Application (and optionally its linked school tenant)
+  app.delete('/api/admin/applications/:applicationId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can delete a school registration request.' });
+    }
+    const { user, adminClient } = ctx;
+    const applicationId = String(req.params.applicationId || '').trim();
+    const body = (req.body || {}) as { confirmText?: string; deleteLinkedSchool?: boolean };
+    const confirmText = String(body.confirmText || req.query.confirm || '').trim();
+    const deleteLinkedSchool = Boolean(body.deleteLinkedSchool);
+
+    if (!applicationId) {
+      return res.status(400).json({ error: 'applicationId is required.' });
+    }
+
+    try {
+      const { data: appRow, error: fetchErr } = await adminClient
+        .from('school_applications')
+        .select('id, school_name, reference_number, approved_school_id, status')
+        .eq('id', applicationId)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      if (!appRow) {
+        return res.status(404).json({ error: 'School registration request not found.' });
+      }
+
+      const schoolName = String(appRow.school_name || '').trim();
+      const refNum = String(appRow.reference_number || '').trim();
+      const linkedSchoolId = String(appRow.approved_school_id || '').trim();
+
+      let linkedSchoolRow: { id: string; name: string; school_code: string } | null = null;
+      if (linkedSchoolId) {
+        const { data: sRow } = await adminClient
+          .from('schools')
+          .select('id, name, school_code')
+          .eq('id', linkedSchoolId)
+          .maybeSingle();
+        if (sRow) {
+          linkedSchoolRow = {
+            id: String(sRow.id),
+            name: String(sRow.name || '').trim(),
+            school_code: String(sRow.school_code || '').trim(),
+          };
+        }
+      }
+
+      const normalizedConfirm = confirmText.toLowerCase();
+      const matchesTarget =
+        Boolean(normalizedConfirm) &&
+        (normalizedConfirm === schoolName.toLowerCase() ||
+          (refNum && normalizedConfirm === refNum.toLowerCase()) ||
+          (linkedSchoolRow &&
+            (normalizedConfirm === linkedSchoolRow.name.toLowerCase() ||
+              normalizedConfirm === linkedSchoolRow.school_code.toLowerCase())));
+      if (!matchesTarget) {
+        return res.status(400).json({
+          error: `Confirmation mismatch. Enter "${schoolName}" or "${refNum}" to permanently delete this record.`,
+        });
+      }
+
+      let deletedSchoolId: string | null = null;
+      let deletedSchoolName: string | null = null;
+      if (deleteLinkedSchool && linkedSchoolRow) {
+        await deleteSchoolTenantCascade({
+          adminClient,
+          actorUid: user.id,
+          actorEmail: user.email || getPlatformOwnerEmail(),
+          schoolId: linkedSchoolRow.id,
+          schoolName: linkedSchoolRow.name,
+          schoolCode: linkedSchoolRow.school_code,
+          excludeApplicationId: applicationId,
+        });
+        deletedSchoolId = linkedSchoolRow.id;
+        deletedSchoolName = linkedSchoolRow.name;
+      }
+
+      if (refNum) {
+        await adminClient.from('application_statuses').delete().eq('reference_number', refNum);
+      }
+      const { error: delAppErr } = await adminClient
+        .from('school_applications')
+        .delete()
+        .eq('id', applicationId);
+      if (delAppErr) throw delAppErr;
+
+      await adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: user.id,
+        actor_email: user.email || getPlatformOwnerEmail(),
+        action: 'SCHOOL_APPLICATION_DELETED',
+        target_type: 'schoolApplication',
+        target_id: applicationId,
+        summary: `Deleted school registration request ${schoolName} (${refNum})${
+          deletedSchoolId ? ` and its linked school tenant (${deletedSchoolName})` : ''
+        }.`,
+      });
+
+      return res.json({
+        ok: true,
+        deletedApplicationId: applicationId,
+        deletedSchoolName: schoolName,
+        deletedReferenceNumber: refNum,
+        deletedLinkedSchoolId: deletedSchoolId,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete school registration request.',
+      });
+    }
+  });
+
   // Platform Owner: Permanently Delete a School Tenant (and cascade school-scoped records)
   app.delete('/api/admin/schools/:schoolId', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
@@ -4007,81 +4210,13 @@ export function registerSupabaseRoutes(
         });
       }
 
-      // Clean up non-cascading references (never touch platform_admins or Platform Owner profile)
-      await adminClient.from('gateway_secrets').delete().eq('scope_id', schoolId);
-
-      const { data: adminRows } = await adminClient
-        .from('platform_admins')
-        .select('user_id')
-        .eq('status', 'active');
-      const protectedUids = new Set(
-        (adminRows || []).map((r) => String(r.user_id || '')).filter(Boolean)
-      );
-      protectedUids.add(user.id);
-
-      const { data: linkedProfiles } = await adminClient
-        .from('users_profile')
-        .select('uid, role')
-        .eq('school_id', schoolId);
-      const profileUidsToReset = (linkedProfiles || [])
-        .map((p) => String(p.uid || ''))
-        .filter((uid) => uid && !protectedUids.has(uid));
-
-      if (profileUidsToReset.length > 0) {
-        await adminClient
-          .from('users_profile')
-          .update({ school_id: '', role: 'Unassigned', employee_id: null })
-          .in('uid', profileUidsToReset)
-          .neq('role', 'Platform Super Admin');
-      }
-
-      // Detach any approved school_applications pointing to this deleted school
-      const { data: linkedApps } = await adminClient
-        .from('school_applications')
-        .select('id, reference_number, data')
-        .eq('approved_school_id', schoolId);
-      if (linkedApps && linkedApps.length > 0) {
-        for (const appRow of linkedApps) {
-          const appData =
-            appRow.data && typeof appRow.data === 'object'
-              ? (appRow.data as Record<string, unknown>)
-              : {};
-          await adminClient
-            .from('school_applications')
-            .update({
-              approved_school_id: null,
-              activation_invite_id: null,
-              data: {
-                ...appData,
-                approvedSchoolId: null,
-                activationInviteId: null,
-                deletedSchoolAt: new Date().toISOString(),
-              },
-            })
-            .eq('id', appRow.id);
-          if (appRow.reference_number) {
-            await adminClient
-              .from('application_statuses')
-              .update({
-                review_notes: `School tenant ${schoolCode || schoolName} was deleted by the System Owner.`,
-              })
-              .eq('reference_number', appRow.reference_number);
-          }
-        }
-      }
-
-      // Delete the school (ON DELETE CASCADE removes all school-scoped records)
-      const { error: delErr } = await adminClient.from('schools').delete().eq('id', schoolId);
-      if (delErr) throw delErr;
-
-      await adminClient.from('platform_activities').insert({
-        id: genId('act'),
-        actor_uid: user.id,
-        actor_email: user.email || getPlatformOwnerEmail(),
-        action: 'SCHOOL_DELETED',
-        target_type: 'school',
-        target_id: schoolId,
-        summary: `Permanently deleted school ${schoolName} (${schoolCode}) and its school-scoped records.`,
+      await deleteSchoolTenantCascade({
+        adminClient,
+        actorUid: user.id,
+        actorEmail: user.email || getPlatformOwnerEmail(),
+        schoolId,
+        schoolName,
+        schoolCode,
       });
 
       return res.json({
