@@ -151,15 +151,29 @@ async function sendServerSms(params: {
   senderId?: string;
   recipient: string;
   message: string;
-}): Promise<{ status: 'delivered' | 'requires_credentials' | 'failed'; detail: string; sandbox?: boolean }> {
+}): Promise<{
+  status: 'delivered' | 'requires_credentials' | 'failed';
+  detail: string;
+  sandbox?: boolean;
+  senderUsed?: string;
+  recipient?: string;
+}> {
   const creds = await resolvePlatformSmsCredentials(params.adminClient);
   const apiKey = creds.apiKey;
   const phone = normalizeSmsPhone(params.recipient);
   if (phone.length < 9 || phone.length > 16) {
-    return { status: 'failed', detail: 'Invalid recipient phone number.' };
+    return {
+      status: 'failed',
+      detail: `Invalid recipient phone number: "${params.recipient || ''}". Use Ghana format (e.g. 0556804408 or +233556804408).`,
+      recipient: phone,
+    };
   }
   if (!apiKey) {
-    return { status: 'requires_credentials', detail: 'Platform Arkesel SMS API Key is not configured.' };
+    return {
+      status: 'requires_credentials',
+      detail: 'Platform Arkesel SMS API Key is not configured yet in Super Admin → Gateways.',
+      recipient: phone,
+    };
   }
   const defaultEnvSender = sanitizeSenderId(creds.defaultSenderId);
   const rawSender =
@@ -169,11 +183,23 @@ async function sendServerSms(params: {
   const cleanSender = sanitizeSenderId(rawSender) || 'EDUGAP';
   const sandbox = creds.sandbox;
 
-  const trySend = async (senderToUse: string) => {
+  const extractArkeselError = (data: Record<string, unknown>, httpStatus: number): string => {
+    const direct = String(data.message || data.error || '').trim();
+    if (direct) return direct;
+    if (data.errors && typeof data.errors === 'object') {
+      const flattened = Object.entries(data.errors as Record<string, unknown>)
+        .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+        .join('; ');
+      if (flattened) return flattened;
+    }
+    return `Arkesel returned HTTP ${httpStatus}`;
+  };
+
+  const trySend = async (senderToUse: string, recipientToUse: string) => {
     const bodyPayload: Record<string, unknown> = {
       sender: senderToUse,
       message: params.message.slice(0, 918),
-      recipients: [phone],
+      recipients: [recipientToUse],
     };
     if (sandbox) bodyPayload.sandbox = true;
     const response = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
@@ -183,62 +209,113 @@ async function sendServerSms(params: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(bodyPayload),
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(15000)
+        : undefined,
     });
     const rawText = await response.text();
     let data: Record<string, unknown> = {};
     try {
       data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
     } catch {
-      data = { message: rawText.slice(0, 200) };
+      data = { message: rawText.slice(0, 240) };
     }
     const apiStatus = String(data.status || '').toLowerCase();
     return {
-      ok: response.ok && apiStatus !== 'error' && apiStatus !== 'fail',
+      ok: response.ok && apiStatus !== 'error' && apiStatus !== 'fail' && apiStatus !== 'failed',
       httpStatus: response.status,
+      senderUsed: senderToUse,
+      recipientUsed: recipientToUse,
       data,
     };
   };
 
   try {
-    let attempt = await trySend(cleanSender);
-    if (!attempt.ok) {
-      const msg = String(attempt.data.message || attempt.data.error || '').toLowerCase();
-      const isSenderErr =
-        msg.includes('sender') ||
-        msg.includes('not registered') ||
-        msg.includes('unapproved') ||
-        msg.includes('not approved') ||
-        msg.includes('pending') ||
-        msg.includes('invalid') ||
-        msg.includes('not active') ||
-        msg.includes('does not exist');
-      const fallbackCandidates = [defaultEnvSender, 'EDUGAP']
-        .map((s) => sanitizeSenderId(s))
-        .filter((s) => s.replace(/\s+/g, '').length >= 3 && s !== cleanSender);
-      for (const fallbackSender of fallbackCandidates) {
-        if (!isSenderErr) break;
-        attempt = await trySend(fallbackSender);
-        if (attempt.ok) break;
+    const primaryAttempt = await trySend(cleanSender, phone);
+    let finalAttempt = primaryAttempt;
+
+    if (!finalAttempt.ok) {
+      const msg = extractArkeselError(primaryAttempt.data, primaryAttempt.httpStatus).toLowerCase();
+
+      // Retry digits-only format (233...) if Arkesel rejects the leading '+' format
+      const digitsOnlyPhone = phone.replace(/^\+/, '');
+      const isPhoneFormatErr =
+        digitsOnlyPhone !== phone &&
+        (msg.includes('recipient') || msg.includes('phone') || msg.includes('number') || msg.includes('msisdn'));
+      if (isPhoneFormatErr) {
+        const phoneRetry = await trySend(cleanSender, digitsOnlyPhone);
+        if (phoneRetry.ok) {
+          finalAttempt = phoneRetry;
+        }
+      }
+
+      // Only retry with fallback sender IDs when Arkesel actually reports a sender ID issue —
+      // and never overwrite the primary error if fallbacks also fail.
+      if (!finalAttempt.ok) {
+        const isSenderErr =
+          msg.includes('sender') ||
+          msg.includes('not registered') ||
+          msg.includes('unapproved') ||
+          msg.includes('not approved') ||
+          msg.includes('not active');
+        if (isSenderErr) {
+          const fallbackCandidates = [defaultEnvSender, 'EDUGAP']
+            .map((s) => sanitizeSenderId(s))
+            .filter((s) => s.replace(/\s+/g, '').length >= 3 && s !== cleanSender);
+          for (const fallbackSender of fallbackCandidates) {
+            const retry = await trySend(fallbackSender, phone);
+            if (retry.ok) {
+              finalAttempt = retry;
+              break;
+            }
+          }
+        }
       }
     }
-    if (!attempt.ok) {
+
+    if (!finalAttempt.ok) {
+      const errText = extractArkeselError(primaryAttempt.data, primaryAttempt.httpStatus);
       return {
         status: 'failed',
-        detail: String(attempt.data.message || attempt.data.error || `Arkesel status ${attempt.httpStatus}`),
+        detail: `${errText} (Sender: "${cleanSender}", To: ${phone})`,
         sandbox,
+        senderUsed: cleanSender,
+        recipient: phone,
       };
     }
+
+    const firstRow = Array.isArray(finalAttempt.data.data)
+      ? (finalAttempt.data.data[0] as Record<string, unknown> | undefined)
+      : undefined;
+    const msgId = firstRow?.id ? String(firstRow.id) : '';
     if (sandbox) {
       return {
         status: 'delivered',
         sandbox: true,
+        senderUsed: finalAttempt.senderUsed,
+        recipient: finalAttempt.recipientUsed,
         detail:
           'Simulated in Sandbox Mode — no real text message was sent to the phone. Disable Arkesel Sandbox Mode in Gateways to deliver live SMS.',
       };
     }
-    return { status: 'delivered', sandbox: false, detail: 'Delivered via Arkesel (Live)' };
+    return {
+      status: 'delivered',
+      sandbox: false,
+      senderUsed: finalAttempt.senderUsed,
+      recipient: finalAttempt.recipientUsed,
+      detail: `Accepted by Arkesel for ${finalAttempt.recipientUsed} via sender "${finalAttempt.senderUsed}"${
+        msgId ? ` (ID: ${msgId})` : ''
+      }.`,
+    };
   } catch (err) {
-    return { status: 'failed', detail: err instanceof Error ? err.message : 'SMS dispatch error', sandbox };
+    const errMsg = err instanceof Error ? err.message : 'SMS dispatch error';
+    return {
+      status: 'failed',
+      detail: `Could not reach Arkesel SMS API: ${errMsg}`,
+      sandbox,
+      senderUsed: cleanSender,
+      recipient: phone,
+    };
   }
 }
 
@@ -401,6 +478,7 @@ async function findAuthUserByEmail(
 type ProvisionAccountStatus =
   | 'created_with_temp_password'
   | 'updated_unactivated_with_temp_password'
+  | 'existing_signup'
   | 'existing_active_account'
   | 'existing_protected'
   | 'no_email_provided'
@@ -3002,10 +3080,13 @@ export function registerSupabaseRoutes(
         typeof body.appOrigin === 'string' && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(body.appOrigin.trim())
           ? body.appOrigin.trim()
           : getSafeOrigin(req);
+      const schoolPortalSlug = String(schoolExtra.portalSlug || '').trim();
       const signupUrl =
         inviteType === 'staff_join_link'
           ? `${originHeader}/join-school/${inviteId}`
-          : `${originHeader}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`;
+          : role === 'School Administrator' && schoolPortalSlug
+            ? `${originHeader}/school/${schoolPortalSlug}?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`
+            : `${originHeader}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`;
 
       let temporaryPassword: string | undefined;
       let accountStatus: ProvisionAccountStatus = 'skipped';
@@ -3144,8 +3225,11 @@ export function registerSupabaseRoutes(
       if (!invRow) {
         return res.status(404).json({ error: 'Portal invite not found.' });
       }
-      if (String(invRow.status || '') !== 'pending') {
-        return res.status(400).json({ error: 'Only pending invitations can have their SMS resent.' });
+      const inviteStatus = String(invRow.status || '');
+      const invRole = String(invRow.role || 'Staff');
+      const isClaimedSchoolAdmin = inviteStatus === 'claimed' && invRole === 'School Administrator';
+      if (inviteStatus !== 'pending' && !isClaimedSchoolAdmin) {
+        return res.status(400).json({ error: 'Only pending invitations (or approved School Administrator links) can have their SMS resent.' });
       }
 
       const recipientPhone = String(phone || invRow.target_phone || '').trim();
@@ -3167,10 +3251,20 @@ export function registerSupabaseRoutes(
         .maybeSingle();
       const schoolExtra = (schoolRow?.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
       const schoolName = String(schoolRow?.name || schoolExtra.name || 'EDUGAP School');
+      const schoolCode = String(schoolRow?.school_code || schoolExtra.schoolCode || '');
+      const invExtra = (invRow.data && typeof invRow.data === 'object' ? invRow.data : {}) as Record<string, unknown>;
+      let portalSlug = String(schoolExtra.portalSlug || invExtra.portalSlug || '').trim();
+      if (!portalSlug && invRole === 'School Administrator' && schoolName) {
+        portalSlug = await resolveUniqueSchoolSlug(ctx.adminClient, schoolName, schoolCode || cleanSchoolId);
+        await ctx.adminClient
+          .from('schools')
+          .update({ data: { ...schoolExtra, portalSlug } })
+          .eq('id', cleanSchoolId);
+      }
 
       if (phone && phone.trim() !== String(invRow.target_phone || '').trim()) {
         const nextData = {
-          ...(invRow.data && typeof invRow.data === 'object' ? (invRow.data as Record<string, unknown>) : {}),
+          ...invExtra,
           targetPhone: recipientPhone,
         };
         await ctx.adminClient
@@ -3183,20 +3277,29 @@ export function registerSupabaseRoutes(
         typeof appOrigin === 'string' && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(appOrigin.trim())
           ? appOrigin.trim()
           : getSafeOrigin(req);
-      const role = String(invRow.role || 'Staff');
+      const role = invRole;
       const targetEmail = String(invRow.target_email || '').trim().toLowerCase();
       const targetName = String(invRow.target_name || '').trim();
       const inviteType = String(invRow.invite_type || 'direct');
+      const useBrandedSchoolLink = role === 'School Administrator' && Boolean(portalSlug);
       const signupUrl =
         inviteType === 'staff_join_link'
           ? `${originHeader}/join-school/${cleanInviteId}`
-          : `${originHeader}/?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`;
+          : useBrandedSchoolLink && isClaimedSchoolAdmin
+            ? `${originHeader}/school/${portalSlug}`
+            : useBrandedSchoolLink
+              ? `${originHeader}/school/${portalSlug}?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`
+              : `${originHeader}/?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`;
 
       let temporaryPassword: string | undefined;
       let accountStatus: ProvisionAccountStatus | undefined;
       let accountDetail: string | undefined;
 
-      if (regeneratePassword && inviteType !== 'staff_join_link' && STAFF_INVITE_ROLES.has(role) && targetEmail) {
+      // Never overwrite the password of an already-claimed School Administrator signup account
+      if (isClaimedSchoolAdmin) {
+        accountStatus = 'existing_signup';
+        accountDetail = 'Linked to the applicant’s signup account — they sign in at the school portal link with the email and password they signed up with.';
+      } else if (regeneratePassword && inviteType !== 'staff_join_link' && STAFF_INVITE_ROLES.has(role) && targetEmail) {
         const provisioned = await provisionStaffAuthWithTempPassword({
           adminClient: ctx.adminClient,
           email: targetEmail,
@@ -3215,13 +3318,15 @@ export function registerSupabaseRoutes(
           ? sanitizeSenderId(String(schoolExtra.smsSenderId))
           : undefined;
 
-      const smsMessage = temporaryPassword
-        ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
-            targetEmail ? ` | Email: ${targetEmail}` : ''
-          } | Temp Password: ${temporaryPassword} (Change password after login)`
-        : accountStatus === 'existing_active_account'
-          ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
-          : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
+      const smsMessage = isClaimedSchoolAdmin
+        ? `EDUGAP Approved: ${schoolName} is active! Sign in to your school portal using the email and password you signed up with: ${signupUrl}`
+        : temporaryPassword
+          ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
+              targetEmail ? ` | Email: ${targetEmail}` : ''
+            } | Temp Password: ${temporaryPassword} (Change password after login)`
+          : accountStatus === 'existing_active_account'
+            ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
+            : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in here: ${signupUrl}`;
 
       const sentSms = await sendServerSms({
         adminClient: ctx.adminClient,
@@ -3234,6 +3339,8 @@ export function registerSupabaseRoutes(
         status: sentSms.status,
         detail: sentSms.detail,
         sandbox: sentSms.sandbox,
+        senderUsed: sentSms.senderUsed,
+        recipient: sentSms.recipient,
         error: sentSms.status !== 'delivered' ? sentSms.detail : undefined,
       };
 
@@ -4231,6 +4338,7 @@ export function registerSupabaseRoutes(
       return res.json({
         school: mapSchoolRowToModel((latestSch || insertedSchool) as Record<string, unknown>),
         inviteId,
+        targetPhone: invitePayload.targetPhone,
         portalSlug,
         activationCode,
         activationLink,
@@ -4239,6 +4347,8 @@ export function registerSupabaseRoutes(
         smsStatus: sms.status,
         smsDetail: sms.detail,
         smsSandbox: sms.sandbox,
+        smsSenderUsed: sms.senderUsed,
+        smsRecipient: sms.recipient,
         emailStatus: emailRes.status,
         emailDetail: emailRes.detail,
       });

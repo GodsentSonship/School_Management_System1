@@ -138,13 +138,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [reviewActionNote, setReviewActionNote] = useState('');
   const [appActionBusy, setAppActionBusy] = useState(false);
   const [approvedResult, setApprovedResult] = useState<{
+    schoolId: string;
     schoolName: string;
     schoolCode: string;
+    inviteId: string;
+    targetPhone?: string;
     activationUrl: string;
     activationCode: string;
     temporaryPassword?: string;
     accountStatus?: string;
     smsStatus: string;
+    smsDetail?: string;
+    smsSandbox?: boolean;
     emailStatus?: string;
   } | null>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -491,31 +496,78 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         actorEmail,
       });
       setApprovedResult({
+        schoolId: res.school.id,
         schoolName: res.school.name,
         schoolCode: res.school.schoolCode,
+        inviteId: res.inviteId,
+        targetPhone: res.targetPhone || app.proposedAdminPhone || app.phone,
         activationUrl: res.activationUrl,
         activationCode: res.activationCode,
         temporaryPassword: res.temporaryPassword,
         accountStatus: res.accountStatus,
         smsStatus: res.smsResult.status,
+        smsDetail: res.smsResult.detail || res.smsResult.error,
+        smsSandbox: res.smsResult.sandbox,
         emailStatus: res.emailStatus,
       });
       setReviewingApp(null);
       const isExistingSignup = res.accountStatus === 'existing_signup';
       setStatusMessage(
-        res.smsResult.status === 'delivered'
-          ? isExistingSignup
-            ? `Approved ${res.school.name} (${res.school.schoolCode}). School portal link sent via SMS — user signs in with their signup email and password.`
-            : `Approved ${res.school.name} (${res.school.schoolCode}). School portal link and temporary password sent via SMS.`
-          : `Approved ${res.school.name} (${res.school.schoolCode}). SMS status: ${res.smsResult.status}${
-              res.smsResult.error ? ` (${res.smsResult.error})` : ''
-            }. Copy the school portal link below to share manually if needed.`
+        res.smsResult.sandbox
+          ? `Approved ${res.school.name} (${res.school.schoolCode}), but SMS was simulated in Sandbox Mode — disable Sandbox Mode in Gateways to deliver real SMS.`
+          : res.smsResult.status === 'delivered'
+            ? isExistingSignup
+              ? `Approved ${res.school.name} (${res.school.schoolCode}). School portal link sent via SMS — user signs in with their signup email and password.`
+              : `Approved ${res.school.name} (${res.school.schoolCode}). School portal link and temporary password sent via SMS.`
+            : `Approved ${res.school.name} (${res.school.schoolCode}). SMS failed: ${
+                res.smsResult.error || res.smsResult.detail || res.smsResult.status
+              }`
       );
       await loadData();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Unable to approve application.');
     } finally {
       setAppActionBusy(false);
+    }
+  };
+
+  const handleResendApprovedSchoolSms = async () => {
+    if (!approvedResult?.schoolId || !approvedResult.inviteId) return;
+    setResendingInviteId(approvedResult.inviteId);
+    try {
+      const res = await resendPortalInviteSms({
+        schoolId: approvedResult.schoolId,
+        inviteId: approvedResult.inviteId,
+        phone: approvedResult.targetPhone || undefined,
+        regeneratePassword: false,
+      });
+      setApprovedResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              activationUrl: res.signupUrl || prev.activationUrl,
+              targetPhone: res.targetPhone || prev.targetPhone,
+              smsStatus: res.smsResult.status,
+              smsDetail: res.smsResult.detail || res.smsResult.error,
+              smsSandbox: res.smsResult.sandbox,
+            }
+          : prev
+      );
+      setStatusMessage(
+        res.smsResult.sandbox
+          ? 'SMS simulated in Sandbox Mode — disable Sandbox Mode in Gateways to deliver live SMS.'
+          : res.smsResult.status === 'delivered'
+            ? `School portal link SMS resent to ${res.targetPhone || approvedResult.targetPhone || 'administrator'}.`
+            : `SMS resend failed: ${res.smsResult.error || res.smsResult.detail || res.smsResult.status}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resend approval SMS.';
+      setApprovedResult((prev) =>
+        prev ? { ...prev, smsStatus: 'failed', smsDetail: msg, smsSandbox: false } : prev
+      );
+      setStatusMessage(msg);
+    } finally {
+      setResendingInviteId('');
     }
   };
 
@@ -1023,18 +1075,32 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       )}
 
       {approvedResult && (
-        <Card className="p-4 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 space-y-2 text-xs">
+        <Card className="p-4 border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-emerald-950 dark:text-emerald-200">
               Tenant Provisioned: {approvedResult.schoolName} ({approvedResult.schoolCode})
             </div>
-            <button
-              type="button"
-              onClick={() => setApprovedResult(null)}
-              className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-2">
+              {approvedResult.inviteId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={resendingInviteId === approvedResult.inviteId}
+                  onClick={handleResendApprovedSchoolSms}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {resendingInviteId === approvedResult.inviteId ? 'Sending SMS...' : 'Resend SMS'}
+                </Button>
+              )}
+              <button
+                type="button"
+                onClick={() => setApprovedResult(null)}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Input readOnly value={approvedResult.activationUrl} className="font-mono text-[11px] h-8 flex-1 min-w-0 w-full sm:min-w-[240px]" />
@@ -1042,9 +1108,35 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <Copy className="h-3.5 w-3.5" /> Copy School Portal Link
             </Button>
           </div>
+          <div
+            className={`rounded-lg border px-3 py-2 text-[11px] flex items-start gap-2 ${
+              approvedResult.smsSandbox
+                ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100'
+                : approvedResult.smsStatus === 'delivered'
+                  ? 'border-emerald-300 bg-white/70 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200'
+            }`}
+          >
+            {approvedResult.smsSandbox ? (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
+            ) : approvedResult.smsStatus === 'delivered' ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-700" />
+            ) : (
+              <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
+            )}
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                SMS Status: {approvedResult.smsSandbox ? 'Sandbox (Simulated)' : approvedResult.smsStatus}
+                {approvedResult.targetPhone ? ` · To ${approvedResult.targetPhone}` : ''}
+              </div>
+              {approvedResult.smsDetail && (
+                <div className="leading-snug">{approvedResult.smsDetail}</div>
+              )}
+            </div>
+          </div>
           {approvedResult.accountStatus === 'existing_signup' ? (
             <div className="text-[11px] text-emerald-900 dark:text-emerald-200">
-              Linked to applicant&apos;s existing signup account — they will sign in at the link above using the email and password they signed up with. · Delivery: <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
+              Linked to applicant&apos;s existing signup account — they will sign in at the link above using the email and password they signed up with.
             </div>
           ) : (
             <>
@@ -1064,8 +1156,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               )}
               <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong> · Delivery:{' '}
-                <strong>SMS</strong> (<span className="font-mono">{approvedResult.smsStatus}</span>)
+                One-Time Activation Code: <strong className="font-mono">{approvedResult.activationCode}</strong>
               </div>
             </>
           )}
@@ -2924,8 +3015,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         onClick={() =>
                           handleResendAdminInviteSms({
                             inviteId: latestAdminInviteId,
-                            phone: adminInviteForm.targetPhone,
-                            regeneratePassword: !latestAdminTempPassword,
+                            phone: adminInviteForm.targetPhone || undefined,
+                            regeneratePassword: false,
                           })
                         }
                       >
@@ -2974,8 +3065,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-56 overflow-y-auto">
                   {adminInvites.map((inv) => {
-                    const link = `${typeof window !== 'undefined' ? window.location.origin : ''}/?invite=${inv.id}`;
+                    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                    const link =
+                      inv.role === 'School Administrator' && adminModalSchool.portalSlug
+                        ? inv.status === 'claimed'
+                          ? `${origin}/school/${adminModalSchool.portalSlug}`
+                          : `${origin}/school/${adminModalSchool.portalSlug}?invite=${encodeURIComponent(inv.id)}&role=${encodeURIComponent(inv.role)}`
+                        : `${origin}/?invite=${inv.id}`;
                     const isBusy = resendingInviteId === inv.id;
+                    const canResendSms =
+                      inv.status === 'pending' || (inv.status === 'claimed' && inv.role === 'School Administrator');
                     return (
                       <div key={inv.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -2988,41 +3087,41 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {canResendSms && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy}
+                              title="Resend SMS to this invite phone number"
+                              onClick={() =>
+                                handleResendAdminInviteSms({
+                                  inviteId: inv.id,
+                                  phone: inv.targetPhone || adminInviteForm.targetPhone,
+                                  regeneratePassword: false,
+                                })
+                              }
+                            >
+                              <Send className="h-3 w-3" /> {isBusy ? 'Sending...' : 'Resend SMS'}
+                            </Button>
+                          )}
                           {inv.status === 'pending' && (
-                            <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isBusy}
-                                title="Resend SMS to this invite phone number"
-                                onClick={() =>
-                                  handleResendAdminInviteSms({
-                                    inviteId: inv.id,
-                                    phone: inv.targetPhone || adminInviteForm.targetPhone,
-                                    regeneratePassword: false,
-                                  })
-                                }
-                              >
-                                <Send className="h-3 w-3" /> {isBusy ? 'Sending...' : 'Resend SMS'}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isBusy}
-                                title="Generate a fresh temporary password and resend via SMS"
-                                onClick={() =>
-                                  handleResendAdminInviteSms({
-                                    inviteId: inv.id,
-                                    phone: inv.targetPhone || adminInviteForm.targetPhone,
-                                    regeneratePassword: true,
-                                  })
-                                }
-                              >
-                                <KeyRound className="h-3 w-3" /> New PW + SMS
-                              </Button>
-                            </>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy}
+                              title="Generate a fresh temporary password and resend via SMS"
+                              onClick={() =>
+                                handleResendAdminInviteSms({
+                                  inviteId: inv.id,
+                                  phone: inv.targetPhone || adminInviteForm.targetPhone,
+                                  regeneratePassword: true,
+                                })
+                              }
+                            >
+                              <KeyRound className="h-3 w-3" /> New PW + SMS
+                            </Button>
                           )}
                           <Button
                             type="button"

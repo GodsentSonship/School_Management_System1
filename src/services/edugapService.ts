@@ -3255,12 +3255,13 @@ export async function approveSchoolApplication(params: {
 }): Promise<{
   school: School;
   inviteId: string;
+  targetPhone?: string;
   portalSlug?: string;
   activationUrl: string;
   activationCode: string;
   temporaryPassword?: string;
   accountStatus?: ProvisionAccountStatus;
-  smsResult: { status: SmsLog['status']; error?: string };
+  smsResult: { status: SmsLog['status']; detail?: string; error?: string; sandbox?: boolean };
   emailStatus?: 'sent' | 'skipped' | 'failed';
   emailDetail?: string;
 }> {
@@ -3271,6 +3272,7 @@ export async function approveSchoolApplication(params: {
   const payload = await parseJsonResponse(res) as {
     school?: School;
     inviteId?: string;
+    targetPhone?: string;
     portalSlug?: string;
     activationCode?: string;
     activationLink?: string;
@@ -3278,6 +3280,7 @@ export async function approveSchoolApplication(params: {
     accountStatus?: ProvisionAccountStatus;
     smsStatus?: SmsLog['status'];
     smsDetail?: string;
+    smsSandbox?: boolean;
     emailStatus?: 'sent' | 'skipped' | 'failed';
     emailDetail?: string;
     error?: string;
@@ -3289,6 +3292,7 @@ export async function approveSchoolApplication(params: {
   return {
     school: payload.school,
     inviteId: payload.inviteId,
+    targetPhone: payload.targetPhone,
     portalSlug: payload.portalSlug,
     activationUrl: payload.activationLink || '',
     activationCode: payload.activationCode || '',
@@ -3296,6 +3300,8 @@ export async function approveSchoolApplication(params: {
     accountStatus: payload.accountStatus,
     smsResult: {
       status: smsStatus,
+      detail: payload.smsDetail,
+      sandbox: payload.smsSandbox,
       error: smsStatus !== 'delivered' ? payload.smsDetail : undefined,
     },
     emailStatus: payload.emailStatus,
