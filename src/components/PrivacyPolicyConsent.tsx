@@ -181,3 +181,155 @@ export const PrivacyPolicyConsent: React.FC<PrivacyPolicyConsentProps> = ({
     </div>
   );
 };
+
+interface SecurityAgreementConsentProps {
+  title?: string;
+  text?: string;
+  hasRead: boolean;
+  accepted: boolean;
+  onMarkReadAndAccept: () => void;
+  onToggleAccept: (checked: boolean) => void;
+}
+
+export const SecurityAgreementConsent: React.FC<SecurityAgreementConsentProps> = ({
+  title,
+  text,
+  hasRead,
+  accepted,
+  onMarkReadAndAccept,
+  onToggleAccept,
+}) => {
+  const [readerOpen, setReaderOpen] = useState(false);
+
+  return (
+    <div
+      className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
+        hasRead && accepted
+          ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30'
+          : 'border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/30'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+          <FileText className="h-3.5 w-3.5 text-[#1b3668] dark:text-emerald-400 shrink-0" />
+          <span>Step 1: Security, Acknowledgement &amp; Agreement Note</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setReaderOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1b3668] hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-900 dark:text-emerald-400 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          {hasRead ? (
+            <>
+              <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              <span>Agreement Read — View Again</span>
+            </>
+          ) : (
+            <span>Read Agreement Note</span>
+          )}
+        </button>
+      </div>
+
+      <label
+        className="flex items-start gap-2 cursor-pointer text-slate-800 dark:text-slate-200"
+        onClick={(e) => {
+          if (!hasRead) {
+            e.preventDefault();
+            setReaderOpen(true);
+          }
+        }}
+      >
+        <input
+          type="checkbox"
+          className="mt-0.5 shrink-0"
+          checked={accepted}
+          onChange={(e) => {
+            if (!hasRead) {
+              setReaderOpen(true);
+              return;
+            }
+            onToggleAccept(e.target.checked);
+          }}
+        />
+        <span className="leading-snug">
+          I have read and accept the EDUGAP <strong>Security, Acknowledgement &amp; Agreement Note</strong> before creating my account.{' '}
+          {!hasRead && (
+            <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+              (Click &ldquo;Read Agreement Note&rdquo; first and scroll to the bottom)
+            </span>
+          )}
+        </span>
+      </label>
+
+      <Modal
+        open={readerOpen}
+        onClose={() => setReaderOpen(false)}
+        title={title?.trim() || 'EDUGAP Security, Acknowledgement & Agreement Note'}
+        subtitle="Read carefully before signing up and registering your school"
+        maxWidth="max-w-2xl"
+      >
+        <AgreementReaderBody
+          text={text}
+          onClose={() => setReaderOpen(false)}
+          onAccept={() => {
+            onMarkReadAndAccept();
+            setReaderOpen(false);
+          }}
+        />
+      </Modal>
+    </div>
+  );
+};
+
+const AgreementReaderBody: React.FC<{
+  text?: string;
+  onClose: () => void;
+  onAccept: () => void;
+}> = ({ text, onClose, onAccept }) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [reachedBottom, setReachedBottom] = useState(false);
+
+  useEffect(() => {
+    setReachedBottom(false);
+    const id = window.setTimeout(() => {
+      const el = scrollRef.current;
+      if (el && el.scrollHeight <= el.clientHeight + 24) {
+        setReachedBottom(true);
+      }
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [text]);
+
+  return (
+    <div className="space-y-4">
+      <div
+        ref={scrollRef}
+        onScroll={() => {
+          const el = scrollRef.current;
+          if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 24) {
+            setReachedBottom(true);
+          }
+        }}
+        className="max-h-[55vh] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700 whitespace-pre-wrap dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+      >
+        {text?.trim() || ''}
+      </div>
+
+      {!reachedBottom && (
+        <p className="text-[11px] text-amber-700 dark:text-amber-400">
+          Scroll to the bottom of the Security, Acknowledgement &amp; Agreement Note to unlock acceptance.
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          Close
+        </Button>
+        <Button type="button" size="sm" disabled={!reachedBottom} onClick={onAccept}>
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          I Have Read &amp; Accept Agreement
+        </Button>
+      </div>
+    </div>
+  );
+};

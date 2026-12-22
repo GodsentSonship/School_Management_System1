@@ -10,12 +10,20 @@ import {
   LogOut,
   Mail,
   ShieldCheck,
+  Smartphone,
   Users,
 } from 'lucide-react';
 import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull } from '../lib/supabase';
-import { extractInviteCode, getPublicInviteMeta } from '../services/edugapService';
+import {
+  DEFAULT_SECURITY_AGREEMENT_TEXT,
+  DEFAULT_SECURITY_AGREEMENT_TITLE,
+  extractInviteCode,
+  getPublicInviteMeta,
+  sendSignupSmsOtp,
+  verifySignupSmsOtpAndCreateAccount,
+} from '../services/edugapService';
 import type { PublicInviteMeta } from '../types/edugap';
-import { PrivacyPolicyConsent } from './PrivacyPolicyConsent';
+import { PrivacyPolicyConsent, SecurityAgreementConsent } from './PrivacyPolicyConsent';
 import { Button, Input, Modal } from './ui/Primitives';
 
 export type PortalLoginRole = 'Owner' | 'School Administrator' | 'Teacher' | 'Parent' | 'Student';
@@ -62,6 +70,7 @@ interface PortalAuthModalProps {
   privacyPolicyText?: string;
   privacyPolicyUpdatedAt?: string;
   onAuthenticate: (opts: PortalAuthSubmitOpts) => Promise<void>;
+  onSmsOtpSignupComplete?: (creds: { email: string; password: string; fullName: string; phone: string }) => Promise<void>;
   onCheckVerification?: () => Promise<void>;
   onResendVerification?: () => Promise<void>;
   onSwitchToSignIn?: () => void;
@@ -168,6 +177,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   privacyPolicyText,
   privacyPolicyUpdatedAt,
   onAuthenticate,
+  onSmsOtpSignupComplete,
   onCheckVerification,
   onResendVerification,
   onSwitchToSignIn,
@@ -181,6 +191,17 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [signupPhone, setSignupPhone] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpMaskedPhone, setOtpMaskedPhone] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpSandboxWarn, setOtpSandboxWarn] = useState(false);
+  const [otpLocalError, setOtpLocalError] = useState('');
+  const [otpLocalNotice, setOtpLocalNotice] = useState('');
+  const [agreementRead, setAgreementRead] = useState(false);
+  const [agreementAccepted, setAgreementAccepted] = useState(false);
   const [childFullName, setChildFullName] = useState('');
   const [childDob, setChildDob] = useState('');
   const [parentPhone, setParentPhone] = useState('');
@@ -290,10 +311,106 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
   useEffect(() => {
     if (open && registrationMode) {
       setEmailMode('signup');
+      setOtpSent(false);
+      setOtpCode('');
+      setOtpLocalError('');
+      setOtpLocalNotice('');
+      setOtpSandboxWarn(false);
     } else if (open && !registrationMode && !inviteMeta) {
       setEmailMode('signin');
     }
   }, [open, registrationMode, inviteMeta]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
+
+  const handleSendOtp = async () => {
+    setOtpLocalError('');
+    setOtpLocalNotice('');
+    setOtpSandboxWarn(false);
+    if (!agreementRead || !agreementAccepted) {
+      setOtpLocalError('Please read and accept the Security, Acknowledgement & Agreement Note first.');
+      return;
+    }
+    if (fullName.trim().length < 2) {
+      setOtpLocalError('Please enter your full name.');
+      return;
+    }
+    if (!email.trim() || !email.trim().includes('@')) {
+      setOtpLocalError('Please enter a valid email address.');
+      return;
+    }
+    if (signupPhone.replace(/\D/g, '').length < 9) {
+      setOtpLocalError('Please enter a valid mobile phone number for SMS OTP (e.g. 0556804408).');
+      return;
+    }
+    if (password.length < 6) {
+      setOtpLocalError('Password must be at least 6 characters long.');
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const res = await sendSignupSmsOtp({
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: signupPhone.trim(),
+        password,
+        agreementAccepted: true,
+        agreementTitle: DEFAULT_SECURITY_AGREEMENT_TITLE,
+      });
+      setOtpSent(true);
+      setOtpMaskedPhone(res.phoneMasked);
+      setOtpCooldown(res.cooldownSeconds || 60);
+      setOtpSandboxWarn(Boolean(res.sandbox));
+      setOtpLocalNotice(
+        res.sandbox
+          ? `OTP generated in Sandbox Mode (${res.phoneMasked}). Disable Arkesel Sandbox Mode in Super Admin → Gateways to deliver real SMS codes.`
+          : `6-digit verification code sent via SMS to ${res.phoneMasked}. Enter it below (expires in 10 minutes).`
+      );
+    } catch (err) {
+      setOtpLocalError(err instanceof Error ? err.message : 'Unable to send SMS verification code.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyOtpAndSignup = async () => {
+    setOtpLocalError('');
+    setOtpLocalNotice('');
+    const cleanOtp = otpCode.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setOtpLocalError('Enter the 6-digit verification code sent to your phone.');
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const verified = await verifySignupSmsOtpAndCreateAccount({
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: signupPhone.trim(),
+        password,
+        otp: cleanOtp,
+        agreementAccepted: true,
+        agreementTitle: DEFAULT_SECURITY_AGREEMENT_TITLE,
+      });
+      setOtpLocalNotice('Phone verified and account created! Signing you in...');
+      if (onSmsOtpSignupComplete) {
+        await onSmsOtpSignupComplete({
+          email: verified.email,
+          password,
+          fullName: fullName.trim(),
+          phone: verified.phone,
+        });
+      }
+    } catch (err) {
+      setOtpLocalError(err instanceof Error ? err.message : 'Unable to verify SMS code.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
 
   // Single-owner lockout: if Owner is selected and an owner already exists, disallow Create Account mode (unless registering a school)
   useEffect(() => {
@@ -407,7 +524,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
       }
       subtitle={
         registrationMode
-          ? 'Sign up first with your email and password. After your school is approved, you will receive an SMS link bearing your school’s name to sign in with these same credentials.'
+          ? 'First read and accept the Security, Acknowledgement & Agreement Note, then verify your phone with an SMS OTP code before registering your school.'
           : hasValidInvite
             ? `Personal link verified for ${inviteMeta?.role || selectedRole} access.`
             : 'Sign in as the Application Owner, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
@@ -705,51 +822,210 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {emailMode === 'signup' && allowCreateAccount && (
-                <Input
-                  className="h-9 text-xs sm:col-span-2"
-                  placeholder="Full Name (e.g. Kwame Mensah)"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+            {registrationMode && emailMode === 'signup' ? (
+              <div className="space-y-3">
+                <SecurityAgreementConsent
+                  title={DEFAULT_SECURITY_AGREEMENT_TITLE}
+                  text={DEFAULT_SECURITY_AGREEMENT_TEXT}
+                  hasRead={agreementRead}
+                  accepted={agreementAccepted}
+                  onMarkReadAndAccept={() => {
+                    setAgreementRead(true);
+                    setAgreementAccepted(true);
+                    setOtpLocalError('');
+                  }}
+                  onToggleAccept={(checked) => setAgreementAccepted(checked)}
                 />
-              )}
-              <Input
-                className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
-                type="email"
-                placeholder="Email address (e.g. name@school.edu.gh)"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-              {emailMode !== 'reset' && (
-                <Input
-                  className="h-9 text-xs"
-                  type="password"
-                  placeholder={
-                    emailMode === 'signup'
-                      ? 'Create password (min 6 chars)'
-                      : hasValidInvite
-                        ? 'Temporary or personal password'
-                        : 'Password'
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              )}
-            </div>
-            {emailMode === 'signup' && allowCreateAccount && (
-              <PrivacyPolicyConsent
-                policyTitle={privacyPolicyTitle}
-                policyText={privacyPolicyText}
-                policyUpdatedAt={privacyPolicyUpdatedAt}
-                hasRead={policyRead}
-                accepted={policyAccepted}
-                onMarkReadAndAccept={() => {
-                  setPolicyRead(true);
-                  setPolicyAccepted(true);
-                }}
-                onToggleAccept={(checked) => setPolicyAccepted(checked)}
-              />
+
+                <div
+                  className={`rounded-xl border p-3 space-y-2.5 transition-opacity ${
+                    agreementRead && agreementAccepted
+                      ? 'border-slate-200 dark:border-slate-800 opacity-100'
+                      : 'border-slate-200/70 dark:border-slate-800/70 opacity-55'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <span className="flex items-center gap-1.5">
+                      <Smartphone className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <span>Step 2: Account Details &amp; SMS OTP Verification</span>
+                    </span>
+                    {!agreementAccepted && (
+                      <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
+                        Accept agreement above to unlock
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Input
+                      className="h-9 text-xs sm:col-span-2"
+                      placeholder="Full Name (e.g. Kwame Mensah)"
+                      value={fullName}
+                      disabled={!agreementAccepted || otpSent || otpBusy}
+                      onChange={(e) => setFullName(e.target.value)}
+                    />
+                    <Input
+                      className="h-9 text-xs"
+                      type="email"
+                      placeholder="Email address (for portal login)"
+                      value={email}
+                      disabled={!agreementAccepted || otpSent || otpBusy}
+                      onChange={(e) => setEmail(e.target.value)}
+                    />
+                    <Input
+                      className="h-9 text-xs"
+                      type="tel"
+                      placeholder="Mobile Phone for SMS OTP (e.g. 0556804408)"
+                      value={signupPhone}
+                      disabled={!agreementAccepted || otpSent || otpBusy}
+                      onChange={(e) => setSignupPhone(e.target.value)}
+                    />
+                    <Input
+                      className="h-9 text-xs sm:col-span-2"
+                      type="password"
+                      placeholder="Create password (min 6 characters)"
+                      value={password}
+                      disabled={!agreementAccepted || otpSent || otpBusy}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </div>
+
+                  {!otpSent ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-slate-500">
+                        We will send a 6-digit verification code via SMS — no email confirmation needed.
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!agreementRead || !agreementAccepted || otpBusy || !isSupabaseConfigured}
+                        onClick={handleSendOtp}
+                      >
+                        <Smartphone className="h-3.5 w-3.5" />
+                        {otpBusy ? 'Sending OTP...' : 'Send SMS Verification Code'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2.5 dark:border-emerald-900 dark:bg-emerald-950/30">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                          Step 3: Enter 6-Digit Code Sent to {otpMaskedPhone || signupPhone}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={otpBusy}
+                          onClick={() => {
+                            setOtpSent(false);
+                            setOtpCode('');
+                            setOtpLocalError('');
+                            setOtpLocalNotice('');
+                          }}
+                          className="text-[11px] font-semibold text-slate-600 hover:underline dark:text-slate-300 cursor-pointer"
+                        >
+                          Edit Details
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          className="h-10 w-44 text-center font-mono text-base tracking-[0.35em]"
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="000000"
+                          value={otpCode}
+                          disabled={otpBusy}
+                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={otpBusy || otpCode.replace(/\D/g, '').length !== 6}
+                          onClick={handleVerifyOtpAndSignup}
+                        >
+                          {otpBusy ? 'Verifying...' : 'Verify Code & Create Account'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={otpBusy || otpCooldown > 0}
+                          onClick={handleSendOtp}
+                        >
+                          {otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Resend Code'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {otpLocalNotice && (
+                  <div
+                    className={`rounded-lg border px-3.5 py-2 text-xs flex items-start gap-2 ${
+                      otpSandboxWarn
+                        ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    <div className="leading-relaxed">{otpLocalNotice}</div>
+                  </div>
+                )}
+
+                {otpLocalError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                    <div className="leading-relaxed">{otpLocalError}</div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {emailMode === 'signup' && allowCreateAccount && (
+                    <Input
+                      className="h-9 text-xs sm:col-span-2"
+                      placeholder="Full Name (e.g. Kwame Mensah)"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                    />
+                  )}
+                  <Input
+                    className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
+                    type="email"
+                    placeholder="Email address (e.g. name@school.edu.gh)"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
+                  {emailMode !== 'reset' && (
+                    <Input
+                      className="h-9 text-xs"
+                      type="password"
+                      placeholder={
+                        emailMode === 'signup'
+                          ? 'Create password (min 6 chars)'
+                          : hasValidInvite
+                            ? 'Temporary or personal password'
+                            : 'Password'
+                      }
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  )}
+                </div>
+                {emailMode === 'signup' && allowCreateAccount && (
+                  <PrivacyPolicyConsent
+                    policyTitle={privacyPolicyTitle}
+                    policyText={privacyPolicyText}
+                    policyUpdatedAt={privacyPolicyUpdatedAt}
+                    hasRead={policyRead}
+                    accepted={policyAccepted}
+                    onMarkReadAndAccept={() => {
+                      setPolicyRead(true);
+                      setPolicyAccepted(true);
+                    }}
+                    onToggleAccept={(checked) => setPolicyAccepted(checked)}
+                  />
+                )}
+              </>
             )}
 
             <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
@@ -757,7 +1033,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                 ? 'Enter your email address to receive a secure password reset link.'
                 : registrationMode
                   ? emailMode === 'signup'
-                    ? 'Create your account and verify your email first. Once approved, we will SMS your school’s unique portal link so you can sign in with these exact credentials.'
+                    ? 'After verifying your phone with SMS OTP, the school registration form opens automatically. Once approved, we SMS your school’s unique portal link (/school/<school-name>).'
                     : 'Already signed up? Sign in with your email and password to continue to the school registration form.'
                   : hasValidInvite
                     ? emailMode === 'signin'
@@ -809,16 +1085,18 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
-            {!needsEmailVerification && !(isSignedIn && !isEmailVerified) && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={loading || !canSubmit || Boolean(hasValidInvite && inviteMeta?.subscriptionExpired)}
-                onClick={() => triggerSubmit(primaryIntent)}
-              >
-                {getPrimaryLabel()}
-              </Button>
-            )}
+            {!needsEmailVerification &&
+              !(isSignedIn && !isEmailVerified) &&
+              !(registrationMode && emailMode === 'signup' && !readyVerifiedSession) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={loading || !canSubmit || Boolean(hasValidInvite && inviteMeta?.subscriptionExpired)}
+                  onClick={() => triggerSubmit(primaryIntent)}
+                >
+                  {getPrimaryLabel()}
+                </Button>
+              )}
           </div>
         </div>
       </div>

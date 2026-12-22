@@ -1589,6 +1589,34 @@ export default function App() {
         privacyPolicyText={pricingRules.privacyPolicyText}
         privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
         onAuthenticate={handlePortalAuthenticate}
+        onSmsOtpSignupComplete={async ({ email, password, fullName }) => {
+          setAuthModalError('');
+          setAuthModalNotice('');
+          setAuthModalLoading(true);
+          try {
+            const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+            if (error || !data.user) {
+              throw error || new Error('Account verified, please sign in with your email and password.');
+            }
+            setUser(data.user);
+            setNeedsEmailVerification(false);
+            setPendingVerificationEmail('');
+            await syncUserProfile({
+              uid: data.user.id,
+              email: data.user.email || email,
+              displayName: fullName || getUserDisplayName(data.user),
+            });
+            await hydrateUserSession(data.user);
+            setAuthModalRegistrationMode(false);
+            setAuthModalOpen(false);
+            setView('landing');
+            setOpenApplyTrigger((c) => c + 1);
+          } catch (err) {
+            setAuthModalError(formatSupabaseAuthError(err));
+          } finally {
+            setAuthModalLoading(false);
+          }
+        }}
         onCheckVerification={handleCheckEmailVerification}
         onResendVerification={handleResendEmailVerification}
         onSwitchToSignIn={() => {

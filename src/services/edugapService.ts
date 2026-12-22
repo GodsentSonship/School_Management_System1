@@ -100,6 +100,34 @@ Portal access is strictly scoped by role. Teachers access only their assigned cl
 5. Data Retention & Inquiries
 Authorized School Administrators and the Platform Owner maintain immutable audit logs for transparency. For privacy questions, account updates, or data removal requests, contact G’GAP Business Enterprise at godsentbuz@gmail.com.`;
 
+export const DEFAULT_SECURITY_AGREEMENT_TITLE =
+  'EDUGAP Security, Acknowledgement & Agreement Note';
+
+export const DEFAULT_SECURITY_AGREEMENT_TEXT = `Please read this Security, Acknowledgement & Agreement Note carefully before creating an account or registering a school on EDUGAP (operated by G’GAP Business Enterprise).
+
+1. Account & Credential Security
+- You are responsible for maintaining the confidentiality of your login email, password, and SMS verification codes (OTP). Never share your OTP or password with unauthorized persons.
+- All user accounts are verified via SMS OTP sent to your registered mobile phone number. You must provide an accurate, active phone number belonging to you or your authorized institution representative.
+- Any suspicious activity, unauthorized login, or suspected compromise must be reported immediately to the System Owner (godsentbuz@gmail.com).
+
+2. Multi-Tenant Data Isolation & Acceptable Use
+- Every approved school operates in a strictly isolated tenant workspace. You agree not to attempt unauthorized access to another school's records, platform settings, or administrative endpoints.
+- You agree to enter accurate and lawful institutional, staff, parent, and student data in compliance with applicable data protection laws (including Ghana Data Protection Act, 2012 – Act 843 where applicable).
+
+3. School Registration, Review & Approval
+- Creating an account does not automatically approve or activate a school tenant. After sign-up, you must submit your school registration details for review by the System Owner.
+- Once approved, you will receive an SMS containing your school's unique portal link (/school/<school-name>), which you will use to sign in with your verified signup email and password.
+
+4. SMS Sender ID, Credits & Subscription Acknowledgement
+- Schools operate under the platform's central SMS gateway (Arkesel). Each school registers its own SMS Sender ID for approval and purchases SMS packages directly through the platform.
+- You acknowledge that when SMS units are topped up, 80% of the purchased units are credited to your school's SMS balance in accordance with platform policy, and expired subscriptions lock portal access until reactivated.
+
+5. Monitoring, Audit Logging & Termination
+- For security and accountability, key actions (account creation, agreement acceptance, school approvals, SMS dispatches, fee updates, and role changes) are recorded in immutable audit logs.
+- G’GAP Business Enterprise reserves the right to suspend or remove accounts or schools that violate this agreement, submit fraudulent information, or compromise platform security.
+
+By clicking "I Have Read & Accept", you confirm that you have read, understood, and agreed to be bound by this Security, Acknowledgement & Agreement Note, and consent to receive an SMS OTP to verify your account.`;
+
 export const DEFAULT_PLATFORM_PRICING_RULES: PlatformPricingRules = {
   pricingModel: 'hybrid',
   currency: 'GHS',
@@ -4943,4 +4971,81 @@ export async function deleteDepartmentTimetableSlot(schoolId: string, slotId: st
   }
 }
 
+export async function sendSignupSmsOtp(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+  agreementAccepted: boolean;
+  agreementTitle?: string;
+}): Promise<{
+  ok: boolean;
+  phoneMasked: string;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
+  sandbox?: boolean;
+  detail?: string;
+}> {
+  const res = await fetch(buildApiUrl('/api/auth/sms-otp/send'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    phoneMasked?: string;
+    expiresInSeconds?: number;
+    cooldownSeconds?: number;
+    sandbox?: boolean;
+    detail?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || data.detail || `Unable to send SMS verification code (HTTP ${res.status}).`);
+  }
+  return {
+    ok: true,
+    phoneMasked: data.phoneMasked || params.phone,
+    expiresInSeconds: data.expiresInSeconds || 600,
+    cooldownSeconds: data.cooldownSeconds || 60,
+    sandbox: data.sandbox,
+    detail: data.detail,
+  };
+}
 
+export async function verifySignupSmsOtpAndCreateAccount(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+  otp: string;
+  agreementAccepted: boolean;
+  agreementTitle?: string;
+}): Promise<{
+  ok: boolean;
+  uid: string;
+  email: string;
+  phone: string;
+}> {
+  const res = await fetch(buildApiUrl('/api/auth/sms-otp/verify-signup'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    uid?: string;
+    email?: string;
+    phone?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.uid) {
+    throw new Error(data.error || `Unable to verify SMS code (HTTP ${res.status}).`);
+  }
+  return {
+    ok: true,
+    uid: data.uid,
+    email: data.email || params.email,
+    phone: data.phone || params.phone,
+  };
+}

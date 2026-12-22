@@ -6,6 +6,7 @@ import {
   buildMaskedGatewayStatus,
   maskSecretValue,
   probePaymentGatewayAuth,
+  readScopeSecrets,
   resolvePaymentGatewayCredentials,
   resolvePlatformSmsCredentials,
   writeScopeSecrets,
@@ -1578,6 +1579,343 @@ export function registerSupabaseRoutes(
       });
     }
     return res.json({ allowed: true, ownerAccountExists: false });
+  });
+
+  // SMS OTP verification helpers (stored encrypted in RLS-locked gateway_secrets table)
+  const getOtpScopeId = (normalizedPhone: string) =>
+    `sms_otp:${crypto.createHash('sha256').update(normalizedPhone).digest('hex').slice(0, 32)}`;
+
+  const hashOtpCode = (normalizedPhone: string, cleanEmail: string, otp: string) => {
+    const secret =
+      (process.env.GATEWAY_ENCRYPTION_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
+      crypto.randomBytes(32).toString('hex');
+    return crypto
+      .createHmac('sha256', `edugap:sms_otp:v1:${secret}`)
+      .update(`${normalizedPhone}|${cleanEmail}|${otp}`)
+      .digest('hex');
+  };
+
+  const maskPhoneForUi = (normalizedPhone: string) => {
+    if (normalizedPhone.length <= 6) return '••••';
+    return `${normalizedPhone.slice(0, 5)}••••${normalizedPhone.slice(-3)}`;
+  };
+
+  // Send 6-digit SMS OTP for account signup (requires Security, Acknowledgement & Agreement acceptance)
+  app.post('/api/auth/sms-otp/send', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`sms_otp_send:${ip}`, 8, 60000)) {
+      return res.status(429).json({ error: 'Too many verification code requests. Please wait a minute and try again.' });
+    }
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+    const body = (req.body || {}) as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      agreementAccepted?: boolean;
+      agreementTitle?: string;
+    };
+
+    if (body.agreementAccepted !== true) {
+      return res.status(400).json({
+        error: 'You must read and accept the Security, Acknowledgement & Agreement Note before requesting a verification code.',
+      });
+    }
+
+    const cleanName = String(body.fullName || '').trim();
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const rawPhone = String(body.phone || '').trim();
+    const normalizedPhone = normalizeSmsPhone(rawPhone);
+    const password = String(body.password || '');
+
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full name.' });
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (cleanEmail === getPlatformOwnerEmail()) {
+      return res.status(403).json({ error: 'This email address is reserved for the Platform Owner. Use Owner Sign-In.' });
+    }
+    if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
+      return res.status(400).json({ error: 'Please enter a valid phone number (e.g. 0556804408 or +233556804408).' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+
+    try {
+      // Avoid wasting SMS credits when account already exists
+      const { data: existingProf } = await adminClient
+        .from('users_profile')
+        .select('uid')
+        .ilike('email', cleanEmail)
+        .maybeSingle();
+      if (existingProf?.uid) {
+        return res.status(409).json({
+          error: `An account with ${cleanEmail} already exists. Switch to "Sign In" or use "Reset Password".`,
+        });
+      }
+
+      const scopeId = getOtpScopeId(normalizedPhone);
+      const now = Date.now();
+      const existing = await readScopeSecrets<{
+        sentAt?: number;
+        windowStart?: number;
+        sendCount?: number;
+      }>(adminClient, scopeId);
+
+      const lastSentAt = Number(existing.sentAt || 0);
+      if (lastSentAt && now - lastSentAt < 60_000) {
+        const waitSecs = Math.max(1, Math.ceil((60_000 - (now - lastSentAt)) / 1000));
+        return res.status(429).json({
+          error: `Please wait ${waitSecs} seconds before requesting another SMS verification code.`,
+        });
+      }
+
+      const windowStart = Number(existing.windowStart || 0);
+      const inSameHour = windowStart > 0 && now - windowStart < 60 * 60 * 1000;
+      const sendCount = inSameHour ? Number(existing.sendCount || 0) : 0;
+      if (sendCount >= 5) {
+        return res.status(429).json({
+          error: 'Hourly SMS OTP limit reached for this phone number. Please try again later.',
+        });
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const otpHash = hashOtpCode(normalizedPhone, cleanEmail, otp);
+      const expiresAt = now + 10 * 60 * 1000;
+
+      await writeScopeSecrets(
+        adminClient,
+        scopeId,
+        {
+          otpHash,
+          email: cleanEmail,
+          phone: normalizedPhone,
+          fullName: cleanName.slice(0, 120),
+          agreementTitle: String(body.agreementTitle || 'EDUGAP Security, Acknowledgement & Agreement Note').slice(0, 160),
+          expiresAt: String(expiresAt),
+          sentAt: String(now),
+          windowStart: String(inSameHour ? windowStart : now),
+          sendCount: String(sendCount + 1),
+          attempts: '0',
+          consumed: false,
+        },
+        [],
+        'sms-otp-system'
+      );
+
+      const smsRes = await sendServerSms({
+        adminClient,
+        recipient: normalizedPhone,
+        message: `EDUGAP Verification Code: ${otp}. Enter this 6-digit code to verify your account. Expires in 10 minutes. Do not share this code.`,
+      });
+
+      if (smsRes.status !== 'delivered') {
+        // Remove challenge if SMS could not be sent so the user isn't blocked by cooldown
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(502).json({
+          error: smsRes.detail || 'Could not send SMS verification code via Arkesel.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        phoneMasked: maskPhoneForUi(normalizedPhone),
+        expiresInSeconds: 600,
+        cooldownSeconds: 60,
+        sandbox: Boolean(smsRes.sandbox),
+        detail: smsRes.detail,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send SMS verification code right now.',
+      });
+    }
+  });
+
+  // Verify 6-digit SMS OTP and create confirmed Supabase account (no email verification required)
+  app.post('/api/auth/sms-otp/verify-signup', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`sms_otp_verify:${ip}`, 15, 60000)) {
+      return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute and try again.' });
+    }
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+    const body = (req.body || {}) as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      otp?: string;
+      agreementAccepted?: boolean;
+      agreementTitle?: string;
+    };
+
+    if (body.agreementAccepted !== true) {
+      return res.status(400).json({
+        error: 'You must read and accept the Security, Acknowledgement & Agreement Note before creating an account.',
+      });
+    }
+
+    const cleanName = String(body.fullName || '').trim();
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const normalizedPhone = normalizeSmsPhone(String(body.phone || '').trim());
+    const password = String(body.password || '');
+    const otp = String(body.otp || '').replace(/\D/g, '');
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (cleanEmail === getPlatformOwnerEmail()) {
+      return res.status(403).json({ error: 'This email address is reserved for the Platform Owner.' });
+    }
+    if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
+      return res.status(400).json({ error: 'Please enter a valid phone number.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Enter the 6-digit verification code sent to your phone.' });
+    }
+
+    try {
+      const scopeId = getOtpScopeId(normalizedPhone);
+      const record = await readScopeSecrets<{
+        otpHash?: string;
+        email?: string;
+        phone?: string;
+        fullName?: string;
+        agreementTitle?: string;
+        expiresAt?: string;
+        attempts?: string;
+        consumed?: boolean;
+      }>(adminClient, scopeId);
+
+      if (!record.otpHash || record.consumed) {
+        return res.status(400).json({ error: 'No active SMS verification code found. Click "Send Code" first.' });
+      }
+
+      const expiresAt = Number(record.expiresAt || 0);
+      if (!expiresAt || Date.now() > expiresAt) {
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(400).json({ error: 'Verification code expired. Please request a new SMS code.' });
+      }
+
+      if (record.email !== cleanEmail || record.phone !== normalizedPhone) {
+        return res.status(400).json({
+          error: 'Email or phone number changed after sending the code. Request a new SMS verification code.',
+        });
+      }
+
+      const attempts = Number(record.attempts || 0);
+      if (attempts >= 5) {
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(429).json({
+          error: 'Too many incorrect code attempts. Please request a new SMS verification code.',
+        });
+      }
+
+      const expectedHash = hashOtpCode(normalizedPhone, cleanEmail, otp);
+      const matches = safeSecretEqual(expectedHash, record.otpHash);
+      if (!matches) {
+        const nextAttempts = attempts + 1;
+        if (nextAttempts >= 5) {
+          await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+          return res.status(429).json({
+            error: 'Too many incorrect code attempts. Please request a new SMS verification code.',
+          });
+        }
+        await writeScopeSecrets(
+          adminClient,
+          scopeId,
+          { ...record, attempts: String(nextAttempts) },
+          [],
+          'sms-otp-system'
+        );
+        return res.status(400).json({
+          error: `Incorrect verification code. ${5 - nextAttempts} attempt(s) remaining.`,
+        });
+      }
+
+      // Consume/delete OTP before account creation to prevent replay attacks
+      await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+
+      const finalName = cleanName || record.fullName || cleanEmail.split('@')[0];
+      const nowIso = new Date().toISOString();
+      const agreementTitle =
+        String(body.agreementTitle || record.agreementTitle || 'EDUGAP Security, Acknowledgement & Agreement Note').slice(0, 160);
+
+      const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
+        email: cleanEmail,
+        password,
+        phone: normalizedPhone,
+        email_confirm: true,
+        phone_confirm: true,
+        user_metadata: {
+          displayName: finalName,
+          phone: normalizedPhone,
+          phoneVerified: true,
+          verificationMethod: 'sms_otp',
+          agreementAcceptedAt: nowIso,
+          agreementTitle,
+        },
+      });
+
+      if (createErr || !created?.user?.id) {
+        const msg = createErr?.message || 'Unable to create account.';
+        if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('exists')) {
+          return res.status(409).json({
+            error: `An account with ${cleanEmail} already exists. Switch to "Sign In" or use "Reset Password".`,
+          });
+        }
+        return res.status(400).json({ error: msg });
+      }
+
+      const newUid = created.user.id;
+      await adminClient.from('users_profile').upsert({
+        uid: newUid,
+        email: cleanEmail,
+        display_name: finalName,
+        role: 'Unassigned',
+        school_id: '',
+        status: 'active',
+        updated_at: nowIso,
+      });
+
+      await adminClient
+        .from('platform_activities')
+        .insert({
+          id: genId('act'),
+          actor_uid: newUid,
+          actor_email: cleanEmail,
+          action: 'USER_AGREEMENT_AND_SMS_OTP_VERIFIED',
+          target_type: 'user',
+          target_id: newUid,
+          summary: `${finalName} accepted "${agreementTitle}" and verified phone ${maskPhoneForUi(normalizedPhone)} via SMS OTP.`,
+        })
+        .then(() => null, () => null);
+
+      return res.json({
+        ok: true,
+        uid: newUid,
+        email: cleanEmail,
+        phone: normalizedPhone,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify SMS code right now.',
+      });
+    }
   });
 
   // Hydrate & synchronize authenticated Supabase user profile + schools + memberships
