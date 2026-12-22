@@ -11,6 +11,7 @@ import {
   FileDown,
   FileSpreadsheet,
   IdCard,
+  Loader2,
   Mail,
   Plus,
   RotateCcw,
@@ -44,11 +45,12 @@ import {
   type ParsedStudentSheetGroup,
 } from '../../lib/departmentUtils';
 import { downloadAdmissionLetterPdf, downloadReportCardPdf } from '../../lib/pdfService';
+import { deriveAcademicYearLabel, downloadStudentRegisterPdf } from '../../lib/studentRegisterPdf';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { StudentIdCardModal } from '../modals/StudentIdCardModal';
-import type { FeeStructure, Invoice, PaymentRecord, Term } from '../../types/edugap';
+import type { AcademicYear, FeeStructure, Invoice, PaymentRecord, Term } from '../../types/edugap';
 
 interface StudentsModuleProps {
   school: School;
@@ -59,6 +61,7 @@ interface StudentsModuleProps {
   marks?: StudentMark[];
   subjects?: Subject[];
   attendance?: AttendanceRecord[];
+  academicYears?: AcademicYear[];
   terms?: Term[];
   feeStructures?: FeeStructure[];
   invoices?: Invoice[];
@@ -79,6 +82,7 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   marks = [],
   subjects = [],
   attendance = [],
+  academicYears = [],
   terms = [],
   feeStructures = [],
   invoices = [],
@@ -93,6 +97,13 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [registerPdfModalOpen, setRegisterPdfModalOpen] = useState(false);
+  const [regPdfClassId, setRegPdfClassId] = useState<string>('all');
+  const [regPdfStatus, setRegPdfStatus] = useState<string>('active');
+  const [regPdfAcademicYear, setRegPdfAcademicYear] = useState<string>(() => deriveAcademicYearLabel(academicYears));
+  const [regPdfIncludeOverview, setRegPdfIncludeOverview] = useState(true);
+  const [regPdfBusy, setRegPdfBusy] = useState(false);
+  const [regPdfProgress, setRegPdfProgress] = useState('');
   const [reopeningDate, setReopeningDate] = useState(school.reopeningDate || '');
   const [reopeningDeadline, setReopeningDeadline] = useState(
     school.reopeningRegistrationDeadline || ''
@@ -1155,6 +1166,19 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
           <Button
             variant="outline"
             size="sm"
+            onClick={() => {
+              setRegPdfClassId(classFilter);
+              setRegPdfStatus(statusFilter);
+              setRegPdfAcademicYear(deriveAcademicYearLabel(academicYears));
+              setRegPdfProgress('');
+              setRegisterPdfModalOpen(true);
+            }}
+          >
+            <FileDown className="h-3.5 w-3.5" /> Register PDF
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={handleExportStudentsByClassSheet}
           >
             <FileSpreadsheet className="h-3.5 w-3.5" /> Export by Class
@@ -2067,6 +2091,155 @@ export const StudentsModule: React.FC<StudentsModuleProps> = ({
                     Withdraw Student
                   </Button>
                 </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      <Modal
+        open={registerPdfModalOpen}
+        onClose={() => {
+          if (!regPdfBusy) setRegisterPdfModalOpen(false);
+        }}
+        title="Download Student Register PDF"
+        subtitle="Formatted A4 landscape register with school crest, student photos, status badges, and medical alerts"
+        maxWidth="max-w-lg"
+        compact
+      >
+        {(() => {
+          const matchingCount = students.filter((s) => {
+            const cOk = regPdfClassId === 'all' || s.classId === regPdfClassId;
+            const sOk = regPdfStatus === 'all' || s.status === regPdfStatus;
+            return cOk && sOk;
+          }).length;
+          return (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Class Scope
+                </label>
+                <Select
+                  value={regPdfClassId}
+                  onChange={(e) => setRegPdfClassId(e.target.value)}
+                  disabled={regPdfBusy}
+                >
+                  <option value="all">All Classes (Separate Page per Class + Overview)</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Student Status
+                  </label>
+                  <Select
+                    value={regPdfStatus}
+                    onChange={(e) => setRegPdfStatus(e.target.value)}
+                    disabled={regPdfBusy}
+                  >
+                    <option value="active">Active Students</option>
+                    <option value="all">All Statuses</option>
+                    <option value="graduated">Graduated</option>
+                    <option value="alumni">Alumni</option>
+                    <option value="transferred">Transferred</option>
+                    <option value="withdrawn">Withdrawn</option>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Academic Year Label
+                  </label>
+                  <Input
+                    value={regPdfAcademicYear}
+                    onChange={(e) => setRegPdfAcademicYear(e.target.value)}
+                    placeholder="2026 / 2027"
+                    disabled={regPdfBusy}
+                  />
+                </div>
+              </div>
+
+              {regPdfClassId === 'all' && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={regPdfIncludeOverview}
+                    onChange={(e) => setRegPdfIncludeOverview(e.target.checked)}
+                    disabled={regPdfBusy}
+                    className="rounded border-slate-300 text-emerald-800"
+                  />
+                  <span>Include School Overview summary page at the end</span>
+                </label>
+              )}
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-black/20 dark:text-slate-300 flex items-center justify-between gap-2">
+                <span>
+                  Students included: <strong className="text-slate-950 dark:text-white">{matchingCount}</strong>
+                </span>
+                <span className="text-[11px] text-slate-500">A4 Landscape · 14 Columns</span>
+              </div>
+
+              {regPdfBusy && regPdfProgress && (
+                <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>{regPdfProgress}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={regPdfBusy}
+                  onClick={() => setRegisterPdfModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={regPdfBusy || matchingCount === 0}
+                  onClick={async () => {
+                    setRegPdfBusy(true);
+                    setRegPdfProgress('Preparing PDF register...');
+                    try {
+                      await downloadStudentRegisterPdf({
+                        school,
+                        classes,
+                        students,
+                        selectedClassId: regPdfClassId,
+                        statusFilter: regPdfStatus,
+                        academicYearLabel: regPdfAcademicYear.trim() || deriveAcademicYearLabel(academicYears),
+                        includeOverviewPage: regPdfIncludeOverview,
+                        onProgress: (label) => setRegPdfProgress(label),
+                      });
+                      setNotice('Student Register PDF downloaded.');
+                      setRegisterPdfModalOpen(false);
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Failed to generate Student Register PDF.');
+                    } finally {
+                      setRegPdfBusy(false);
+                      setRegPdfProgress('');
+                    }
+                  }}
+                >
+                  {regPdfBusy ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating...
+                    </>
+                  ) : (
+                    <>
+                      <FileDown className="h-3.5 w-3.5" /> Download Register PDF
+                    </>
+                  )}
+                </Button>
               </div>
             </div>
           );

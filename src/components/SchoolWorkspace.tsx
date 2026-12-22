@@ -2430,6 +2430,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               marks={marks}
               subjects={subjects}
               attendance={attendance}
+              academicYears={academicYears}
               terms={terms}
               feeStructures={feeStructures}
               invoices={invoices}
