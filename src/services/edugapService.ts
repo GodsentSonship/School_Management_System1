@@ -573,6 +573,9 @@ export async function savePlatformConfig(payload: {
 export async function hydrateSupabaseSession(displayName?: string): Promise<{
   profile: UserProfile;
   isPlatformAdmin: boolean;
+  isPlatformStaff: boolean;
+  platformRole: string;
+  platformPermissions: string[];
   schools: School[];
   memberships: SchoolMember[];
 }> {
@@ -583,6 +586,9 @@ export async function hydrateSupabaseSession(displayName?: string): Promise<{
   const payload = await parseJsonResponse(res) as {
     profile?: UserProfile;
     isPlatformAdmin?: boolean;
+    isPlatformStaff?: boolean;
+    platformRole?: string;
+    platformPermissions?: string[];
     schools?: School[];
     memberships?: SchoolMember[];
     error?: string;
@@ -600,6 +606,9 @@ export async function hydrateSupabaseSession(displayName?: string): Promise<{
   return {
     profile: payload.profile,
     isPlatformAdmin: Boolean(payload.isPlatformAdmin),
+    isPlatformStaff: Boolean(payload.isPlatformStaff || payload.isPlatformAdmin),
+    platformRole: payload.platformRole || (payload.isPlatformAdmin ? 'Platform Super Admin' : ''),
+    platformPermissions: Array.isArray(payload.platformPermissions) ? payload.platformPermissions : [],
     schools: payload.schools || [],
     memberships: payload.memberships || [],
   };
@@ -617,6 +626,10 @@ export async function syncUserProfile(params: {
 export async function verifyPlatformOwnerSession(accessCode?: string): Promise<{
   ok: boolean;
   ownerEmail?: string;
+  isPlatformAdmin?: boolean;
+  isPlatformStaff?: boolean;
+  platformRole?: string;
+  platformPermissions?: string[];
   mfaEnrolled?: boolean;
   accessCodeEnabled?: boolean;
 }> {
@@ -627,13 +640,17 @@ export async function verifyPlatformOwnerSession(accessCode?: string): Promise<{
   const payload = (await parseJsonResponse(res)) as {
     ok?: boolean;
     ownerEmail?: string;
+    isPlatformAdmin?: boolean;
+    isPlatformStaff?: boolean;
+    platformRole?: string;
+    platformPermissions?: string[];
     mfaEnrolled?: boolean;
     accessCodeEnabled?: boolean;
     code?: string;
     error?: string;
   };
   if (!res.ok || !payload.ok) {
-    const err = new Error(payload.error || 'Platform Owner access denied.') as Error & {
+    const err = new Error(payload.error || 'Platform Console access denied.') as Error & {
       status?: number;
       code?: string;
       mfaEnrolled?: boolean;
@@ -646,6 +663,10 @@ export async function verifyPlatformOwnerSession(accessCode?: string): Promise<{
   return {
     ok: true,
     ownerEmail: payload.ownerEmail,
+    isPlatformAdmin: Boolean(payload.isPlatformAdmin),
+    isPlatformStaff: Boolean(payload.isPlatformStaff ?? payload.isPlatformAdmin),
+    platformRole: payload.platformRole,
+    platformPermissions: payload.platformPermissions,
     mfaEnrolled: payload.mfaEnrolled,
     accessCodeEnabled: payload.accessCodeEnabled,
   };
@@ -5049,3 +5070,212 @@ export async function verifySignupSmsOtpAndCreateAccount(params: {
     phone: data.phone || params.phone,
   };
 }
+
+// ============================================================================
+// PLATFORM TEAM & ACCESS CONTROL (System Owner + Hired Platform Staff)
+// ============================================================================
+
+export async function listPlatformTeamMembers(): Promise<import('../types/edugap').PlatformTeamMember[]> {
+  const res = await authenticatedFetch('/api/admin/team');
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    members?: import('../types/edugap').PlatformTeamMember[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load platform team (HTTP ${res.status}).`);
+  }
+  return data.members || [];
+}
+
+export async function createPlatformTeamMember(params: {
+  fullName: string;
+  email: string;
+  phone?: string;
+  password: string;
+  role: import('../types/edugap').PlatformStaffRole;
+  permissions: import('../types/edugap').PlatformPermissionKey[];
+  notes?: string;
+  sendSms?: boolean;
+}): Promise<{
+  member: import('../types/edugap').PlatformTeamMember;
+  createdNewAccount: boolean;
+  smsStatus: 'sent' | 'failed' | 'skipped';
+  smsDetail?: string;
+}> {
+  const res = await authenticatedFetch('/api/admin/team', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params,
+      appOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    member?: import('../types/edugap').PlatformTeamMember;
+    createdNewAccount?: boolean;
+    smsStatus?: 'sent' | 'failed' | 'skipped';
+    smsDetail?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.member) {
+    throw new Error(data.error || `Failed to add team member (HTTP ${res.status}).`);
+  }
+  return {
+    member: data.member,
+    createdNewAccount: Boolean(data.createdNewAccount),
+    smsStatus: data.smsStatus || 'skipped',
+    smsDetail: data.smsDetail,
+  };
+}
+
+export async function updatePlatformTeamMember(
+  userId: string,
+  updates: {
+    fullName?: string;
+    phone?: string;
+    role?: import('../types/edugap').PlatformStaffRole;
+    permissions?: import('../types/edugap').PlatformPermissionKey[];
+    status?: 'active' | 'suspended';
+    notes?: string;
+    newPassword?: string;
+  }
+): Promise<import('../types/edugap').PlatformTeamMember> {
+  const res = await authenticatedFetch(`/api/admin/team/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(updates),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    member?: import('../types/edugap').PlatformTeamMember;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.member) {
+    throw new Error(data.error || `Failed to update team member (HTTP ${res.status}).`);
+  }
+  return data.member;
+}
+
+export async function removePlatformTeamMember(userId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/team/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to remove team member (HTTP ${res.status}).`);
+  }
+}
+
+export async function fetchPlatformWorkspaceData(): Promise<{
+  isPlatformAdmin: boolean;
+  platformRole: string;
+  platformPermissions: string[];
+  schools: School[];
+  applications: SchoolApplication[];
+  users: UserProfile[];
+  leads: PatronageLead[];
+  tickets: SupportTicket[];
+  activities: PlatformActivity[];
+  aggregates: {
+    totalAdmins: number;
+    totalStaff: number;
+    totalStudents: number;
+    totalParents: number;
+  };
+}> {
+  const res = await authenticatedFetch('/api/admin/workspace-data');
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    isPlatformAdmin?: boolean;
+    platformRole?: string;
+    platformPermissions?: string[];
+    schools?: School[];
+    applications?: SchoolApplication[];
+    users?: UserProfile[];
+    leads?: PatronageLead[];
+    tickets?: SupportTicket[];
+    activities?: PlatformActivity[];
+    aggregates?: {
+      totalAdmins: number;
+      totalStaff: number;
+      totalStudents: number;
+      totalParents: number;
+    };
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load platform console data (HTTP ${res.status}).`);
+  }
+  return {
+    isPlatformAdmin: Boolean(data.isPlatformAdmin),
+    platformRole: data.platformRole || '',
+    platformPermissions: Array.isArray(data.platformPermissions) ? data.platformPermissions : [],
+    schools: data.schools || [],
+    applications: data.applications || [],
+    users: data.users || [],
+    leads: data.leads || [],
+    tickets: data.tickets || [],
+    activities: data.activities || [],
+    aggregates: data.aggregates || { totalAdmins: 0, totalStaff: 0, totalStudents: 0, totalParents: 0 },
+  };
+}
+
+export async function updatePlatformLeadStatusViaApi(leadId: string, status: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/leads/${encodeURIComponent(leadId)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to update lead status (HTTP ${res.status}).`);
+  }
+}
+
+export async function updatePlatformTicketStatusViaApi(ticketId: string, status: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/tickets/${encodeURIComponent(ticketId)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to update ticket status (HTTP ${res.status}).`);
+  }
+}
+
+export async function savePlatformConfigViaApi(payload: {
+  section: 'packages' | 'announcements' | 'privacy';
+  plans?: SubscriptionPlanConfig[];
+  pricingRules?: PlatformPricingRules;
+  announcements?: { id: string; title: string; body: string; createdAt: string }[];
+  defaultTrialDays?: number;
+}): Promise<void> {
+  const res = await authenticatedFetch('/api/admin/config', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to save platform configuration (HTTP ${res.status}).`);
+  }
+}
+
+export async function listSchoolInvitesViaAdminApi(schoolId: string): Promise<PortalInvite[]> {
+  const res = await authenticatedFetch(`/api/admin/schools/${encodeURIComponent(schoolId)}/invites`);
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; invites?: PortalInvite[]; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load school invites (HTTP ${res.status}).`);
+  }
+  return data.invites || [];
+}
+
+export async function updateSchoolMetaViaAdminApi(schoolId: string, updates: Record<string, unknown>): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/schools/${encodeURIComponent(schoolId)}/update-meta`, {
+    method: 'POST',
+    body: JSON.stringify({ updates }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to update school (HTTP ${res.status}).`);
+  }
+}
+

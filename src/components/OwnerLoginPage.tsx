@@ -416,11 +416,11 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
             </div>
             <div>
               <h1 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-                Platform Owner Sign-In
+                Platform Owner &amp; Team Sign-In
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Protected administration portal. Access requires verified owner credentials
-                {statusInfo?.ownerAccessCodeRequired ? ', your access passcode' : ''}, and two-factor verification if enabled.
+                Protected administration portal for the System Owner and authorized EDUGAP team members (System Administrator, Sales Manager, Technical Support). Requires verified credentials
+                {statusInfo?.ownerAccessCodeRequired ? ', your access passcode (for owner)' : ''}, and two-factor verification if enabled.
               </p>
             </div>
           </div>

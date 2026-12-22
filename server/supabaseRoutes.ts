@@ -822,10 +822,145 @@ async function dispatchPortalLinkEmail(params: {
   }
 }
 
+export type ServerPlatformStaffRole =
+  | 'System Administrator'
+  | 'Sales Manager'
+  | 'Technical Support';
+
+export type ServerPlatformPermissionKey =
+  | 'view_overview'
+  | 'manage_applications'
+  | 'view_schools'
+  | 'manage_schools'
+  | 'delete_schools'
+  | 'manage_users'
+  | 'manage_leads'
+  | 'manage_packages'
+  | 'manage_tickets'
+  | 'manage_announcements'
+  | 'manage_privacy'
+  | 'view_activities'
+  | 'manage_gateways'
+  | 'manage_migration'
+  | 'manage_team';
+
+export interface StoredPlatformTeamMember {
+  userId: string;
+  email: string;
+  fullName: string;
+  phone?: string;
+  role: ServerPlatformStaffRole;
+  permissions: ServerPlatformPermissionKey[];
+  status: 'active' | 'suspended';
+  notes?: string;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+const PLATFORM_TEAM_SCOPE = 'platform_team_registry';
+
+const VALID_PLATFORM_STAFF_ROLES = new Set<ServerPlatformStaffRole>([
+  'System Administrator',
+  'Sales Manager',
+  'Technical Support',
+]);
+
+const ASSIGNABLE_PLATFORM_PERMS = new Set<ServerPlatformPermissionKey>([
+  'view_overview',
+  'manage_applications',
+  'view_schools',
+  'manage_schools',
+  'delete_schools',
+  'manage_users',
+  'manage_leads',
+  'manage_packages',
+  'manage_tickets',
+  'manage_announcements',
+  'manage_privacy',
+  'view_activities',
+]);
+
+const ALL_PLATFORM_PERMS: ServerPlatformPermissionKey[] = [
+  ...Array.from(ASSIGNABLE_PLATFORM_PERMS),
+  'manage_gateways',
+  'manage_migration',
+  'manage_team',
+];
+
+function sanitizeServerPlatformPermissions(raw: unknown): ServerPlatformPermissionKey[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<ServerPlatformPermissionKey>();
+  for (const item of raw) {
+    const key = String(item || '').trim() as ServerPlatformPermissionKey;
+    if (ASSIGNABLE_PLATFORM_PERMS.has(key)) out.add(key);
+  }
+  return Array.from(out);
+}
+
+async function readPlatformTeamMembers(adminClient: SupabaseClient): Promise<StoredPlatformTeamMember[]> {
+  try {
+    const stored = await readScopeSecrets<{ membersJson?: string }>(adminClient, PLATFORM_TEAM_SCOPE);
+    if (!stored?.membersJson) return [];
+    const parsed = JSON.parse(stored.membersJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((m) => m && typeof m === 'object' && m.userId && m.email)
+      .map((m) => ({
+        userId: String(m.userId),
+        email: String(m.email).trim().toLowerCase(),
+        fullName: String(m.fullName || '').trim(),
+        phone: m.phone ? String(m.phone).trim() : undefined,
+        role: VALID_PLATFORM_STAFF_ROLES.has(m.role) ? m.role : 'Technical Support',
+        permissions: sanitizeServerPlatformPermissions(m.permissions),
+        status: m.status === 'suspended' ? 'suspended' : 'active',
+        notes: m.notes ? String(m.notes).trim() : undefined,
+        createdByUid: m.createdByUid ? String(m.createdByUid) : undefined,
+        createdByEmail: m.createdByEmail ? String(m.createdByEmail) : undefined,
+        createdAt: String(m.createdAt || new Date().toISOString()),
+        updatedAt: String(m.updatedAt || new Date().toISOString()),
+        lastLoginAt: m.lastLoginAt ? String(m.lastLoginAt) : undefined,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function writePlatformTeamMembers(
+  adminClient: SupabaseClient,
+  members: StoredPlatformTeamMember[],
+  actorEmail: string
+): Promise<void> {
+  await writeScopeSecrets<{ membersJson: string }>(
+    adminClient,
+    PLATFORM_TEAM_SCOPE,
+    { membersJson: JSON.stringify(members) },
+    [],
+    actorEmail || 'platform-owner'
+  );
+}
+
 export interface AuthContext {
   user: User;
-  isPlatformAdmin: boolean;
+  isPlatformAdmin: boolean; // True ONLY for the single System Owner
+  isPlatformStaff: boolean; // True for System Owner OR active hired team member
+  platformRole: string;
+  platformPermissions: ServerPlatformPermissionKey[];
   adminClient: SupabaseClient;
+}
+
+export function hasPlatformPermission(
+  ctx: AuthContext,
+  perm: ServerPlatformPermissionKey
+): boolean {
+  if (ctx.isPlatformAdmin) return true;
+  if (!ctx.isPlatformStaff) return false;
+  if (perm === 'manage_team' || perm === 'manage_gateways' || perm === 'manage_migration') {
+    return false;
+  }
+  return ctx.platformPermissions.includes(perm);
 }
 
 export async function authenticateBearer(
@@ -867,7 +1002,31 @@ export async function authenticateBearer(
   );
   // Single-owner guarantee: if an owner is already registered in platform_admins, ONLY that user_id is owner.
   const isPlatformAdmin = hasRegisteredOwner ? matchesRegisteredOwner : isOwnerEmail;
-  return { user: data.user, isPlatformAdmin, adminClient: adminRes.client };
+
+  let isPlatformStaff = isPlatformAdmin;
+  let platformRole = isPlatformAdmin ? 'Platform Super Admin' : '';
+  let platformPermissions: ServerPlatformPermissionKey[] = isPlatformAdmin ? ALL_PLATFORM_PERMS : [];
+
+  if (!isPlatformAdmin) {
+    const teamMembers = await readPlatformTeamMembers(adminRes.client);
+    const matched = teamMembers.find(
+      (m) => m.status === 'active' && (m.userId === data.user.id || m.email === email)
+    );
+    if (matched) {
+      isPlatformStaff = true;
+      platformRole = matched.role;
+      platformPermissions = sanitizeServerPlatformPermissions(matched.permissions);
+    }
+  }
+
+  return {
+    user: data.user,
+    isPlatformAdmin,
+    isPlatformStaff,
+    platformRole,
+    platformPermissions,
+    adminClient: adminRes.client,
+  };
 }
 
 export type ServerFeePool = 'academic' | 'bus' | 'feeding';
@@ -2052,6 +2211,9 @@ export function registerSupabaseRoutes(
       return res.json({
         profile: mapProfileRowToModel(profileRow),
         isPlatformAdmin,
+        isPlatformStaff: ctx.isPlatformStaff,
+        platformRole: ctx.platformRole,
+        platformPermissions: ctx.platformPermissions,
         memberships: (memberRows || []).map((m) => mapMemberRowToModel(m as Record<string, unknown>)),
         schools: schoolRows.map(mapSchoolRowToModel),
       });
@@ -2105,10 +2267,11 @@ export function registerSupabaseRoutes(
     const requiredAccessCode = (process.env.OWNER_ACCESS_CODE || '').trim();
     const providedAccessCode = String(req.body?.accessCode || '').trim();
     const accessCodeOk =
+      !ctx.isPlatformAdmin ||
       !requiredAccessCode ||
       (Boolean(providedAccessCode) && safeSecretEqual(providedAccessCode, requiredAccessCode));
 
-    if (!ctx.isPlatformAdmin || !accessCodeOk) {
+    if (!ctx.isPlatformStaff || !accessCodeOk) {
       recordOwnerFailure();
       try {
         await ctx.adminClient.from('platform_activities').insert({
@@ -2118,18 +2281,18 @@ export function registerSupabaseRoutes(
           action: 'OWNER_LOGIN_DENIED',
           target_type: 'auth',
           target_id: 'owner-login',
-          summary: `Blocked unauthorized owner login attempt from IP ${ip} (${!ctx.isPlatformAdmin ? 'non-owner account' : 'invalid access passcode'}).`,
+          summary: `Blocked unauthorized console login attempt from IP ${ip} (${!ctx.isPlatformStaff ? 'non-staff account' : 'invalid access passcode'}).`,
         });
       } catch {
         // Do not block denial response if activity logging fails
       }
       return res.status(403).json({
         ok: false,
-        error: 'Invalid owner verification credentials.',
+        error: 'Invalid platform console credentials.',
       });
     }
 
-    // Enforce Authenticator App 2FA (aal2) when the owner has a verified TOTP factor enrolled
+    // Enforce Authenticator App 2FA (aal2) when the user has a verified TOTP factor enrolled
     let hasVerifiedTotp = false;
     try {
       const { data: mfaData } = await ctx.adminClient.auth.admin.mfa.listFactors({ userId: ctx.user.id });
@@ -2153,11 +2316,32 @@ export function registerSupabaseRoutes(
       }
     }
 
+    // Record lastLoginAt for hired team members
+    if (!ctx.isPlatformAdmin && ctx.isPlatformStaff) {
+      try {
+        const members = await readPlatformTeamMembers(ctx.adminClient);
+        const nowIso = new Date().toISOString();
+        const emailLower = (ctx.user.email || '').toLowerCase();
+        const nextMembers = members.map((m) =>
+          m.userId === ctx.user.id || m.email === emailLower
+            ? { ...m, userId: ctx.user.id, lastLoginAt: nowIso }
+            : m
+        );
+        await writePlatformTeamMembers(ctx.adminClient, nextMembers, ctx.user.email || 'staff-login');
+      } catch {
+        // Non-blocking audit timestamp update
+      }
+    }
+
     ownerVerifyFailMap.delete(ip);
     return res.json({
       ok: true,
       ownerEmail: ctx.user.email,
       uid: ctx.user.id,
+      isPlatformAdmin: ctx.isPlatformAdmin,
+      isPlatformStaff: ctx.isPlatformStaff,
+      platformRole: ctx.platformRole,
+      platformPermissions: ctx.platformPermissions,
       mfaEnrolled: hasVerifiedTotp,
       accessCodeEnabled: Boolean(requiredAccessCode),
     });
@@ -3547,9 +3731,11 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'schoolId and inviteId are required.' });
     }
 
-    const adminAllowed = await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin);
+    const adminAllowed =
+      hasPlatformPermission(ctx, 'manage_schools') ||
+      (await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin));
     if (!adminAllowed) {
-      return res.status(403).json({ error: 'Only School Administrators or the Platform Owner may resend invite SMS.' });
+      return res.status(403).json({ error: 'Only School Administrators or authorized platform staff may resend invite SMS.' });
     }
 
     try {
@@ -4340,8 +4526,8 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/applications/approve', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'manage_applications')) {
+      return res.status(403).json({ error: 'Permission required: School Registration Requests.' });
     }
     const { user, adminClient } = ctx;
     const { applicationId, subscriptionPlan, billingCycle, customPriceGhs } = req.body as {
@@ -4699,7 +4885,9 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/applications/status', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'manage_applications')) {
+      return res.status(403).json({ error: 'Permission required: School Registration Requests.' });
+    }
     const { user, adminClient } = ctx;
     const { applicationId, status, reviewNotes, rejectionReason } = req.body as {
       applicationId?: string;
@@ -4764,7 +4952,9 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/schools/status', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
     const { user, adminClient } = ctx;
     const { schoolId, schoolName, subscriptionStatus, reason, extendDays } = req.body as {
       schoolId?: string;
@@ -4927,8 +5117,8 @@ export function registerSupabaseRoutes(
   app.delete('/api/admin/applications/:applicationId', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can delete a school registration request.' });
+    if (!hasPlatformPermission(ctx, 'delete_schools')) {
+      return res.status(403).json({ error: 'Permission required: Delete Schools & Registration Requests.' });
     }
     const { user, adminClient } = ctx;
     const applicationId = String(req.params.applicationId || '').trim();
@@ -5040,8 +5230,8 @@ export function registerSupabaseRoutes(
   app.delete('/api/admin/schools/:schoolId', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can delete a school.' });
+    if (!hasPlatformPermission(ctx, 'delete_schools')) {
+      return res.status(403).json({ error: 'Permission required: Delete Schools.' });
     }
     const { user, adminClient } = ctx;
     const schoolId = String(req.params.schoolId || '').trim();
@@ -5104,21 +5294,37 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/users/status', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'manage_users')) {
+      return res.status(403).json({ error: 'Permission required: Manage Platform Users.' });
+    }
     const { uid, status } = req.body as { uid?: string; status?: 'active' | 'suspended' };
     if (!uid || (status !== 'active' && status !== 'suspended')) {
       return res.status(400).json({ error: 'uid and valid status are required.' });
+    }
+    // Never allow suspending the System Owner account or self-suspension
+    if (uid === ctx.user.id) {
+      return res.status(400).json({ error: 'You cannot change your own account status.' });
+    }
+    const { data: ownerRow } = await ctx.adminClient
+      .from('platform_admins')
+      .select('user_id')
+      .eq('user_id', uid)
+      .maybeSingle();
+    if (ownerRow) {
+      return res.status(403).json({ error: 'The System Owner account cannot be suspended.' });
     }
     const { error } = await ctx.adminClient.from('users_profile').update({ status }).eq('uid', uid);
     if (error) return res.status(500).json({ error: error.message });
     return res.json({ ok: true });
   });
 
-  // Platform Owner: Aggregate counts across all schools
+  // Platform Console: Aggregate counts across all schools
   app.post('/api/admin/counts', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'view_overview')) {
+      return res.status(403).json({ error: 'Platform staff access required.' });
+    }
     const { adminClient } = ctx;
     try {
       const [adminsRes, staffRes, studentsRes, guardiansRes] = await Promise.all([
@@ -5455,7 +5661,9 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/schools/:schoolId/sms-quota', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
 
     const schoolId = String(req.params.schoolId || '').trim();
     const { smsLimit, smsCredits } = req.body as { smsLimit?: number; smsCredits?: number };
@@ -10967,6 +11175,681 @@ export function registerSupabaseRoutes(
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to delete timetable slot.',
       });
+    }
+  });
+
+  // =========================================================================
+  // PLATFORM TEAM & ACCESS CONTROL (Owner-Only Management + Scoped Console APIs)
+  // =========================================================================
+
+  // List all hired platform team members (Owner ONLY)
+  app.get('/api/admin/team', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can view and manage the platform team.' });
+    }
+    try {
+      const members = await readPlatformTeamMembers(ctx.adminClient);
+      return res.json({ ok: true, members });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load platform team.' });
+    }
+  });
+
+  // Hire / add a new platform team member (Owner ONLY)
+  app.post('/api/admin/team', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can employ platform team members.' });
+    }
+
+    const body = (req.body || {}) as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      role?: ServerPlatformStaffRole;
+      permissions?: string[];
+      notes?: string;
+      sendSms?: boolean;
+      appOrigin?: string;
+    };
+
+    const fullName = String(body.fullName || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const phone = String(body.phone || '').trim();
+    const password = String(body.password || '');
+    const role = body.role as ServerPlatformStaffRole;
+    const notes = String(body.notes || '').trim();
+
+    if (fullName.length < 2) return res.status(400).json({ error: 'Full name is required.' });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+    if (email === getPlatformOwnerEmail()) {
+      return res.status(400).json({ error: 'This email belongs to the System Owner.' });
+    }
+    if (!VALID_PLATFORM_STAFF_ROLES.has(role)) {
+      return res.status(400).json({ error: 'Role must be System Administrator, Sales Manager, or Technical Support.' });
+    }
+
+    const permissions = sanitizeServerPlatformPermissions(body.permissions);
+    if (permissions.length === 0) {
+      return res.status(400).json({ error: 'Select at least one access permission for this team member.' });
+    }
+
+    try {
+      const existingMembers = await readPlatformTeamMembers(ctx.adminClient);
+      if (existingMembers.some((m) => m.email === email)) {
+        return res.status(409).json({ error: 'A platform team member with this email already exists.' });
+      }
+
+      // Check if Supabase auth user already exists; if not, create with confirmed email
+      let targetUserId = '';
+      let createdNewAccount = false;
+      const { data: userList } = await ctx.adminClient.auth.admin.listUsers({ perPage: 1000 });
+      const existingAuth = (userList?.users || []).find(
+        (u) => String(u.email || '').trim().toLowerCase() === email
+      );
+
+      if (existingAuth) {
+        const { data: existingOwnerRow } = await ctx.adminClient
+          .from('platform_admins')
+          .select('uid')
+          .eq('uid', existingAuth.id)
+          .maybeSingle();
+        if (existingOwnerRow) {
+          return res.status(400).json({ error: 'This account belongs to the System Owner and cannot be added as a team member.' });
+        }
+        targetUserId = existingAuth.id;
+        if (password && password.length < 8) {
+          return res.status(400).json({ error: 'If setting a new password, it must be at least 8 characters long.' });
+        }
+        if (password) {
+          await ctx.adminClient.auth.admin.updateUserById(targetUserId, {
+            password,
+            email_confirm: true,
+          });
+        } else if (!existingAuth.email_confirmed_at) {
+          await ctx.adminClient.auth.admin.updateUserById(targetUserId, {
+            email_confirm: true,
+          });
+        }
+      } else {
+        if (!password || password.length < 8) {
+          return res.status(400).json({
+            error: 'Please provide an initial password of at least 8 characters for the new staff account.',
+          });
+        }
+        const { data: created, error: createErr } = await ctx.adminClient.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          user_metadata: { full_name: fullName, displayName: fullName, platformRole: role },
+        });
+        if (createErr || !created.user) {
+          return res.status(400).json({ error: createErr?.message || 'Could not create team member account.' });
+        }
+        targetUserId = created.user.id;
+        createdNewAccount = true;
+      }
+
+      // Upsert users_profile with role label (never school_id='platform' owner bypass in RLS!)
+      await ctx.adminClient.from('users_profile').upsert({
+        uid: targetUserId,
+        email,
+        display_name: fullName,
+        role: `Platform: ${role}`,
+        school_id: 'platform_staff',
+        linked_student_ids: [],
+        employee_id: '',
+        status: 'active',
+      });
+
+      const nowIso = new Date().toISOString();
+      const member: StoredPlatformTeamMember = {
+        userId: targetUserId,
+        email,
+        fullName,
+        phone: phone || undefined,
+        role,
+        permissions,
+        status: 'active',
+        notes: notes || undefined,
+        createdByUid: ctx.user.id,
+        createdByEmail: ctx.user.email || '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const nextMembers = [...existingMembers, member];
+      await writePlatformTeamMembers(ctx.adminClient, nextMembers, ctx.user.email || 'owner');
+
+      // Optionally notify via SMS using Arkesel
+      let smsStatus: 'sent' | 'failed' | 'skipped' = 'skipped';
+      let smsDetail = '';
+      if (body.sendSms && phone) {
+        const safeOrigin = (() => {
+          const candidate = String(body.appOrigin || '').trim();
+          try {
+            const parsed = new URL(candidate);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+          } catch {
+            // fallback below
+          }
+          return (process.env.APP_URL || '').trim().replace(/\/+$/, '') || 'https://schoolmgnsyt.edugap.uk';
+        })();
+        const loginUrl = `${safeOrigin}/owner-login`;
+        const pwdLine = password ? ` Password: ${password}.` : '';
+        const smsRes = await sendServerSms({
+          adminClient: ctx.adminClient,
+          recipient: phone,
+          message: `Welcome to EDUGAP Team (${role})! Sign in at ${loginUrl} using Email: ${email}.${pwdLine} Please keep your credentials secure.`,
+        });
+        smsStatus = smsRes.status === 'delivered' ? 'sent' : 'failed';
+        smsDetail = smsRes.detail || '';
+      }
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action: 'PLATFORM_TEAM_MEMBER_ADDED',
+        target_type: 'platform_team',
+        target_id: targetUserId,
+        summary: `Added ${fullName} (${email}) as ${role} with ${permissions.length} permission(s).`,
+      });
+
+      return res.json({
+        ok: true,
+        member,
+        createdNewAccount,
+        smsStatus,
+        smsDetail,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to add platform team member.' });
+    }
+  });
+
+  // Update a platform team member's role, permissions, status, or details (Owner ONLY)
+  app.put('/api/admin/team/:userId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can update platform team members.' });
+    }
+
+    const userId = String(req.params.userId || '').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required.' });
+
+    const body = (req.body || {}) as {
+      fullName?: string;
+      phone?: string;
+      role?: ServerPlatformStaffRole;
+      permissions?: string[];
+      status?: 'active' | 'suspended';
+      notes?: string;
+      newPassword?: string;
+    };
+
+    try {
+      const { data: ownerRow } = await ctx.adminClient
+        .from('platform_admins')
+        .select('uid')
+        .eq('uid', userId)
+        .maybeSingle();
+      if (ownerRow) {
+        return res.status(403).json({ error: 'System Owner accounts cannot be modified here.' });
+      }
+      if (typeof body.newPassword === 'string' && body.newPassword.trim().length > 0 && body.newPassword.trim().length < 8) {
+        return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      }
+
+      const members = await readPlatformTeamMembers(ctx.adminClient);
+      const idx = members.findIndex((m) => m.userId === userId);
+      if (idx === -1) return res.status(404).json({ error: 'Team member not found.' });
+
+      const current = members[idx];
+      const nextRole =
+        body.role && VALID_PLATFORM_STAFF_ROLES.has(body.role) ? body.role : current.role;
+      const nextPermissions =
+        Array.isArray(body.permissions) ? sanitizeServerPlatformPermissions(body.permissions) : current.permissions;
+      if (nextPermissions.length === 0) {
+        return res.status(400).json({ error: 'At least one access permission must remain enabled.' });
+      }
+      const nextStatus: 'active' | 'suspended' =
+        body.status === 'suspended' ? 'suspended' : body.status === 'active' ? 'active' : current.status;
+      const nextName = typeof body.fullName === 'string' && body.fullName.trim().length >= 2
+        ? body.fullName.trim()
+        : current.fullName;
+
+      const updated: StoredPlatformTeamMember = {
+        ...current,
+        fullName: nextName,
+        phone: typeof body.phone === 'string' ? (body.phone.trim() || undefined) : current.phone,
+        role: nextRole,
+        permissions: nextPermissions,
+        status: nextStatus,
+        notes: typeof body.notes === 'string' ? (body.notes.trim() || undefined) : current.notes,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextMembers = [...members];
+      nextMembers[idx] = updated;
+      await writePlatformTeamMembers(ctx.adminClient, nextMembers, ctx.user.email || 'owner');
+
+      // Keep users_profile synchronized
+      await ctx.adminClient
+        .from('users_profile')
+        .update({
+          display_name: nextName,
+          role: `Platform: ${nextRole}`,
+          status: nextStatus,
+        })
+        .eq('uid', userId);
+
+      // Optional password reset
+      if (typeof body.newPassword === 'string' && body.newPassword.trim().length >= 8) {
+        await ctx.adminClient.auth.admin.updateUserById(userId, {
+          password: body.newPassword.trim(),
+        });
+      }
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action: 'PLATFORM_TEAM_MEMBER_UPDATED',
+        target_type: 'platform_team',
+        target_id: userId,
+        summary: `Updated ${updated.fullName} (${updated.email}): role=${updated.role}, status=${updated.status}, perms=${updated.permissions.length}.`,
+      });
+
+      return res.json({ ok: true, member: updated });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update team member.' });
+    }
+  });
+
+  // Remove a platform team member and revoke platform console access immediately (Owner ONLY)
+  app.delete('/api/admin/team/:userId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can remove platform team members.' });
+    }
+
+    const userId = String(req.params.userId || '').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required.' });
+
+    try {
+      const members = await readPlatformTeamMembers(ctx.adminClient);
+      const removed = members.find((m) => m.userId === userId);
+      if (!removed) return res.status(404).json({ error: 'Team member not found.' });
+
+      const nextMembers = members.filter((m) => m.userId !== userId);
+      await writePlatformTeamMembers(ctx.adminClient, nextMembers, ctx.user.email || 'owner');
+
+      await ctx.adminClient
+        .from('users_profile')
+        .update({ role: 'Unassigned', school_id: '', status: 'suspended' })
+        .eq('uid', userId);
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action: 'PLATFORM_TEAM_MEMBER_REMOVED',
+        target_type: 'platform_team',
+        target_id: userId,
+        summary: `Removed ${removed.fullName} (${removed.email}, ${removed.role}) from platform team.`,
+      });
+
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove team member.' });
+    }
+  });
+
+  // Permission-scoped workspace data loader for System Owner AND hired Platform Team members
+  app.get('/api/admin/workspace-data', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformStaff) {
+      return res.status(403).json({ error: 'Platform staff access required.' });
+    }
+
+    const { adminClient } = ctx;
+    const canOverview = hasPlatformPermission(ctx, 'view_overview');
+    const canSchools =
+      canOverview ||
+      hasPlatformPermission(ctx, 'view_schools') ||
+      hasPlatformPermission(ctx, 'manage_schools') ||
+      hasPlatformPermission(ctx, 'delete_schools') ||
+      hasPlatformPermission(ctx, 'manage_packages');
+    const canApps = canOverview || hasPlatformPermission(ctx, 'manage_applications');
+    const canUsers = canOverview || hasPlatformPermission(ctx, 'manage_users');
+    const canLeads = canOverview || hasPlatformPermission(ctx, 'manage_leads');
+    const canTickets = canOverview || hasPlatformPermission(ctx, 'manage_tickets');
+    const canActivities = hasPlatformPermission(ctx, 'view_activities');
+
+    try {
+      const [schoolsRes, appsRes, usersRes, leadsRes, ticketsRes, actsRes, adminsCnt, staffCnt, stuCnt, parCnt] =
+        await Promise.all([
+          canSchools
+            ? adminClient.from('schools').select('*').order('created_at', { ascending: false })
+            : Promise.resolve({ data: [] }),
+          canApps
+            ? adminClient.from('school_applications').select('*').order('created_at', { ascending: false })
+            : Promise.resolve({ data: [] }),
+          canUsers
+            ? adminClient.from('users_profile').select('*').order('created_at', { ascending: false })
+            : Promise.resolve({ data: [] }),
+          canLeads
+            ? adminClient.from('patronage_leads').select('*').order('created_at', { ascending: false })
+            : Promise.resolve({ data: [] }),
+          canTickets
+            ? adminClient.from('support_tickets').select('*').order('created_at', { ascending: false })
+            : Promise.resolve({ data: [] }),
+          canActivities
+            ? adminClient.from('platform_activities').select('*').order('created_at', { ascending: false }).limit(60)
+            : Promise.resolve({ data: [] }),
+          canOverview
+            ? adminClient
+                .from('school_members')
+                .select('*', { count: 'exact', head: true })
+                .in('role', ['School Proprietor', 'Headteacher/Principal', 'School Administrator', 'Assistant Administrator'])
+                .eq('status', 'active')
+            : Promise.resolve({ count: 0 }),
+          canOverview ? adminClient.from('employees').select('*', { count: 'exact', head: true }) : Promise.resolve({ count: 0 }),
+          canOverview ? adminClient.from('students').select('*', { count: 'exact', head: true }) : Promise.resolve({ count: 0 }),
+          canOverview ? adminClient.from('guardians').select('*', { count: 'exact', head: true }) : Promise.resolve({ count: 0 }),
+        ]);
+
+      return res.json({
+        ok: true,
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        platformRole: ctx.platformRole,
+        platformPermissions: ctx.platformPermissions,
+        schools: (schoolsRes.data || []).map((r) => mapSchoolRowToModel(r as Record<string, unknown>)),
+        applications: (appsRes.data || []).map((r: Record<string, unknown>) => ({
+          ...((r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>),
+          id: String(r.id),
+          referenceNumber: String(r.reference_number || ''),
+          status: String(r.status || 'pending'),
+          approvedSchoolId: r.approved_school_id ? String(r.approved_school_id) : undefined,
+          activationInviteId: r.activation_invite_id ? String(r.activation_invite_id) : undefined,
+          createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : '',
+          updatedAt: r.updated_at ? new Date(String(r.updated_at)).toISOString() : '',
+        })),
+        users: (usersRes.data || []).map((r) => mapProfileRowToModel(r as Record<string, unknown>)),
+        leads: (leadsRes.data || []).map((r: Record<string, unknown>) => ({
+          ...((r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>),
+          id: String(r.id),
+          status: String(r.status || 'new'),
+          createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : '',
+          updatedAt: r.updated_at ? new Date(String(r.updated_at)).toISOString() : '',
+        })),
+        tickets: (ticketsRes.data || []).map((r: Record<string, unknown>) => ({
+          ...((r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>),
+          id: String(r.id),
+          schoolId: String(r.school_id || ''),
+          createdByUid: String(r.created_by_uid || ''),
+          status: String(r.status || 'open'),
+          createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : '',
+        })),
+        activities: (actsRes.data || []).map((r: Record<string, unknown>) => ({
+          id: String(r.id),
+          actorUid: String(r.actor_uid || ''),
+          actorEmail: String(r.actor_email || ''),
+          action: String(r.action || ''),
+          targetType: String(r.target_type || ''),
+          targetId: String(r.target_id || ''),
+          summary: String(r.summary || ''),
+          createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : '',
+        })),
+        aggregates: {
+          totalAdmins: adminsCnt.count || 0,
+          totalStaff: staffCnt.count || 0,
+          totalStudents: stuCnt.count || 0,
+          totalParents: parCnt.count || 0,
+        },
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load platform workspace data.' });
+    }
+  });
+
+  // Permission-checked Patronage Lead status update
+  app.post('/api/admin/leads/:leadId/status', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_leads')) {
+      return res.status(403).json({ error: 'Permission required: Patronage & Sales Leads.' });
+    }
+    const leadId = String(req.params.leadId || '').trim();
+    const status = String(req.body?.status || '').trim();
+    if (!leadId || !status) return res.status(400).json({ error: 'leadId and status are required.' });
+    try {
+      const { data: existing } = await ctx.adminClient
+        .from('patronage_leads')
+        .select('data')
+        .eq('id', leadId)
+        .maybeSingle();
+      if (!existing) return res.status(404).json({ error: 'Lead not found.' });
+      const { error } = await ctx.adminClient
+        .from('patronage_leads')
+        .update({
+          status,
+          data: { ...((existing.data as Record<string, unknown>) || {}), status },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', leadId);
+      if (error) throw error;
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update lead status.' });
+    }
+  });
+
+  // Permission-checked Support Ticket status update
+  app.post('/api/admin/tickets/:ticketId/status', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_tickets')) {
+      return res.status(403).json({ error: 'Permission required: Support Tickets.' });
+    }
+    const ticketId = String(req.params.ticketId || '').trim();
+    const status = String(req.body?.status || '').trim();
+    if (!ticketId || !status) return res.status(400).json({ error: 'ticketId and status are required.' });
+    try {
+      const { data: existing } = await ctx.adminClient
+        .from('support_tickets')
+        .select('data')
+        .eq('id', ticketId)
+        .maybeSingle();
+      if (!existing) return res.status(404).json({ error: 'Ticket not found.' });
+      const { error } = await ctx.adminClient
+        .from('support_tickets')
+        .update({
+          status,
+          data: { ...((existing.data as Record<string, unknown>) || {}), status },
+        })
+        .eq('id', ticketId);
+      if (error) throw error;
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update support ticket.' });
+    }
+  });
+
+  // Permission-checked Platform Config update (checks specific permission per section)
+  app.post('/api/admin/config', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformStaff) {
+      return res.status(403).json({ error: 'Platform staff access required.' });
+    }
+    const body = (req.body || {}) as {
+      plans?: unknown;
+      pricingRules?: Record<string, unknown>;
+      announcements?: unknown;
+      defaultTrialDays?: number;
+      section?: 'packages' | 'announcements' | 'privacy';
+    };
+    const requiredPerm: ServerPlatformPermissionKey =
+      body.section === 'announcements'
+        ? 'manage_announcements'
+        : body.section === 'privacy'
+          ? 'manage_privacy'
+          : 'manage_packages';
+
+    if (!hasPlatformPermission(ctx, requiredPerm)) {
+      return res.status(403).json({ error: `Permission required: ${requiredPerm}.` });
+    }
+
+    try {
+      const { data: existing } = await ctx.adminClient
+        .from('platform_config')
+        .select('*')
+        .eq('id', 'global')
+        .maybeSingle();
+      const prev = (existing || {}) as Record<string, unknown>;
+      const prevRules = (prev.pricing_rules && typeof prev.pricing_rules === 'object' ? prev.pricing_rules : {}) as Record<string, unknown>;
+
+      const nextPayload: Record<string, unknown> = {
+        id: 'global',
+        plans: body.section === 'packages' && body.plans !== undefined ? body.plans : (prev.plans ?? []),
+        pricing_rules:
+          body.section === 'privacy' && body.pricingRules
+            ? {
+                ...prevRules,
+                privacyPolicyTitle: body.pricingRules.privacyPolicyTitle,
+                privacyPolicyText: body.pricingRules.privacyPolicyText,
+                privacyPolicyUpdatedAt: body.pricingRules.privacyPolicyUpdatedAt,
+              }
+            : body.section === 'packages' && body.pricingRules
+              ? { ...prevRules, ...body.pricingRules }
+              : prevRules,
+        announcements:
+          body.section === 'announcements' && body.announcements !== undefined
+            ? body.announcements
+            : (prev.announcements ?? []),
+        default_trial_days:
+          body.section === 'packages' && typeof body.defaultTrialDays === 'number'
+            ? body.defaultTrialDays
+            : (prev.default_trial_days ?? 14),
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = await ctx.adminClient.from('platform_config').upsert(nextPayload);
+      if (error) throw error;
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save platform configuration.' });
+    }
+  });
+
+  // Permission-checked school portal invites listing (for Owner & Technical Support / System Admin)
+  app.get('/api/admin/schools/:schoolId/invites', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
+    const schoolId = String(req.params.schoolId || '').trim();
+    try {
+      const { data, error } = await ctx.adminClient
+        .from('portal_invites')
+        .select('*')
+        .eq('school_id', schoolId)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      return res.json({
+        ok: true,
+        invites: (data || []).map((r) => mapInviteRowToModel(r as Record<string, unknown>)),
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load school invites.' });
+    }
+  });
+
+  // Permission-checked school metadata update (custom price, sender ID approval)
+  app.post('/api/admin/schools/:schoolId/update-meta', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const updates = (req.body?.updates || {}) as Record<string, unknown>;
+    const wantsPrice =
+      'customSubscriptionPriceGhs' in updates ||
+      'pricingModelApplied' in updates ||
+      'subscriptionPlan' in updates;
+    const wantsSchoolOps = Object.keys(updates).some(
+      (k) =>
+        k !== 'customSubscriptionPriceGhs' &&
+        k !== 'pricingModelApplied' &&
+        k !== 'subscriptionPlan'
+    );
+
+    if (wantsPrice && !hasPlatformPermission(ctx, 'manage_packages') && !hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Pricing & Packages.' });
+    }
+    if (wantsSchoolOps && !hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
+
+    const allowedKeys = new Set([
+      'subscriptionPlan',
+      'customSubscriptionPriceGhs',
+      'pricingModelApplied',
+      'smsSenderId',
+      'smsSenderStatus',
+      'smsSenderMessage',
+      'smsSenderApprovedAt',
+      'smsSenderApprovalAck',
+      'smsSenderApprovedName',
+    ]);
+    const sanitized: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(updates)) {
+      if (allowedKeys.has(k)) sanitized[k] = v;
+    }
+    if (Object.keys(sanitized).length === 0) {
+      return res.status(400).json({ error: 'No permitted fields provided.' });
+    }
+
+    try {
+      const { data: schRow, error: selErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (selErr) throw selErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const patchRow: Record<string, unknown> = {
+        data: { ...prevData, ...sanitized },
+        updated_at: new Date().toISOString(),
+      };
+      if (typeof sanitized.subscriptionPlan === 'string' && sanitized.subscriptionPlan.trim()) {
+        patchRow.subscription_plan = sanitized.subscriptionPlan.trim();
+      }
+      if ('customSubscriptionPriceGhs' in sanitized) {
+        patchRow.custom_subscription_price_ghs =
+          sanitized.customSubscriptionPriceGhs === null || sanitized.customSubscriptionPriceGhs === undefined
+            ? null
+            : Number(sanitized.customSubscriptionPriceGhs);
+      }
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update(patchRow)
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update school.' });
     }
   });
 }

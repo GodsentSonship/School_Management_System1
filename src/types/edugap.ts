@@ -1245,3 +1245,42 @@ export interface ParentWardContextPayload {
   wardBoarding: ParentWardBoardingInfo[];
   feeStructures?: FeeStructure[];
 }
+
+export type PlatformStaffRole =
+  | 'System Administrator'
+  | 'Sales Manager'
+  | 'Technical Support';
+
+export type PlatformPermissionKey =
+  | 'view_overview'
+  | 'manage_applications'
+  | 'view_schools'
+  | 'manage_schools'
+  | 'delete_schools'
+  | 'manage_users'
+  | 'manage_leads'
+  | 'manage_packages'
+  | 'manage_tickets'
+  | 'manage_announcements'
+  | 'manage_privacy'
+  | 'view_activities'
+  | 'manage_gateways'
+  | 'manage_migration'
+  | 'manage_team';
+
+export interface PlatformTeamMember {
+  userId: string;
+  email: string;
+  fullName: string;
+  phone?: string;
+  role: PlatformStaffRole;
+  permissions: PlatformPermissionKey[];
+  status: 'active' | 'suspended';
+  notes?: string;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+

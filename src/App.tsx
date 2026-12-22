@@ -81,6 +81,9 @@ const OFFLINE_SESSION_PREFIX = 'edugap_offline_session_v1:';
 
 interface OfflineSessionSnapshot {
   isSuper: boolean;
+  isPlatformOwner?: boolean;
+  platformRole?: string;
+  platformPermissions?: string[];
   schoolsList: School[];
   userProf: UserProfile;
   chosenSchool: School | null;
@@ -138,6 +141,10 @@ export default function App() {
 
   const [accessibleSchools, setAccessibleSchools] = useState<School[]>([]);
   const [activeSchool, setActiveSchool] = useState<School | null>(null);
+  const [isPlatformOwnerSession, setIsPlatformOwnerSession] = useState(false);
+  const [isPlatformStaffSession, setIsPlatformStaffSession] = useState(false);
+  const [platformRoleLabel, setPlatformRoleLabel] = useState('');
+  const [platformPermissions, setPlatformPermissions] = useState<string[]>([]);
   const [authError, setAuthError] = useState('');
 
   // Routing / invite / owner portal / password recovery state
@@ -304,7 +311,16 @@ export default function App() {
       const userProf = session.profile;
       setProfile(userProf);
 
-      const isSuper = session.isPlatformAdmin || userProf.role === 'Platform Super Admin' || isOwnerEmail;
+      const isOwner = Boolean(session.isPlatformAdmin || userProf.role === 'Platform Super Admin' || isOwnerEmail);
+      const isStaff = Boolean(isOwner || session.isPlatformStaff);
+      const isSuper = isStaff;
+      const roleLabel = isOwner ? 'Platform Super Admin' : session.platformRole || '';
+      const perms = isOwner ? [] : Array.isArray(session.platformPermissions) ? session.platformPermissions : [];
+      setIsPlatformOwnerSession(isOwner);
+      setIsPlatformStaffSession(isStaff);
+      setPlatformRoleLabel(roleLabel);
+      setPlatformPermissions(perms);
+
       const schoolsList = [...session.schools];
 
       if (!isSuper && userProf.schoolId && userProf.schoolId !== 'platform' && !schoolsList.some((s) => s.id === userProf.schoolId)) {
@@ -317,10 +333,10 @@ export default function App() {
       if (preferredSchoolId) {
         chosenSchool = schoolsList.find((s) => s.id === preferredSchoolId) || null;
       }
-      // System Owner MUST NEVER be automatically placed into any school's portal.
+      // System Owner & Platform Team MUST NEVER be automatically placed into any school's portal.
       // Owner enters a school portal only after explicitly clicking a button for that school.
       if (!isSuper) {
-        if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform') {
+        if (!chosenSchool && userProf.schoolId && userProf.schoolId !== 'platform' && userProf.schoolId !== 'platform_staff') {
           chosenSchool = schoolsList.find((s) => s.id === userProf.schoolId) || null;
         }
         if (!chosenSchool && schoolsList.length > 0) {
@@ -334,13 +350,31 @@ export default function App() {
           session.memberships.find((m) => m.schoolId === chosenSchool?.id) ||
           (await getSchoolMemberProfile(chosenSchool.id, sbUser.id));
         setActiveMember(mem);
-        const result = { isSuper, schoolsList, userProf, chosenSchool, member: mem };
+        const result = {
+          isSuper,
+          isPlatformOwner: isOwner,
+          platformRole: roleLabel,
+          platformPermissions: perms,
+          schoolsList,
+          userProf,
+          chosenSchool,
+          member: mem,
+        };
         saveOfflineSessionSnapshot(sbUser.id, result);
         return result;
       } else {
         setActiveSchool(null);
         setActiveMember(null);
-        const result = { isSuper, schoolsList, userProf, chosenSchool: null, member: null };
+        const result = {
+          isSuper,
+          isPlatformOwner: isOwner,
+          platformRole: roleLabel,
+          platformPermissions: perms,
+          schoolsList,
+          userProf,
+          chosenSchool: null,
+          member: null,
+        };
         saveOfflineSessionSnapshot(sbUser.id, result);
         return result;
       }
@@ -351,6 +385,10 @@ export default function App() {
           setSetupWarning('');
           setProfile(cached.userProf);
           setAccessibleSchools(cached.schoolsList || []);
+          setIsPlatformOwnerSession(Boolean(cached.isPlatformOwner ?? cached.isSuper));
+          setIsPlatformStaffSession(Boolean(cached.isSuper));
+          setPlatformRoleLabel(cached.platformRole || (cached.isSuper ? 'Platform Super Admin' : ''));
+          setPlatformPermissions(Array.isArray(cached.platformPermissions) ? cached.platformPermissions : []);
           if (cached.isSuper) {
             setActiveSchool(null);
             setActiveMember(null);
@@ -383,10 +421,23 @@ export default function App() {
           updatedAt: nowIso,
         };
         setProfile(fallbackProf);
+        setIsPlatformOwnerSession(true);
+        setIsPlatformStaffSession(true);
+        setPlatformRoleLabel('Platform Super Admin');
+        setPlatformPermissions([]);
         setAccessibleSchools([]);
         setActiveSchool(null);
         setActiveMember(null);
-        return { isSuper: true, schoolsList: [] as School[], userProf: fallbackProf, chosenSchool: null, member: null };
+        return {
+          isSuper: true,
+          isPlatformOwner: true,
+          platformRole: 'Platform Super Admin',
+          platformPermissions: [],
+          schoolsList: [] as School[],
+          userProf: fallbackProf,
+          chosenSchool: null,
+          member: null,
+        };
       }
       throw err;
     }
@@ -983,7 +1034,8 @@ export default function App() {
     }
     const isSuper =
       (user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
-      profile?.role === 'Platform Super Admin';
+      profile?.role === 'Platform Super Admin' ||
+      isPlatformStaffSession;
     if (isSuper) {
       // Owner always enters the Platform Super Admin Console first — never auto-dropped into any school portal.
       setActiveSchool(null);
@@ -1013,6 +1065,10 @@ export default function App() {
     setSetupWarning('');
     setUser(null);
     setProfile(null);
+    setIsPlatformOwnerSession(false);
+    setIsPlatformStaffSession(false);
+    setPlatformRoleLabel('');
+    setPlatformPermissions([]);
     setActiveMember(null);
     setAccessibleSchools([]);
     setActiveSchool(null);
@@ -1093,10 +1149,15 @@ export default function App() {
     };
   }, [user?.id, user?.email_confirmed_at, view, handleSignOut]);
 
-  const isSuperAdmin =
+  const isPlatformOwner =
     Boolean(user && isEmailConfirmed(user)) &&
     ((user?.email || '').toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ||
-      profile?.role === 'Platform Super Admin');
+      profile?.role === 'Platform Super Admin' ||
+      isPlatformOwnerSession);
+
+  const isSuperAdmin =
+    Boolean(user && isEmailConfirmed(user)) &&
+    (isPlatformOwner || isPlatformStaffSession);
 
   const isSchoolExpired = Boolean(
     activeSchool && !isSuperAdmin && isSchoolPlanExpired(activeSchool)
@@ -1365,7 +1426,7 @@ export default function App() {
                   EDUGAP
                 </button>
                 <span className="text-xs text-slate-500 truncate max-w-[180px] sm:max-w-none">
-                  Super Admin · {user.email}
+                  {isPlatformOwner ? 'Super Admin' : platformRoleLabel || 'Platform Team'} · {user.email}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1385,10 +1446,14 @@ export default function App() {
             defaultTrialDays={defaultTrialDays}
             actorUid={user.id}
             actorEmail={user.email || SUPER_ADMIN_EMAIL}
+            isPlatformOwner={isPlatformOwner}
+            platformRole={isPlatformOwner ? 'Platform Super Admin' : platformRoleLabel}
+            platformPermissions={platformPermissions}
             setupWarning={setupWarning}
             onClearSetupWarning={() => setSetupWarning('')}
             onRefreshConfig={loadPlatform}
             onOpenSchool={(school) => {
+              if (!isPlatformOwner) return;
               setActiveSchool(school);
               setView('school_workspace');
             }}
@@ -1512,7 +1577,7 @@ export default function App() {
         <SchoolWorkspace
           school={activeSchool}
           allAccessibleSchools={accessibleSchools}
-          isSuperAdmin={isSuperAdmin}
+          isSuperAdmin={isPlatformOwner}
           memberRole={resolvedMemberRole}
           linkedStudentIds={resolvedLinkedStudentIds}
           linkedEmployeeId={resolvedEmployeeId}
@@ -1556,7 +1621,7 @@ export default function App() {
               {!isMemberBlocked && (
                 <>
                   <Button variant="outline" onClick={() => handleOpenAuthModal()}>Activate Invite</Button>
-                  {isSuperAdmin && (
+                  {isPlatformOwner && (
                     <Button onClick={() => setView('onboarding')}>Register School</Button>
                   )}
                 </>

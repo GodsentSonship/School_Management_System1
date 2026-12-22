@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  ShieldCheck,
   Smartphone,
   Ticket,
   Trash2,
@@ -34,6 +35,7 @@ import type {
   PatronageLead,
   PlatformActivity,
   PlatformGatewaySettingsStatus,
+  PlatformPermissionKey,
   PlatformPricingRules,
   PortalInvite,
   PricingModelType,
@@ -57,33 +59,28 @@ import {
   DEFAULT_PRIVACY_POLICY_TEXT,
   DEFAULT_PRIVACY_POLICY_TITLE,
   DEFAULT_SMS_TOPUP_PACKAGES,
-  fetchPlatformAggregateCounts,
+  fetchPlatformWorkspaceData,
   getPlatformGatewaySettings,
   importMigratedSnapshot,
-  listAllSchoolsForAdmin,
-  listAllUsersForAdmin,
-  listPatronageLeadsForAdmin,
-  listPlatformActivities,
-  listSchoolApplicationsForAdmin,
-  listSchoolPortalInvites,
-  listSupportTickets,
+  listSchoolInvitesViaAdminApi,
   resendPortalInviteSms,
   revokePortalInvite,
-  savePlatformConfig,
+  savePlatformConfigViaApi,
   savePlatformGatewaySettings,
   suspendOrReactivateSchool,
-  updatePatronageLeadStatus,
+  updatePlatformLeadStatusViaApi,
+  updatePlatformTicketStatusViaApi,
   updateSchoolApplicationStatus,
-  updateSchoolCustomPrice,
-  updateSchoolProfile,
+  updateSchoolMetaViaAdminApi,
   updateSchoolSmsQuota,
-  updateSupportTicketStatus,
   updateUserStatusByAdmin,
 } from '../services/edugapService';
+import { hasClientPlatformPerm } from '../lib/platformRbac';
 import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull, supabase } from '../lib/supabase';
 import { isSchoolPlanExpired } from '../lib/subscription';
 import { formatMoney } from '../lib/utils';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
+import { PlatformTeamManager } from './superadmin/PlatformTeamManager';
 
 interface SuperAdminPortalProps {
   plans: SubscriptionPlanConfig[];
@@ -92,6 +89,9 @@ interface SuperAdminPortalProps {
   defaultTrialDays: number;
   actorUid: string;
   actorEmail?: string;
+  isPlatformOwner?: boolean;
+  platformRole?: string;
+  platformPermissions?: string[];
   setupWarning?: string;
   onClearSetupWarning?: () => void;
   onRefreshConfig: () => Promise<void>;
@@ -106,12 +106,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   defaultTrialDays,
   actorUid,
   actorEmail = '',
+  isPlatformOwner = true,
+  platformRole = 'Platform Super Admin',
+  platformPermissions = [],
   setupWarning = '',
   onClearSetupWarning,
   onRefreshConfig,
   onOpenSchool,
   onRegisterNewSchool,
 }) => {
+  const can = (perm: PlatformPermissionKey) =>
+    hasClientPlatformPerm(isPlatformOwner, platformPermissions, perm);
+
   const [tab, setTab] = useState<
     | 'schools'
     | 'applications'
@@ -121,6 +127,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'announcements'
     | 'privacy'
     | 'activities'
+    | 'team'
     | 'gateways'
     | 'migration'
   >('schools');
@@ -279,25 +286,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setLoading(true);
     setLoadWarning('');
     try {
-      const [allSchools, allApps, allActs, allTickets, allUsers, allLeads, gwRes, platGw, sbStatus] = await Promise.all([
-        listAllSchoolsForAdmin().catch((err) => {
+      const [workspaceRes, gwRes, platGw, sbStatus] = await Promise.all([
+        fetchPlatformWorkspaceData().catch((err) => {
           setLoadWarning(
             err instanceof Error
               ? err.message
               : 'Database tables may not be initialized yet. Run supabase/migrations/001_edugap_schema_and_rls.sql in Supabase SQL Editor.'
           );
-          return [] as School[];
+          return null;
         }),
-        listSchoolApplicationsForAdmin().catch(() => [] as SchoolApplication[]),
-        listPlatformActivities(30).catch(() => [] as PlatformActivity[]),
-        listSupportTickets().catch(() => [] as SupportTicket[]),
-        listAllUsersForAdmin().catch(() => [] as UserProfile[]),
-        listPatronageLeadsForAdmin().catch(() => [] as PatronageLead[]),
-        fetch(buildApiUrl('/api/integrations/status'))
-          .then((r) => (r.ok ? safeReadJsonOrNull<Record<string, unknown>>(r) : null))
-          .then((d) => d || {})
-          .catch(() => ({})),
-        getPlatformGatewaySettings().catch(() => null),
+        isPlatformOwner
+          ? fetch(buildApiUrl('/api/integrations/status'))
+              .then((r) => (r.ok ? safeReadJsonOrNull<Record<string, unknown>>(r) : null))
+              .then((d) => d || {})
+              .catch(() => ({}))
+          : Promise.resolve({}),
+        isPlatformOwner ? getPlatformGatewaySettings().catch(() => null) : Promise.resolve(null),
         fetch(buildApiUrl('/api/supabase/status'))
           .then((r) => (r.ok ? safeReadJsonOrNull<{ serverConfigured?: boolean }>(r) : null))
           .catch(() => null),
@@ -305,12 +309,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       if (sbStatus?.serverConfigured && onClearSetupWarning) {
         onClearSetupWarning();
       }
-      setSchools(allSchools);
-      setApplications(allApps);
-      setActivities(allActs);
-      setTickets(allTickets);
-      setUsers(allUsers);
-      setLeads(allLeads);
+      if (workspaceRes) {
+        setSchools(workspaceRes.schools);
+        setApplications(workspaceRes.applications);
+        setActivities(workspaceRes.activities);
+        setTickets(workspaceRes.tickets);
+        setUsers(workspaceRes.users);
+        setLeads(workspaceRes.leads);
+        setAggregates(workspaceRes.aggregates);
+      }
       setGatewayStatus(gwRes as typeof gatewayStatus);
       if (platGw) {
         setPlatformGwStatus(platGw);
@@ -323,7 +330,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           mtnMomoEnvironment: platGw.billing.mtnMomoEnvironment || 'sandbox',
         }));
       }
-      fetchPlatformAggregateCounts(allSchools).then(setAggregates).catch(() => {});
     } finally {
       setLoading(false);
     }
@@ -600,20 +606,29 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   };
 
   const handlePlanChangeForSchool = async (school: School, nextPlan: SubscriptionPlanId) => {
-    await updateSchoolProfile(school.id, { subscriptionPlan: nextPlan });
-    setStatusMessage(`Updated ${school.name} package to ${nextPlan}.`);
-    await loadData();
+    try {
+      await updateSchoolMetaViaAdminApi(school.id, { subscriptionPlan: nextPlan });
+      setStatusMessage(`Updated ${school.name} package to ${nextPlan}.`);
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to update school package.');
+    }
   };
 
   const handleSavePackages = async () => {
-    await savePlatformConfig({
-      plans: editablePlans,
-      pricingRules: editablePricing,
-      announcements,
-      defaultTrialDays: trialDays,
-    });
-    await onRefreshConfig();
-    setStatusMessage('System owner custom pricing (per-student rates, module fees, and packages) saved.');
+    try {
+      await savePlatformConfigViaApi({
+        section: 'packages',
+        plans: editablePlans,
+        pricingRules: editablePricing,
+        announcements,
+        defaultTrialDays: trialDays,
+      });
+      await onRefreshConfig();
+      setStatusMessage('System owner custom pricing (per-student rates, module fees, and packages) saved.');
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to save pricing rules.');
+    }
   };
 
   const handleSaveSchoolOverride = async (e: React.FormEvent) => {
@@ -622,14 +637,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const trimmed = overrideAmountInput.trim();
     const numeric = trimmed === '' ? null : Number(trimmed);
     if (numeric !== null && (!Number.isFinite(numeric) || numeric < 0)) return;
-    await updateSchoolCustomPrice(priceModalSchool.id, numeric);
-    setStatusMessage(
-      numeric === null
-        ? `Cleared custom price override for ${priceModalSchool.name}; reverted to dynamic per-student + module calculation.`
-        : `Set custom subscription price for ${priceModalSchool.name} to ${formatMoney(numeric, 'GHS')}.`
-    );
-    setPriceModalSchool(null);
-    await loadData();
+    try {
+      await updateSchoolMetaViaAdminApi(priceModalSchool.id, {
+        customSubscriptionPriceGhs: numeric,
+        pricingModelApplied: numeric === null ? undefined : 'custom',
+      });
+      setStatusMessage(
+        numeric === null
+          ? `Cleared custom price override for ${priceModalSchool.name}; reverted to dynamic per-student + module calculation.`
+          : `Set custom subscription price for ${priceModalSchool.name} to ${formatMoney(numeric, 'GHS')}.`
+      );
+      setPriceModalSchool(null);
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to update school price.');
+    }
   };
 
   const handleSaveSchoolSmsQuota = async (e: React.FormEvent) => {
@@ -730,10 +752,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   };
 
   useEffect(() => {
-    if (tab === 'migration') {
+    if (tab === 'migration' && isPlatformOwner) {
       loadOwnerSecurityState().catch(() => {});
     }
-  }, [tab]);
+  }, [tab, isPlatformOwner]);
 
   const handleStartMfaEnroll = async () => {
     setMfaLoading(true);
@@ -859,7 +881,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       sendSms: true,
     });
     try {
-      const list = await listSchoolPortalInvites(school.id);
+      const list = await listSchoolInvitesViaAdminApi(school.id);
       setAdminInvites(list);
     } catch {
       setAdminInvites([]);
@@ -887,7 +909,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setLatestAdminTempPassword(res.temporaryPassword || '');
       setLatestAdminNote(res.accountDetail || '');
       setLatestAdminSmsResult(res.smsResult || null);
-      const list = await listSchoolPortalInvites(adminModalSchool.id);
+      const list = await listSchoolInvitesViaAdminApi(adminModalSchool.id);
       setAdminInvites(list);
       const smsNote = res.smsResult
         ? res.smsResult.sandbox
@@ -937,7 +959,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             ? `Resent School Administrator SMS to ${res.targetPhone || 'recipient'}.`
             : `SMS resend failed: ${res.smsResult.error || res.smsResult.detail || res.smsResult.status}`
       );
-      const list = await listSchoolPortalInvites(adminModalSchool.id);
+      const list = await listSchoolInvitesViaAdminApi(adminModalSchool.id);
       setAdminInvites(list);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to resend invite SMS.';
@@ -960,15 +982,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       },
       ...announcements,
     ];
-    await savePlatformConfig({
-      plans: editablePlans,
-      pricingRules: editablePricing,
-      announcements: next,
-      defaultTrialDays: trialDays,
-    });
-    await onRefreshConfig();
-    setNewAnnouncement({ title: '', body: '' });
-    setStatusMessage('Platform announcement published.');
+    try {
+      await savePlatformConfigViaApi({
+        section: 'announcements',
+        announcements: next,
+      });
+      await onRefreshConfig();
+      setNewAnnouncement({ title: '', body: '' });
+      setStatusMessage('Platform announcement published.');
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to publish announcement.');
+    }
   };
 
   const handleSavePrivacyPolicy = async (e: React.FormEvent) => {
@@ -984,14 +1008,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         privacyPolicyUpdatedAt: updatedAt,
       };
       setEditablePricing(nextPricing);
-      await savePlatformConfig({
-        plans: editablePlans,
+      await savePlatformConfigViaApi({
+        section: 'privacy',
         pricingRules: nextPricing,
-        announcements,
-        defaultTrialDays: trialDays,
       });
       await onRefreshConfig();
       setStatusMessage('EDUGAP Privacy Policy updated and published for all portal signups and the front page.');
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to update Privacy Policy.');
     } finally {
       setSavingPrivacyPolicy(false);
     }
@@ -1040,24 +1064,69 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     return sum + quote.finalTotal * multiplier;
   }, 0);
 
+  const allowedTabs: { key: typeof tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    ...(can('manage_applications')
+      ? [{ key: 'applications' as const, label: `School Registration Requests (${pendingAppsCount}/${applications.length})`, icon: FileCheck2 }]
+      : []),
+    ...(can('view_schools') || can('manage_schools') || can('delete_schools')
+      ? [{ key: 'schools' as const, label: `School Tenants (${schools.length})`, icon: Building2 }]
+      : []),
+    ...(can('manage_leads') || can('manage_users')
+      ? [{ key: 'leads' as const, label: `Users & Patronage (${users.length + leads.length})`, icon: Users }]
+      : []),
+    ...(can('manage_packages')
+      ? [{ key: 'packages' as const, label: 'Pricing & Packages', icon: Shield }]
+      : []),
+    ...(can('manage_tickets')
+      ? [{ key: 'tickets' as const, label: `Support (${tickets.length})`, icon: Ticket }]
+      : []),
+    ...(can('manage_announcements')
+      ? [{ key: 'announcements' as const, label: 'Announcements', icon: Megaphone }]
+      : []),
+    ...(can('manage_privacy')
+      ? [{ key: 'privacy' as const, label: 'Privacy Policy', icon: FileText }]
+      : []),
+    ...(can('view_activities')
+      ? [{ key: 'activities' as const, label: `Activities (${activities.length})`, icon: Activity }]
+      : []),
+    ...(isPlatformOwner
+      ? [{ key: 'team' as const, label: 'Team & Access', icon: ShieldCheck }]
+      : []),
+    ...(isPlatformOwner
+      ? [{ key: 'gateways' as const, label: 'Gateways', icon: CheckCircle2 }]
+      : []),
+    ...(isPlatformOwner
+      ? [{ key: 'migration' as const, label: 'Data Migration', icon: Database }]
+      : []),
+  ];
+
+  useEffect(() => {
+    if (allowedTabs.length > 0 && !allowedTabs.some((t) => t.key === tab)) {
+      setTab(allowedTabs[0].key);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlatformOwner, platformPermissions.join(','), tab]);
+
   return (
     <div className="mx-auto max-w-7xl px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">
-            G’GAP BUSINESS ENTERPRISE · Central Control Plane
+            G’GAP BUSINESS ENTERPRISE · {isPlatformOwner ? 'Central Control Plane' : platformRole}
           </p>
           <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-            Platform Super Administrator Console
+            {isPlatformOwner ? 'Platform Super Administrator Console' : `EDUGAP Platform Console — ${platformRole}`}
           </h1>
         </div>
         <div className="flex items-center gap-3">
           <Button variant="outline" size="sm" onClick={loadData}>
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </Button>
-          <Button size="sm" onClick={onRegisterNewSchool}>
-            <Plus className="h-3.5 w-3.5" /> Register School Tenant
-          </Button>
+          {isPlatformOwner && (
+            <Button size="sm" onClick={onRegisterNewSchool}>
+              <Plus className="h-3.5 w-3.5" /> Register School Tenant
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1164,57 +1233,48 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       )}
 
       {/* Platform KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <Card className="p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Registered Schools</p>
-          <p className="mt-1 font-display text-2xl font-bold tabular-nums">{schools.length}</p>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Active: {activeCount} · Suspended: {suspendedCount}
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Pending School Requests</p>
-          <p className="mt-1 font-display text-2xl font-bold text-amber-600 tabular-nums">{pendingAppsCount}</p>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Approved: {approvedAppsCount} · Rejected: {rejectedAppsCount}
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Platform Users &amp; Staff</p>
-          <p className="mt-1 font-display text-2xl font-bold tabular-nums">{users.length}</p>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Admins: {aggregates.totalAdmins} · Staff: {aggregates.totalStaff}
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Students, Parents &amp; ARR</p>
-          <p className="mt-1 font-display text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-            {formatMoney(estimatedArr, 'GHS')}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Students: {aggregates.totalStudents} · Parents: {aggregates.totalParents}
-          </p>
-        </Card>
-      </div>
+      {can('view_overview') && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <Card className="p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Registered Schools</p>
+            <p className="mt-1 font-display text-2xl font-bold tabular-nums">{schools.length}</p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Active: {activeCount} · Suspended: {suspendedCount}
+            </p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Pending School Requests</p>
+            <p className="mt-1 font-display text-2xl font-bold text-amber-600 tabular-nums">{pendingAppsCount}</p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Approved: {approvedAppsCount} · Rejected: {rejectedAppsCount}
+            </p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Platform Users &amp; Staff</p>
+            <p className="mt-1 font-display text-2xl font-bold tabular-nums">{users.length}</p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Admins: {aggregates.totalAdmins} · Staff: {aggregates.totalStaff}
+            </p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Students, Parents &amp; ARR</p>
+            <p className="mt-1 font-display text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {formatMoney(estimatedArr, 'GHS')}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Students: {aggregates.totalStudents} · Parents: {aggregates.totalParents}
+            </p>
+          </Card>
+        </div>
+      )}
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900 w-full sm:w-fit max-w-full">
-        {[
-          { key: 'applications', label: `School Registration Requests (${pendingAppsCount}/${applications.length})`, icon: FileCheck2 },
-          { key: 'schools', label: `School Tenants (${schools.length})`, icon: Building2 },
-          { key: 'leads', label: `Users & Patronage (${users.length + leads.length})`, icon: Users },
-          { key: 'packages', label: 'Pricing & Packages', icon: Shield },
-          { key: 'tickets', label: `Support (${tickets.length})`, icon: Ticket },
-          { key: 'announcements', label: 'Announcements', icon: Megaphone },
-          { key: 'privacy', label: 'Privacy Policy', icon: FileText },
-          { key: 'activities', label: `Activities (${activities.length})`, icon: Activity },
-          { key: 'gateways', label: 'Gateways', icon: CheckCircle2 },
-          { key: 'migration', label: 'Data Migration', icon: Database },
-        ].map((item) => (
+        {allowedTabs.map((item) => (
           <button
             key={item.key}
             type="button"
-            onClick={() => setTab(item.key as typeof tab)}
+            onClick={() => setTab(item.key)}
             className={`flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               tab === item.key
                 ? 'bg-white text-emerald-950 shadow-sm dark:bg-slate-800 dark:text-white'
@@ -1227,7 +1287,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         ))}
       </div>
 
-      {tab === 'applications' && (
+      {tab === 'applications' && can('manage_applications') && (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
             <div>
@@ -1340,16 +1400,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             Approve &amp; Create Tenant
                           </Button>
                         )}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={appActionBusy || deletingApp}
-                          title="Delete school registration request"
-                          className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
-                          onClick={() => openDeleteAppModal(app)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Delete
-                        </Button>
+                        {can('delete_schools') && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={appActionBusy || deletingApp}
+                            title="Delete school registration request"
+                            className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                            onClick={() => openDeleteAppModal(app)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -1360,7 +1422,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </Card>
       )}
 
-      {tab === 'schools' && (
+      {tab === 'schools' && (can('view_schools') || can('manage_schools') || can('delete_schools')) && (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
             <h2 className="text-base font-semibold">Registered Schools Directory</h2>
@@ -1422,6 +1484,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <Select
                             className="h-8 w-36 text-xs"
                             value={s.subscriptionPlan}
+                            disabled={!can('manage_packages') && !can('manage_schools')}
                             onChange={(e) => handlePlanChangeForSchool(s, e.target.value as SubscriptionPlanId)}
                           >
                             {plans.map((p) => (
@@ -1463,62 +1526,74 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           })()}
                         </td>
                         <td className="px-5 py-3.5 text-right space-x-1.5 whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openAssignAdminModal(s)}
-                          >
-                            <UserPlus className="h-3.5 w-3.5" /> Assign Admin
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSmsQuotaModalSchool(s);
-                              setSmsLimitInput(String(s.smsLimit ?? Math.max(100, s.smsCredits)));
-                              setSmsCreditsInput(String(s.smsCredits ?? 100));
-                            }}
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" /> SMS Limit
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setPriceModalSchool(s);
-                              setOverrideAmountInput(
-                                typeof s.customSubscriptionPriceGhs === 'number'
-                                  ? String(s.customSubscriptionPriceGhs)
-                                  : ''
-                              );
-                            }}
-                          >
-                            <Pencil className="h-3.5 w-3.5" /> Set Price
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={() => onOpenSchool(s)}>
-                            Enter Portal
-                          </Button>
-                          {s.subscriptionStatus === 'suspended' || isSchoolPlanExpired(s) ? (
-                            <Button size="sm" onClick={() => handleToggleSchoolStatus(s, 'active')}>
-                              {isSchoolPlanExpired(s) ? 'Reactivate (+30d)' : 'Reactivate'}
-                            </Button>
-                          ) : (
-                            <Button size="sm" variant="ghost" onClick={() => handleToggleSchoolStatus(s, 'suspended')}>
-                              <PauseCircle className="h-3.5 w-3.5 text-amber-600" /> Suspend
+                          {can('manage_schools') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openAssignAdminModal(s)}
+                            >
+                              <UserPlus className="h-3.5 w-3.5" /> Assign Admin
                             </Button>
                           )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/40"
-                            onClick={() => {
-                              setDeleteModalSchool(s);
-                              setDeleteConfirmInput('');
-                              setDeleteError('');
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Delete
-                          </Button>
+                          {can('manage_schools') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setSmsQuotaModalSchool(s);
+                                setSmsLimitInput(String(s.smsLimit ?? Math.max(100, s.smsCredits)));
+                                setSmsCreditsInput(String(s.smsCredits ?? 100));
+                              }}
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" /> SMS Limit
+                            </Button>
+                          )}
+                          {can('manage_packages') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setPriceModalSchool(s);
+                                setOverrideAmountInput(
+                                  typeof s.customSubscriptionPriceGhs === 'number'
+                                    ? String(s.customSubscriptionPriceGhs)
+                                    : ''
+                                );
+                              }}
+                            >
+                              <Pencil className="h-3.5 w-3.5" /> Set Price
+                            </Button>
+                          )}
+                          {isPlatformOwner && (
+                            <Button size="sm" variant="outline" onClick={() => onOpenSchool(s)}>
+                              Enter Portal
+                            </Button>
+                          )}
+                          {can('manage_schools') && (
+                            s.subscriptionStatus === 'suspended' || isSchoolPlanExpired(s) ? (
+                              <Button size="sm" onClick={() => handleToggleSchoolStatus(s, 'active')}>
+                                {isSchoolPlanExpired(s) ? 'Reactivate (+30d)' : 'Reactivate'}
+                              </Button>
+                            ) : (
+                              <Button size="sm" variant="ghost" onClick={() => handleToggleSchoolStatus(s, 'suspended')}>
+                                <PauseCircle className="h-3.5 w-3.5 text-amber-600" /> Suspend
+                              </Button>
+                            )
+                          )}
+                          {can('delete_schools') && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                              onClick={() => {
+                                setDeleteModalSchool(s);
+                                setDeleteConfirmInput('');
+                                setDeleteError('');
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Delete
+                            </Button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1530,7 +1605,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </Card>
       )}
 
-      {tab === 'leads' && (
+      {tab === 'leads' && (can('manage_leads') || can('manage_users')) && (
         <div className="space-y-6">
           {/* Prospective School Patronage Requests */}
           <Card className="overflow-hidden">
@@ -1598,10 +1673,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <Select
                             className="inline-block w-36 h-8 text-xs"
                             value={lead.status}
+                            disabled={!can('manage_leads')}
                             onChange={async (e) => {
-                              await updatePatronageLeadStatus(lead.id, e.target.value as PatronageLead['status']);
-                              setStatusMessage(`Updated patronage lead "${lead.schoolName}" to ${e.target.value}.`);
-                              await loadData();
+                              try {
+                                await updatePlatformLeadStatusViaApi(lead.id, e.target.value as PatronageLead['status']);
+                                setStatusMessage(`Updated patronage lead "${lead.schoolName}" to ${e.target.value}.`);
+                                await loadData();
+                              } catch (err) {
+                                setStatusMessage(err instanceof Error ? err.message : 'Unable to update lead status.');
+                              }
                             }}
                           >
                             <option value="new">New Inquiry</option>
@@ -1666,10 +1746,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <Select
                               className="inline-block w-32 h-8 text-xs"
                               value={u.status}
+                              disabled={!can('manage_users')}
                               onChange={async (e) => {
-                                await updateUserStatusByAdmin(u.uid, e.target.value as UserProfile['status']);
-                                setStatusMessage(`Updated ${u.email} status to ${e.target.value}.`);
-                                await loadData();
+                                try {
+                                  await updateUserStatusByAdmin(u.uid, e.target.value as UserProfile['status']);
+                                  setStatusMessage(`Updated ${u.email} status to ${e.target.value}.`);
+                                  await loadData();
+                                } catch (err) {
+                                  setStatusMessage(err instanceof Error ? err.message : 'Unable to update user status.');
+                                }
                               }}
                             >
                               <option value="active">Active</option>
@@ -1688,7 +1773,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {tab === 'packages' && (
+      {tab === 'packages' && can('manage_packages') && (
         <div className="space-y-6">
           {/* System Owner Dynamic Per-Student & Feature Pricing Rules */}
           <Card className="p-6 space-y-5">
@@ -2003,7 +2088,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {tab === 'tickets' && (
+      {tab === 'tickets' && can('manage_tickets') && (
         <Card className="p-6 space-y-4">
           <h2 className="text-base font-semibold">School Support Queue</h2>
           {tickets.length === 0 ? (
@@ -2022,9 +2107,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   <Select
                     className="w-36 h-9 text-xs"
                     value={t.status}
+                    disabled={!can('manage_tickets')}
                     onChange={async (e) => {
-                      await updateSupportTicketStatus(t.id, e.target.value as SupportTicket['status']);
-                      await loadData();
+                      try {
+                        await updatePlatformTicketStatusViaApi(t.id, e.target.value as SupportTicket['status']);
+                        await loadData();
+                      } catch (err) {
+                        setStatusMessage(err instanceof Error ? err.message : 'Unable to update support ticket.');
+                      }
                     }}
                   >
                     <option value="open">Open</option>
@@ -2038,7 +2128,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </Card>
       )}
 
-      {tab === 'announcements' && (
+      {tab === 'announcements' && can('manage_announcements') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-5 p-6">
             <h2 className="text-base font-semibold mb-4">Broadcast Platform Announcement</h2>
@@ -2086,7 +2176,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {tab === 'privacy' && (
+      {tab === 'privacy' && can('manage_privacy') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7 p-6">
             <div className="mb-4 flex items-center justify-between gap-2">
@@ -2159,7 +2249,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {tab === 'activities' && (
+      {tab === 'activities' && can('view_activities') && (
         <Card className="p-6 space-y-4">
           <h2 className="text-base font-semibold">Recent System Activities</h2>
           {activities.length === 0 ? (
@@ -2185,7 +2275,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </Card>
       )}
 
-      {tab === 'gateways' && (
+      {tab === 'gateways' && isPlatformOwner && (
         <div className="space-y-6">
           {gatewayStatus.gatewaySchemaReady === false && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
@@ -2528,7 +2618,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {tab === 'migration' && (
+      {tab === 'team' && isPlatformOwner && (
+        <PlatformTeamManager ownerEmail={actorEmail} onNotice={(msg) => setStatusMessage(msg)} />
+      )}
+
+      {tab === 'migration' && isPlatformOwner && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-5 p-6 space-y-4">
             <h2 className="text-base font-semibold flex items-center gap-2">
@@ -2825,15 +2919,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 >
                   <XCircle className="h-3.5 w-3.5" /> Reject
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={appActionBusy || deletingApp}
-                  className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
-                  onClick={() => openDeleteAppModal(reviewingApp)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                </Button>
+                {can('delete_schools') && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={appActionBusy || deletingApp}
+                    className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                    onClick={() => openDeleteAppModal(reviewingApp)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </Button>
+                )}
               </div>
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => setReviewingApp(null)}>
@@ -3138,7 +3234,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               variant="ghost"
                               onClick={async () => {
                                 await revokePortalInvite(inv.id);
-                                const list = await listSchoolPortalInvites(adminModalSchool.id);
+                                const list = await listSchoolInvitesViaAdminApi(adminModalSchool.id);
                                 setAdminInvites(list);
                               }}
                             >
