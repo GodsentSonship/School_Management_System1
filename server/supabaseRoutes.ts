@@ -10572,13 +10572,14 @@ export function registerSupabaseRoutes(
   }
 
   function normServerDept(raw?: string): string {
-    const c = String(raw || '').trim().toLowerCase();
+    const original = String(raw || '').trim();
+    const c = original.toLowerCase().replace(/\s+/g, ' ');
     if (!c) return '';
-    if (/pre[- ]?school|preschool|kindergarten|nursery|creche/.test(c)) return 'Pre School';
-    if (/lower\s*primary/.test(c)) return 'Lower Primary';
-    if (/upper\s*primary/.test(c)) return 'Upper Primary';
-    if (/junior\s*high|jhs/.test(c)) return 'Junior High';
-    return String(raw || '').trim();
+    if (/^(pre[- ]?school|preschool|kindergarten|nursery|creche|early childhood)$/.test(c)) return 'Pre School';
+    if (/^(lower\s*primary|lp)$/.test(c)) return 'Lower Primary';
+    if (/^(upper\s*primary|up)$/.test(c)) return 'Upper Primary';
+    if (/^(junior\s*high|junior\s*high\s*school|jhs|junior\s*secondary|jss)$/.test(c)) return 'Junior High';
+    return original;
   }
 
   async function canManageDepartmentTimetable(params: {

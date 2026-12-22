@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, BookOpen, Building2, CheckCircle2, Eye, FileDown, FileSpreadsheet, Lock, MessageSquare, Palette, Plus, Save, Trash2, Upload, UserCheck, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Building2, Check, CheckCircle2, Eye, FileDown, FileSpreadsheet, Layers, Lock, MessageSquare, Palette, Pencil, Plus, Save, Trash2, Upload, UserCheck, X } from 'lucide-react';
 import type {
   AcademicDepartmentConfig,
   AcademicYear,
@@ -72,6 +72,7 @@ interface AcademicsExamsModuleProps {
   actorEmail: string;
   canBroadcastSms?: boolean;
   canConfigureReportCard?: boolean;
+  onOpenPopulateCurriculum?: () => void;
   onSchoolUpdated?: (school: School) => void;
   onTimetableSlotSaved?: (slot: TimetableSlot) => void;
   onTimetableSlotDeleted?: (slotId: string) => void;
@@ -97,6 +98,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   actorEmail,
   canBroadcastSms = true,
   canConfigureReportCard,
+  onOpenPopulateCurriculum,
   onSchoolUpdated,
   onTimetableSlotSaved,
   onTimetableSlotDeleted,
@@ -146,6 +148,13 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   );
   const [savingDepts, setSavingDepts] = useState(false);
   const [customDeptName, setCustomDeptName] = useState('');
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [editDeptDraft, setEditDeptDraft] = useState<{ name: string; shortCode: string; description: string }>({
+    name: '',
+    shortCode: '',
+    description: '',
+  });
+  const [pendingClassDeptUpdates, setPendingClassDeptUpdates] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setDeptConfigs(getEffectiveSchoolDepartments(school, classes));
@@ -185,6 +194,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
       ),
     [employees]
   );
+
+  const eligibleHodStaff = useMemo(() => {
+    const active = employees.filter((e) => e.status !== 'terminated');
+    return [...active].sort((a, b) => {
+      const aTeach = a.category === 'Teaching' || /teacher|head|lecturer|tutor|instructor/i.test(a.roleTitle) ? 0 : 1;
+      const bTeach = b.category === 'Teaching' || /teacher|head|lecturer|tutor|instructor/i.test(b.roleTitle) ? 0 : 1;
+      if (aTeach !== bTeach) return aTeach - bTeach;
+      return a.fullName.localeCompare(b.fullName);
+    });
+  }, [employees]);
 
   // Assessment Rubric & Grading state
   const [components, setComponents] = useState<AssessmentComponent[]>(school.assessmentComponents);
@@ -249,8 +268,10 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   const handleSaveDepartments = async () => {
     setSavingDepts(true);
     try {
-      const res = await saveSchoolDepartments(school.id, deptConfigs);
+      const classUpdates = Object.keys(pendingClassDeptUpdates).length > 0 ? pendingClassDeptUpdates : undefined;
+      const res = await saveSchoolDepartments(school.id, deptConfigs, classUpdates);
       setDeptConfigs(res.academicDepartments);
+      setPendingClassDeptUpdates({});
       if (res.school) {
         onSchoolUpdated?.(res.school);
       }
@@ -1544,49 +1565,76 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                 <h3 className="text-base font-semibold flex items-center gap-2">
                   <Building2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                   <span>
-                    {school.schoolType === 'Basic School'
-                      ? 'Basic School Departments & Departmental Heads (4 Departments)'
-                      : 'Academic Departments & Departmental Heads'}
+                    Academic Departments &amp; Departmental Heads ({deptConfigs.length})
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Each Departmental Head prepares and manages the weekly timetable for classes in their department.
+                  Add, edit, or remove departments and assign any staff member as Departmental Head (Timetable Lead). Click Save Departments &amp; Heads to apply changes.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {school.schoolType !== 'Basic School' && (
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      className="h-8 w-44 text-xs"
-                      placeholder="Add custom department..."
-                      value={customDeptName}
-                      onChange={(e) => setCustomDeptName(e.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        const clean = customDeptName.trim();
-                        if (!clean) return;
-                        if (deptConfigs.some((d) => d.name.toLowerCase() === clean.toLowerCase())) return;
-                        setDeptConfigs((prev) => [
-                          ...prev,
-                          {
-                            id: `dept_${Date.now().toString(36)}`,
-                            name: clean,
-                            shortCode: clean.slice(0, 3).toUpperCase(),
-                            order: prev.length + 1,
-                          },
-                        ]);
-                        setCustomDeptName('');
-                      }}
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Add
-                    </Button>
-                  </div>
+                {onOpenPopulateCurriculum && (
+                  <Button type="button" size="sm" variant="outline" onClick={onOpenPopulateCurriculum}>
+                    <Layers className="h-3.5 w-3.5" />
+                    Populate Classes &amp; Subjects
+                  </Button>
                 )}
-                <Button type="button" size="sm" disabled={savingDepts} onClick={handleSaveDepartments}>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-8 w-44 text-xs"
+                    placeholder="Add department name..."
+                    value={customDeptName}
+                    onChange={(e) => setCustomDeptName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      e.preventDefault();
+                      const clean = customDeptName.trim();
+                      if (!clean) return;
+                      if (deptConfigs.some((d) => d.name.toLowerCase() === clean.toLowerCase())) {
+                        setNotice(`Department "${clean}" already exists.`);
+                        return;
+                      }
+                      setDeptConfigs((prev) => [
+                        ...prev,
+                        {
+                          id: `dept_${Date.now().toString(36)}`,
+                          name: clean,
+                          shortCode: clean.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'DEP',
+                          order: prev.length + 1,
+                        },
+                      ]);
+                      setCustomDeptName('');
+                      setNotice(`Added "${clean}" — click "Save Departments & Heads" to persist.`);
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const clean = customDeptName.trim();
+                      if (!clean) return;
+                      if (deptConfigs.some((d) => d.name.toLowerCase() === clean.toLowerCase())) {
+                        setNotice(`Department "${clean}" already exists.`);
+                        return;
+                      }
+                      setDeptConfigs((prev) => [
+                        ...prev,
+                        {
+                          id: `dept_${Date.now().toString(36)}`,
+                          name: clean,
+                          shortCode: clean.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'DEP',
+                          order: prev.length + 1,
+                        },
+                      ]);
+                      setCustomDeptName('');
+                      setNotice(`Added "${clean}" — click "Save Departments & Heads" to persist.`);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </Button>
+                </div>
+                <Button type="button" size="sm" disabled={savingDepts || deptConfigs.length === 0} onClick={handleSaveDepartments}>
                   <Save className="h-3.5 w-3.5" />
                   {savingDepts ? 'Saving...' : 'Save Departments & Heads'}
                 </Button>
@@ -1599,19 +1647,155 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                   (c) => getClassDepartment(c, school, deptConfigs).toLowerCase() === dept.name.toLowerCase()
                 ).length;
                 const assignedEmp = employees.find((e) => e.id === dept.headEmployeeId);
+                const isEditingThis = editingDeptId === dept.id;
                 return (
                   <div
                     key={dept.id}
                     className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/40"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="font-bold text-sm text-slate-900 dark:text-white">{dept.name}</div>
-                      <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                        {deptClassCount} class{deptClassCount === 1 ? '' : 'es'}
-                      </span>
-                    </div>
-                    {dept.description && (
-                      <p className="text-[11px] text-slate-500 leading-snug">{dept.description}</p>
+                    {isEditingThis ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            className="h-8 text-xs font-semibold"
+                            value={editDeptDraft.name}
+                            placeholder="Department name"
+                            onChange={(e) => setEditDeptDraft((d) => ({ ...d, name: e.target.value }))}
+                          />
+                          <Input
+                            className="h-8 w-16 text-xs font-mono uppercase"
+                            value={editDeptDraft.shortCode}
+                            placeholder="Code"
+                            maxLength={5}
+                            onChange={(e) => setEditDeptDraft((d) => ({ ...d, shortCode: e.target.value.toUpperCase() }))}
+                          />
+                        </div>
+                        <Input
+                          className="h-8 text-xs"
+                          value={editDeptDraft.description}
+                          placeholder="Short description (optional)"
+                          onChange={(e) => setEditDeptDraft((d) => ({ ...d, description: e.target.value }))}
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => setEditingDeptId(null)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => {
+                              const nextName = editDeptDraft.name.trim();
+                              if (!nextName) return;
+                              const duplicate = deptConfigs.some(
+                                (item) => item.id !== dept.id && item.name.toLowerCase() === nextName.toLowerCase()
+                              );
+                              if (duplicate) {
+                                setNotice(`Another department is already named "${nextName}".`);
+                                return;
+                              }
+                              const oldNameLower = dept.name.toLowerCase();
+                              const affectedClasses = classes.filter(
+                                (c) => getClassDepartment(c, school, deptConfigs).toLowerCase() === oldNameLower
+                              );
+                              if (nextName.toLowerCase() !== oldNameLower && affectedClasses.length > 0) {
+                                setPendingClassDeptUpdates((prev) => {
+                                  const next = { ...prev };
+                                  affectedClasses.forEach((c) => {
+                                    next[c.id] = nextName;
+                                  });
+                                  return next;
+                                });
+                              }
+                              setDeptConfigs((prev) =>
+                                prev.map((item) =>
+                                  item.id === dept.id
+                                    ? {
+                                        ...item,
+                                        name: nextName,
+                                        shortCode: editDeptDraft.shortCode.trim().toUpperCase() || item.shortCode || nextName.slice(0, 3).toUpperCase(),
+                                        description: editDeptDraft.description.trim() || undefined,
+                                      }
+                                    : item
+                                )
+                              );
+                              setEditingDeptId(null);
+                              setNotice(`Updated "${nextName}" — click "Save Departments & Heads" to persist.`);
+                            }}
+                          >
+                            <Check className="h-3 w-3" /> Apply
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                              {dept.name}
+                            </div>
+                            {dept.shortCode && (
+                              <span className="font-mono text-[10px] font-semibold text-slate-500">
+                                {dept.shortCode}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                              {deptClassCount} class{deptClassCount === 1 ? '' : 'es'}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${dept.name}`}
+                              title="Edit department"
+                              onClick={() => {
+                                setEditingDeptId(dept.id);
+                                setEditDeptDraft({
+                                  name: dept.name,
+                                  shortCode: dept.shortCode || '',
+                                  description: dept.description || '',
+                                });
+                              }}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${dept.name}`}
+                              title="Remove department"
+                              onClick={() => {
+                                if (deptConfigs.length <= 1) {
+                                  setNotice('At least one academic department is required.');
+                                  return;
+                                }
+                                if (deptClassCount > 0) {
+                                  setNotice(
+                                    `"${dept.name}" currently has ${deptClassCount} assigned class${deptClassCount === 1 ? '' : 'es'}. Reassign them first or click Save to keep the department structure consistent.`
+                                  );
+                                  return;
+                                }
+                                setDeptConfigs((prev) =>
+                                  prev.filter((item) => item.id !== dept.id).map((item, idx) => ({ ...item, order: idx + 1 }))
+                                );
+                                setNotice(`Removed "${dept.name}" — click "Save Departments & Heads" to persist.`);
+                              }}
+                              className="rounded p-1 text-slate-500 hover:bg-red-100 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {dept.description && (
+                          <p className="text-[11px] text-slate-500 leading-snug">{dept.description}</p>
+                        )}
+                      </>
                     )}
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
@@ -1639,19 +1823,26 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                         }}
                       >
                         <option value="">Assign Departmental Head...</option>
-                        {teachingStaff.map((t) => (
+                        {eligibleHodStaff.map((t) => (
                           <option key={t.id} value={t.id}>
                             {t.fullName} ({t.roleTitle})
                           </option>
                         ))}
                       </Select>
                     </div>
-                    {assignedEmp && (
+                    {assignedEmp ? (
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                         <UserCheck className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{assignedEmp.email}</span>
+                        <span className="truncate">
+                          {assignedEmp.email || assignedEmp.phone || assignedEmp.fullName}
+                        </span>
                       </div>
-                    )}
+                    ) : dept.headName ? (
+                      <div className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                        <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{dept.headName}</span>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

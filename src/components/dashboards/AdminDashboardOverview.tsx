@@ -93,6 +93,7 @@ interface AdminDashboardOverviewProps {
   onChangeClassFilter: (val: string) => void;
   seeding: boolean;
   onSeedDemo: () => void;
+  onPopulateClassesSubjects?: () => void;
   isAdminOrOwner: boolean;
   isFinanceRole: boolean;
   showAdminActivationBanner: boolean;
@@ -134,6 +135,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   onChangeClassFilter,
   seeding,
   onSeedDemo,
+  onPopulateClassesSubjects,
   isAdminOrOwner,
   isFinanceRole,
   showAdminActivationBanner,
@@ -457,9 +459,14 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
             ))}
           </Select>
 
-          {students.length === 0 && (
-            <Button size="sm" variant="outline" disabled={seeding} onClick={onSeedDemo}>
-              {seeding ? 'Populating...' : 'Populate Sample Records'}
+          {isAdminOrOwner && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={seeding && !onPopulateClassesSubjects}
+              onClick={onPopulateClassesSubjects || onSeedDemo}
+            >
+              {seeding && !onPopulateClassesSubjects ? 'Populating...' : 'Populate Classes & Subjects'}
             </Button>
           )}
 

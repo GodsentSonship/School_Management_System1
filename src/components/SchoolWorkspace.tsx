@@ -119,6 +119,7 @@ import { AccountantDashboard } from './dashboards/AccountantDashboard';
 import { AdminDashboardOverview, handleAdminCompleteActivation } from './dashboards/AdminDashboardOverview';
 import { HrDashboard } from './dashboards/HrDashboard';
 import { StaffPayslipsModule } from './modules/StaffPayslipsModule';
+import { PopulateClassesSubjectsModal } from './academics/PopulateClassesSubjectsModal';
 
 type NavKey =
   | 'dashboard'
@@ -480,6 +481,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
 
   // Filters on Dashboard
   const [classFilter, setClassFilter] = useState('all');
+  const [populateCurriculumOpen, setPopulateCurriculumOpen] = useState(false);
 
   // Real-time Tenant Subcollections
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
@@ -2397,6 +2399,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               onChangeClassFilter={setClassFilter}
               seeding={seeding}
               onSeedDemo={handleSeedDemo}
+              onPopulateClassesSubjects={() => setPopulateCurriculumOpen(true)}
               isAdminOrOwner={isAdminOrOwner}
               isFinanceRole={isFinanceRole}
               showAdminActivationBanner={showAdminActivationBanner}
@@ -2462,6 +2465,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               actorEmail={actorEmail}
               canBroadcastSms={isAdminOrOwner}
               canConfigureReportCard={isAdminOrOwner}
+              onOpenPopulateCurriculum={isAdminOrOwner ? () => setPopulateCurriculumOpen(true) : undefined}
               onSchoolUpdated={(updated) => setLiveSchool(updated)}
               onTimetableSlotSaved={(slot) =>
                 setTimetables((prev) => {
@@ -2945,6 +2949,19 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           </div>
         </form>
       </Modal>
+
+      <PopulateClassesSubjectsModal
+        open={populateCurriculumOpen}
+        onClose={() => setPopulateCurriculumOpen(false)}
+        school={currentSchool}
+        existingClasses={classes}
+        existingSubjects={subjects}
+        employees={employees}
+        actorUid={actorUid}
+        actorEmail={actorEmail}
+        onSchoolUpdated={(updated) => setLiveSchool(updated)}
+        onGoToDepartments={() => setActiveNav('academics')}
+      />
     </div>
   );
 };

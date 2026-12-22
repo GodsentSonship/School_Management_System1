@@ -47,13 +47,14 @@ export const BASIC_SCHOOL_DEPARTMENTS: AcademicDepartmentConfig[] = [
 ];
 
 export function normalizeDepartmentName(name?: string): string {
-  const clean = String(name || '').trim().toLowerCase();
+  const raw = String(name || '').trim();
+  const clean = raw.toLowerCase().replace(/\s+/g, ' ');
   if (!clean) return '';
-  if (/pre[- ]?school|preschool|kindergarten|nursery|creche|early/.test(clean)) return 'Pre School';
-  if (/lower\s*primary/.test(clean)) return 'Lower Primary';
-  if (/upper\s*primary/.test(clean)) return 'Upper Primary';
-  if (/junior\s*high|jhs|junior\s*secondary/.test(clean)) return 'Junior High';
-  return String(name || '').trim();
+  if (/^(pre[- ]?school|preschool|kindergarten|nursery|creche|early childhood)$/.test(clean)) return 'Pre School';
+  if (/^(lower\s*primary|lp)$/.test(clean)) return 'Lower Primary';
+  if (/^(upper\s*primary|up)$/.test(clean)) return 'Upper Primary';
+  if (/^(junior\s*high|junior\s*high\s*school|jhs|junior\s*secondary|jss)$/.test(clean)) return 'Junior High';
+  return raw;
 }
 
 export function inferDepartmentForClass(
@@ -101,23 +102,12 @@ export function getEffectiveSchoolDepartments(
   classes: ClassRoom[] = []
 ): AcademicDepartmentConfig[] {
   const saved = Array.isArray(school?.academicDepartments) ? school.academicDepartments : [];
-  const isBasic =
-    school?.schoolType === 'Basic School' ||
-    school?.schoolType === 'Primary School' ||
-    school?.schoolType === 'Nursery and Kindergarten' ||
-    saved.some((d) =>
-      BASIC_SCHOOL_DEPARTMENT_NAMES.includes(
-        normalizeDepartmentName(d.name) as (typeof BASIC_SCHOOL_DEPARTMENT_NAMES)[number]
-      )
-    );
-
   const byKey = new Map<string, AcademicDepartmentConfig>();
-  if (isBasic || saved.length === 0) {
-    const seed =
-      school?.schoolType === 'Basic School' || saved.length === 0
-        ? BASIC_SCHOOL_DEPARTMENTS
-        : [];
-    seed.forEach((d) => byKey.set(d.name.toLowerCase(), { ...d }));
+  // Only fall back to the 4 basic school departments when the school has no saved departments yet.
+  // Once a school configures its own departments (e.g. Pre School Only, Pre School & Primary,
+  // JHS Only, SHS courses, Tertiary faculties, or TVET trades), respect its explicit configuration.
+  if (saved.length === 0) {
+    BASIC_SCHOOL_DEPARTMENTS.forEach((d) => byKey.set(d.name.toLowerCase(), { ...d }));
   }
 
   saved.forEach((d, idx) => {
