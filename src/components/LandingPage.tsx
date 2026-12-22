@@ -50,7 +50,7 @@ import {
   submitPatronageLead,
   submitSchoolApplication,
 } from '../services/edugapService';
-import { Button, Card, Input, PWAInstallButton, Select, Textarea } from './ui/Primitives';
+import { Button, Card, Input, Select, Textarea } from './ui/Primitives';
 import { LocationCascadeFields, SearchableSelect } from './ui/SearchableSelect';
 import { loadCountries, type CountryOption } from '../data/locations';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
@@ -206,7 +206,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const logoUrl = await readAndCompressImageFile(file, {
-      maxSize: 240,
+      maxSize: 384,
       quality: 0.85,
       preserveTransparency: true,
     });
@@ -1085,7 +1085,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Track Application
             </a>
             <div className="flex items-center gap-2">
-              <PWAInstallButton className="border-white/25 bg-white/10 text-white hover:bg-white/20 dark:border-white/25 dark:bg-white/10 dark:text-white dark:hover:bg-white/20" />
               <button
                 type="button"
                 onClick={onToggleDark}

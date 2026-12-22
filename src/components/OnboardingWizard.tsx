@@ -369,7 +369,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                           const file = e.target.files?.[0];
                           if (!file) return;
                           const compressed = await readAndCompressImageFile(file, {
-                            maxSize: 256,
+                            maxSize: 384,
                             quality: 0.88,
                             preserveTransparency: true,
                           });

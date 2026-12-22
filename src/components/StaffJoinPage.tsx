@@ -20,6 +20,12 @@ import {
 } from '../services/edugapService';
 import type { PortalInvite, PublicInviteMeta, StaffApplication } from '../types/edugap';
 import { getInitials, readAndCompressImageFile } from '../lib/utils';
+import {
+  saveInstalledSchoolSlug,
+  setActiveSchoolManifest,
+  usePWAInstall,
+} from '../hooks/usePWAInstall';
+import { SchoolInstallGate } from './pwa/SchoolInstallGate';
 import { PrivacyPolicyConsent } from './PrivacyPolicyConsent';
 import { Button, Card, Input, Select } from './ui/Primitives';
 
@@ -57,6 +63,29 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
   const [awaitingVerification, setAwaitingVerification] = useState(false);
   const [policyRead, setPolicyRead] = useState(false);
   const [policyAccepted, setPolicyAccepted] = useState(false);
+  const { isStandalone } = usePWAInstall();
+  const [installCompletedInTab, setInstallCompletedInTab] = useState(false);
+
+  useEffect(() => {
+    if (!meta) return;
+    const slug = String(meta.schoolName || meta.schoolCode || '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 56);
+    if (!slug) return;
+    if (isStandalone) {
+      saveInstalledSchoolSlug(slug);
+    }
+    return setActiveSchoolManifest({
+      slug,
+      schoolName: meta.schoolName,
+      joinToken: token,
+      logoUrl: meta.logoUrl,
+    });
+  }, [meta, token, isStandalone]);
 
   // Staff profile application form states
   const [submitting, setSubmitting] = useState(false);
@@ -419,6 +448,39 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
               <Button onClick={onExitToHome}>Return to EDUGAP</Button>
             </div>
           </Card>
+        ) : !isStandalone && !installCompletedInTab && !submittedApp ? (
+          <div className="flex justify-center pt-2">
+            <SchoolInstallGate
+              meta={{
+                id: meta.schoolId,
+                name: meta.schoolName,
+                schoolCode: meta.schoolCode,
+                portalSlug:
+                  String(meta.schoolName || meta.schoolCode || '')
+                    .toLowerCase()
+                    .normalize('NFKD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .replace(/[^a-z0-9]+/g, '-')
+                    .replace(/^-+|-+$/g, '')
+                    .slice(0, 56) || meta.schoolCode.toLowerCase(),
+                logoUrl: meta.logoUrl || '',
+                schoolType: '',
+                country: '',
+                region: '',
+                town: '',
+                primaryColor: '#064e3b',
+                approved: true,
+                subscriptionStatus: 'active',
+                subscriptionExpired: Boolean(meta.subscriptionExpired),
+              }}
+              portalUrl={
+                typeof window !== 'undefined'
+                  ? window.location.href
+                  : `https://schoolmgnsyt.edugap.uk/join-school/${encodeURIComponent(token)}`
+              }
+              onProceedAfterInstall={() => setInstallCompletedInTab(true)}
+            />
+          </div>
         ) : submittedApp ? (
           <Card className="p-8 text-center space-y-4 border-emerald-200 dark:border-emerald-900">
             <Clock className="h-12 w-12 text-amber-600 mx-auto" />

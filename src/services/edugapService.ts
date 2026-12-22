@@ -1185,11 +1185,22 @@ export async function createPortalInvite(params: {
   }
 
   const inviteData = provPayload.invite;
+  const fallbackSlug = String(
+    params.school.portalSlug || params.school.name || params.school.schoolCode || ''
+  )
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 56);
   const signupUrl =
     provPayload.signupUrl ||
     (params.inviteType === 'staff_join_link'
       ? `${origin}/join-school/${inviteData.id}`
-      : `${origin}/?invite=${inviteData.id}&role=${encodeURIComponent(params.role)}`);
+      : fallbackSlug
+        ? `${origin}/school/${encodeURIComponent(fallbackSlug)}?invite=${encodeURIComponent(inviteData.id)}&role=${encodeURIComponent(params.role)}`
+        : `${origin}/?invite=${inviteData.id}&role=${encodeURIComponent(params.role)}`);
   const temporaryPassword = provPayload.temporaryPassword;
   const accountStatus = provPayload.accountStatus;
 
@@ -1387,10 +1398,21 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
             (parent.email && m.email.toLowerCase() === parent.email))
       ) || null;
 
+    const schoolSlugForParent = String(
+      params.school.portalSlug || params.school.name || params.school.schoolCode || ''
+    )
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 56);
     if (existingParentMember) {
       let ensuredInviteId = existingParentMember.inviteId || '';
       let portalUrl = ensuredInviteId
-        ? `${origin}/?invite=${encodeURIComponent(ensuredInviteId)}&role=Parent`
+        ? schoolSlugForParent
+          ? `${origin}/school/${encodeURIComponent(schoolSlugForParent)}?invite=${encodeURIComponent(ensuredInviteId)}&role=Parent`
+          : `${origin}/?invite=${encodeURIComponent(ensuredInviteId)}&role=Parent`
         : '';
 
       try {
@@ -1510,7 +1532,9 @@ export async function createOrUpdateParentInviteOnStudentAdmission(params: {
       activationCode = created.invite.activationCode || '';
     }
 
-    const signupUrl = `${origin}/?invite=${inviteId}&role=Parent`;
+    const signupUrl = schoolSlugForParent
+      ? `${origin}/school/${encodeURIComponent(schoolSlugForParent)}?invite=${encodeURIComponent(inviteId)}&role=Parent`
+      : `${origin}/?invite=${inviteId}&role=Parent`;
     const smsText = `Dear Parent/Guardian, your ward ${params.studentFullName} has been admitted to ${params.school.name}. Register on the EDUGAP Parent Portal using your child's full name, date of birth, and this phone number: ${signupUrl}`;
     const [smsRes, emailRes] = await Promise.all([
       parent.phone
@@ -3364,6 +3388,8 @@ export interface PublicSchoolPortalMeta {
   schoolCode: string;
   portalSlug: string;
   logoUrl?: string;
+  logoVersion?: string;
+  hasCustomPwaIcons?: boolean;
   schoolType?: string;
   country?: string;
   region?: string;
@@ -5278,4 +5304,34 @@ export async function updateSchoolMetaViaAdminApi(schoolId: string, updates: Rec
     throw new Error(data.error || `Failed to update school (HTTP ${res.status}).`);
   }
 }
+
+export async function syncSchoolPwaIcons(schoolId: string, logoUrl: string): Promise<boolean> {
+  if (!schoolId || !logoUrl) return false;
+  try {
+    const { generateSchoolPwaIconSet } = await import('../lib/schoolIconGenerator');
+    const iconSet = await generateSchoolPwaIconSet(logoUrl);
+    if (!iconSet) return false;
+    const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/pwa-icons`, {
+      method: 'POST',
+      body: JSON.stringify(iconSet),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearSchoolPwaIcons(schoolId: string): Promise<boolean> {
+  if (!schoolId) return false;
+  try {
+    const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/pwa-icons`, {
+      method: 'POST',
+      body: JSON.stringify({ clear: true }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 

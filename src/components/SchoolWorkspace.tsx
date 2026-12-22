@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Bell,
@@ -86,10 +86,12 @@ import {
   subscribeScopedByClassIds,
   subscribeScopedByStudentIds,
   subscribeScopedEmployees,
+  syncSchoolPwaIcons,
   syncSchoolSenderStatus,
   updateSchoolProfile,
   updateTenantRecord,
 } from '../services/edugapService';
+import { computeLogoVersion } from '../lib/schoolIconGenerator';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, getInitials } from '../lib/utils';
 import {
@@ -440,6 +442,17 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     const id = window.setInterval(() => setExpiryNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, [isSuperAdmin, isLiveSchoolExpired]);
+
+  const pwaIconSyncAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAdminOrOwner || !currentSchool.id || !currentSchool.logoUrl) return;
+    const expectedVersion = computeLogoVersion(currentSchool.logoUrl);
+    if (!expectedVersion || currentSchool.pwaIcons?.version === expectedVersion) return;
+    const syncKey = `${currentSchool.id}:${expectedVersion}`;
+    if (pwaIconSyncAttemptedRef.current.has(syncKey)) return;
+    pwaIconSyncAttemptedRef.current.add(syncKey);
+    void syncSchoolPwaIcons(currentSchool.id, currentSchool.logoUrl);
+  }, [isAdminOrOwner, currentSchool.id, currentSchool.logoUrl, currentSchool.pwaIcons?.version]);
 
   useEffect(() => {
     if (!isAdminOrOwner || isLiveSchoolLocked || !currentSchool.id || !currentSchool.smsSenderId) return;

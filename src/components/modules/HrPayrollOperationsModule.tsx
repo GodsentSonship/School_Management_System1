@@ -75,6 +75,8 @@ import {
   saveSchoolReopeningSettings,
   saveSchoolSmsSettings,
   sendMemberPasswordResetEmail,
+  clearSchoolPwaIcons,
+  syncSchoolPwaIcons,
   testSchoolPaymentSettings,
   updateSchoolProfile,
   updateSchoolStaffAccess,
@@ -2709,13 +2711,14 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                         const file = e.target.files?.[0];
                         if (!file) return;
                         const logoUrl = await readAndCompressImageFile(file, {
-                          maxSize: 256,
+                          maxSize: 384,
                           quality: 0.88,
                           preserveTransparency: true,
                         });
                         await updateSchoolProfile(school.id, { logoUrl });
+                        void syncSchoolPwaIcons(school.id, logoUrl);
                         await logAuditEvent(school.id, actorUid, actorEmail, 'LOGO_UPDATED', 'schools', school.id, 'Updated official school logo');
-                        setNotice('Official school logo updated across portals and PDF documents.');
+                        setNotice('Official school logo updated across portals, installed apps, and PDF documents.');
                         e.target.value = '';
                       }}
                     />
@@ -2726,6 +2729,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       variant="outline"
                       onClick={async () => {
                         await updateSchoolProfile(school.id, { logoUrl: '' });
+                        void clearSchoolPwaIcons(school.id);
                         setNotice('School logo removed.');
                       }}
                     >
@@ -3786,7 +3790,17 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-52 overflow-y-auto">
                     {portalInvites.map((inv) => {
-                      const url = `${typeof window !== 'undefined' ? window.location.origin : ''}/?invite=${inv.id}`;
+                      const slug = String(school.portalSlug || school.name || school.schoolCode || '')
+                        .toLowerCase()
+                        .normalize('NFKD')
+                        .replace(/[\u0300-\u036f]/g, '')
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/^-+|-+$/g, '')
+                        .slice(0, 56);
+                      const originStr = typeof window !== 'undefined' ? window.location.origin : '';
+                      const url = slug
+                        ? `${originStr}/school/${encodeURIComponent(slug)}?invite=${encodeURIComponent(inv.id)}&role=${encodeURIComponent(inv.role)}`
+                        : `${originStr}/?invite=${inv.id}`;
                       return (
                         <div key={inv.id} className="py-2 flex items-center justify-between gap-2">
                           <div className="min-w-0">

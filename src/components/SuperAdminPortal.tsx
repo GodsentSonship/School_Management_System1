@@ -3163,8 +3163,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   {adminInvites.map((inv) => {
                     const origin = typeof window !== 'undefined' ? window.location.origin : '';
                     const link =
-                      inv.role === 'School Administrator' && adminModalSchool.portalSlug
-                        ? inv.status === 'claimed'
+                      adminModalSchool.portalSlug
+                        ? inv.role === 'School Administrator' && inv.status === 'claimed'
                           ? `${origin}/school/${adminModalSchool.portalSlug}`
                           : `${origin}/school/${adminModalSchool.portalSlug}?invite=${encodeURIComponent(inv.id)}&role=${encodeURIComponent(inv.role)}`
                         : `${origin}/?invite=${inv.id}`;

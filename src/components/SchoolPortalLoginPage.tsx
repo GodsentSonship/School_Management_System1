@@ -19,6 +19,12 @@ import {
   getPublicSchoolPortalMeta,
   type PublicSchoolPortalMeta,
 } from '../services/edugapService';
+import {
+  saveInstalledSchoolSlug,
+  setActiveSchoolManifest,
+  usePWAInstall,
+} from '../hooks/usePWAInstall';
+import { SchoolInstallGate } from './pwa/SchoolInstallGate';
 import { Button, Card, Input } from './ui/Primitives';
 import {
   ReactivateSubscriptionModal,
@@ -30,6 +36,7 @@ interface SchoolPortalLoginPageProps {
   user: User | null;
   inviteCode?: string;
   onAuthenticated: (sbUser: User, schoolMeta: PublicSchoolPortalMeta, inviteCode?: string) => Promise<void>;
+  onOpenInviteAuth?: (inviteCode: string) => void;
   onExitHome: () => void;
   onSignOut: () => Promise<void>;
 }
@@ -39,6 +46,7 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
   user,
   inviteCode = '',
   onAuthenticated,
+  onOpenInviteAuth,
   onExitHome,
   onSignOut,
 }) => {
@@ -53,6 +61,26 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [reactivateInfo, setReactivateInfo] = useState<ExpiredSchoolInfo | null>(null);
+  const { isStandalone } = usePWAInstall();
+  const [installCompletedInTab, setInstallCompletedInTab] = useState(false);
+
+  // Dynamically attach per-school Web App Manifest ONLY on approved school portal links.
+  // Leaving this page cleans up the manifest link so the main public site stays non-installable.
+  useEffect(() => {
+    if (!meta || !meta.approved) return;
+    if (isStandalone) {
+      saveInstalledSchoolSlug(meta.portalSlug);
+    }
+    return setActiveSchoolManifest({
+      slug: meta.portalSlug,
+      schoolName: meta.name,
+      primaryColor: meta.primaryColor,
+      inviteCode: inviteCode || undefined,
+      logoUrl: meta.logoUrl,
+      logoVersion: meta.logoVersion,
+      hasCustomPwaIcons: meta.hasCustomPwaIcons,
+    });
+  }, [meta, inviteCode, isStandalone]);
 
   useEffect(() => {
     let active = true;
@@ -221,6 +249,20 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
               Return to Home
             </Button>
           </Card>
+        ) : meta.approved &&
+          !meta.subscriptionExpired &&
+          meta.subscriptionStatus !== 'suspended' &&
+          !isStandalone &&
+          !installCompletedInTab ? (
+          <SchoolInstallGate
+            meta={meta}
+            portalUrl={
+              typeof window !== 'undefined'
+                ? window.location.href
+                : `https://schoolmgnsyt.edugap.uk/school/${encodeURIComponent(meta.portalSlug)}`
+            }
+            onProceedAfterInstall={() => setInstallCompletedInTab(true)}
+          />
         ) : (
           <Card className="w-full max-w-md overflow-hidden shadow-lg">
             {/* Branded school header */}
@@ -379,7 +421,7 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                         : 'Sign In to Portal'}
                   </Button>
 
-                  <div className="text-center">
+                  <div className="text-center space-y-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -391,6 +433,23 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                     >
                       {mode === 'reset' ? 'Back to Sign In' : 'Forgot Password?'}
                     </button>
+
+                    {inviteCode && onOpenInviteAuth && mode === 'signin' && !isExpired && (
+                      <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
+                        <p className="text-[11px] text-slate-500 mb-2">
+                          First time receiving an invite as a Teacher, Parent, or Student?
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="w-full"
+                          onClick={() => onOpenInviteAuth(inviteCode)}
+                        >
+                          Activate Invite / Create Account
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </form>
               )}

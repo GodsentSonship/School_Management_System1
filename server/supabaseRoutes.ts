@@ -2569,6 +2569,280 @@ export function registerSupabaseRoutes(
     return `${base}-${crypto.randomBytes(2).toString('hex')}`;
   }
 
+  const SCHOOL_ICONS_BUCKET = 'school-icons';
+  const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  function computeShortLogoVersion(raw: string): string {
+    const str = String(raw || '');
+    if (!str) return '';
+    let hash = 5381;
+    for (let i = 0; i < str.length; i += 1) {
+      hash = ((hash << 5) + hash + str.charCodeAt(i)) >>> 0;
+    }
+    return `${str.length.toString(36)}_${hash.toString(16)}`;
+  }
+
+  function getImageDimensions(buf: Buffer, mimeType: string): { width: number; height: number } | null {
+    try {
+      if (mimeType === 'image/png' && buf.length >= 24 && buf.subarray(0, 8).equals(PNG_MAGIC)) {
+        return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+      }
+      if (mimeType === 'image/gif' && buf.length >= 10) {
+        return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+      }
+      if (mimeType === 'image/jpeg' && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+        let offset = 2;
+        while (offset + 9 < buf.length) {
+          if (buf[offset] !== 0xff) {
+            offset += 1;
+            continue;
+          }
+          const marker = buf[offset + 1];
+          if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
+            offset += 2;
+            continue;
+          }
+          const segLen = buf.readUInt16BE(offset + 2);
+          if (segLen < 2 || offset + 2 + segLen > buf.length) break;
+          if (
+            marker === 0xc0 ||
+            marker === 0xc1 ||
+            marker === 0xc2 ||
+            marker === 0xc3
+          ) {
+            return {
+              height: buf.readUInt16BE(offset + 5),
+              width: buf.readUInt16BE(offset + 7),
+            };
+          }
+          offset += 2 + segLen;
+        }
+      }
+      if (
+        mimeType === 'image/webp' &&
+        buf.length >= 30 &&
+        buf.toString('ascii', 0, 4) === 'RIFF' &&
+        buf.toString('ascii', 8, 12) === 'WEBP'
+      ) {
+        const chunk = buf.toString('ascii', 12, 16);
+        if (chunk === 'VP8X' && buf.length >= 30) {
+          const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+          const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+          return { width: w, height: h };
+        }
+        if (chunk === 'VP8 ' && buf.length >= 30) {
+          return {
+            width: buf.readUInt16LE(26) & 0x3fff,
+            height: buf.readUInt16LE(28) & 0x3fff,
+          };
+        }
+        if (chunk === 'VP8L' && buf.length >= 25) {
+          const bits = buf.readUInt32LE(21);
+          return {
+            width: (bits & 0x3fff) + 1,
+            height: ((bits >> 14) & 0x3fff) + 1,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function parseImageDataUrl(rawUrl: string): { buffer: Buffer; mimeType: string; width?: number; height?: number } | null {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed.startsWith('data:image/')) return null;
+    const b64Match = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (b64Match) {
+      const mimeType = b64Match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : b64Match[1].toLowerCase();
+      const buffer = Buffer.from(b64Match[2].replace(/\s+/g, ''), 'base64');
+      if (buffer.length === 0 || buffer.length > 600_000) return null;
+      const dims = getImageDimensions(buffer, mimeType);
+      return { buffer, mimeType, width: dims?.width, height: dims?.height };
+    }
+    const svgMatch = trimmed.match(/^data:(image\/svg\+xml)(?:;charset=[^;,]+)?,(.*)$/i);
+    if (svgMatch) {
+      try {
+        const buffer = Buffer.from(decodeURIComponent(svgMatch[2]), 'utf8');
+        if (buffer.length === 0 || buffer.length > 300_000) return null;
+        return { buffer, mimeType: 'image/svg+xml' };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function findSchoolByPortalSlug(
+    adminClient: NonNullable<ReturnType<typeof getSupabaseAdminClient>['client']>,
+    rawSlug: string,
+    selectCols: string
+  ): Promise<Record<string, unknown> | undefined> {
+    const { data: rows, error } = await adminClient.from('schools').select(selectCols);
+    if (error) throw error;
+    return (rows || []).find((row) => {
+      const r = row as unknown as { name?: string; school_code?: string; data?: Record<string, unknown> };
+      const storedSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
+      if (storedSlug && storedSlug === rawSlug) return true;
+      if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
+      if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
+      return false;
+    }) as Record<string, unknown> | undefined;
+  }
+
+  function extractSchoolPwaIcons(d: Record<string, unknown>): {
+    version: string;
+    icon180Path: string;
+    icon192Path: string;
+    icon512Path: string;
+    maskable512Path: string;
+  } | null {
+    const raw = d.pwaIcons;
+    if (!raw || typeof raw !== 'object') return null;
+    const p = raw as Record<string, unknown>;
+    const version = String(p.version || '').trim();
+    const icon180Path = String(p.icon180Path || '').trim();
+    const icon192Path = String(p.icon192Path || '').trim();
+    const icon512Path = String(p.icon512Path || '').trim();
+    const maskable512Path = String(p.maskable512Path || '').trim();
+    if (!version || !icon192Path || !icon512Path || !maskable512Path) return null;
+    return {
+      version,
+      icon180Path: icon180Path || icon192Path,
+      icon192Path,
+      icon512Path,
+      maskable512Path,
+    };
+  }
+
+  // Authenticated: upload square padded PNG app icons for a school (used when installing the PWA)
+  app.post('/api/schools/:schoolId/pwa-icons', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!isAdminUser) {
+      return res.status(403).json({
+        error: 'Only a School Administrator or Platform Admin may update school app icons.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      clear?: boolean;
+      version?: string;
+      icon180?: string;
+      icon192?: string;
+      icon512?: string;
+      maskable512?: string;
+    };
+
+    try {
+      const { data: sch, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('id, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!sch) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+
+      if (body.clear === true) {
+        const nextData = { ...prevData };
+        delete nextData.pwaIcons;
+        const { error: updErr } = await ctx.adminClient
+          .from('schools')
+          .update({ data: nextData, updated_at: new Date().toISOString() })
+          .eq('id', schoolId);
+        if (updErr) throw updErr;
+        return res.json({ ok: true, cleared: true });
+      }
+
+      const rawVersion = String(body.version || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,48}$/.test(rawVersion)) {
+        return res.status(400).json({ error: 'Invalid icon version identifier.' });
+      }
+
+      const parsedEntries = [
+        { key: '180', raw: String(body.icon180 || '') },
+        { key: '192', raw: String(body.icon192 || '') },
+        { key: '512', raw: String(body.icon512 || '') },
+        { key: 'maskable-512', raw: String(body.maskable512 || '') },
+      ].map((entry) => {
+        const parsed = parseImageDataUrl(entry.raw);
+        return { key: entry.key, parsed };
+      });
+
+      for (const item of parsedEntries) {
+        if (
+          !item.parsed ||
+          item.parsed.mimeType !== 'image/png' ||
+          item.parsed.buffer.length > 450_000 ||
+          !item.parsed.buffer.subarray(0, 8).equals(PNG_MAGIC)
+        ) {
+          return res.status(400).json({ error: `Invalid PNG payload for ${item.key} icon.` });
+        }
+      }
+
+      const { data: buckets } = await ctx.adminClient.storage.listBuckets();
+      if (!buckets?.some((b) => b.name === SCHOOL_ICONS_BUCKET)) {
+        const { error: bucketErr } = await ctx.adminClient.storage.createBucket(SCHOOL_ICONS_BUCKET, {
+          public: true,
+          fileSizeLimit: 2 * 1024 * 1024,
+        });
+        if (bucketErr && !bucketErr.message.toLowerCase().includes('already exists')) {
+          throw bucketErr;
+        }
+      }
+
+      const safeSchoolFolder = schoolId.replace(/[^A-Za-z0-9_-]/g, '_');
+      const paths: Record<string, string> = {};
+      for (const item of parsedEntries) {
+        const objectPath = `${safeSchoolFolder}/${rawVersion}/${item.key}.png`;
+        const { error: uploadErr } = await ctx.adminClient.storage
+          .from(SCHOOL_ICONS_BUCKET)
+          .upload(objectPath, item.parsed!.buffer, {
+            contentType: 'image/png',
+            cacheControl: '31536000',
+            upsert: true,
+          });
+        if (uploadErr) throw uploadErr;
+        paths[item.key] = objectPath;
+      }
+
+      const pwaIcons = {
+        version: rawVersion,
+        icon180Path: paths['180'],
+        icon192Path: paths['192'],
+        icon512Path: paths['512'],
+        maskable512Path: paths['maskable-512'],
+        updatedAt: new Date().toISOString(),
+      };
+
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({
+          data: { ...prevData, pwaIcons },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+
+      return res.json({ ok: true, pwaIcons });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save school app icons.' });
+    }
+  });
+
   // Public school portal lookup by school-name slug (safe non-sensitive branding metadata only)
   app.get('/api/public/school-portal/:slug', async (req, res) => {
     const adminRes = getSupabaseAdminClient();
@@ -2580,31 +2854,27 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'Invalid school portal link.' });
     }
     try {
-      const { data: rows, error } = await adminRes.client
-        .from('schools')
-        .select('id, school_code, name, school_type, approved, subscription_status, data');
-      if (error) throw error;
-
-      const matched = (rows || []).find((row) => {
-        const r = row as { name?: string; school_code?: string; data?: Record<string, unknown> };
-        const storedSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
-        if (storedSlug && storedSlug === rawSlug) return true;
-        if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
-        if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
-        return false;
-      }) as Record<string, unknown> | undefined;
+      const matched = await findSchoolByPortalSlug(
+        adminRes.client,
+        rawSlug,
+        'id, school_code, name, school_type, approved, subscription_status, data'
+      );
 
       if (!matched) {
         return res.status(404).json({ error: 'School portal not found. Please check the link sent to your SMS.' });
       }
       const d = (matched.data && typeof matched.data === 'object' ? matched.data : {}) as Record<string, unknown>;
+      const logoUrl = String(d.logoUrl || '');
+      const pwaIcons = extractSchoolPwaIcons(d);
       const expired = isSchoolSubscriptionExpired(matched);
       return res.json({
         id: String(matched.id),
         name: String(matched.name || d.name || ''),
         schoolCode: String(matched.school_code || d.schoolCode || ''),
         portalSlug: String(d.portalSlug || slugifySchoolName(String(matched.name || ''))),
-        logoUrl: String(d.logoUrl || ''),
+        logoUrl,
+        logoVersion: pwaIcons?.version || computeShortLogoVersion(logoUrl),
+        hasCustomPwaIcons: Boolean(pwaIcons),
         schoolType: String(matched.school_type || d.schoolType || ''),
         country: String(d.country || 'Ghana'),
         region: String(d.region || ''),
@@ -2617,6 +2887,212 @@ export function registerSupabaseRoutes(
       });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load school portal.' });
+    }
+  });
+
+  // Public per-school PWA icon (serves square padded PNG from storage when synced, else school logo or fallback)
+  app.get('/api/public/school-icon/:slug', async (req, res) => {
+    const rawVariant = String(req.query.variant || '512').trim().toLowerCase();
+    const fallbackUrl =
+      rawVariant === '180' || rawVariant === 'apple'
+        ? '/apple-touch-icon.png'
+        : rawVariant === '192'
+          ? '/pwa-192x192.png'
+          : rawVariant === 'maskable'
+            ? '/pwa-maskable-512x512.png'
+            : '/pwa-512x512.png';
+
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.redirect(302, fallbackUrl);
+    }
+    const rawSlug = slugifySchoolName(String(req.params.slug || ''));
+    if (!rawSlug || rawSlug.length < 2) {
+      return res.redirect(302, fallbackUrl);
+    }
+    try {
+      const matched = await findSchoolByPortalSlug(
+        adminRes.client,
+        rawSlug,
+        'id, school_code, name, approved, data'
+      );
+      if (!matched || matched.approved !== true) {
+        return res.redirect(302, fallbackUrl);
+      }
+
+      const d = (matched.data && typeof matched.data === 'object' ? matched.data : {}) as Record<string, unknown>;
+      const pwaIcons = extractSchoolPwaIcons(d);
+      const requestedV = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+
+      if (pwaIcons) {
+        const storagePath =
+          rawVariant === '180' || rawVariant === 'apple'
+            ? pwaIcons.icon180Path
+            : rawVariant === '192'
+              ? pwaIcons.icon192Path
+              : rawVariant === 'maskable'
+                ? pwaIcons.maskable512Path
+                : pwaIcons.icon512Path;
+        const { data: blob, error: dlErr } = await adminRes.client.storage
+          .from(SCHOOL_ICONS_BUCKET)
+          .download(storagePath);
+        if (!dlErr && blob) {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          res.setHeader('Content-Type', 'image/png');
+          res.setHeader(
+            'Cache-Control',
+            requestedV && requestedV === pwaIcons.version
+              ? 'public, max-age=86400, immutable'
+              : 'public, max-age=300'
+          );
+          return res.send(buf);
+        }
+      }
+
+      const rawLogo = String(d.logoUrl || '').trim();
+      if (rawLogo) {
+        const parsed = parseImageDataUrl(rawLogo);
+        if (parsed) {
+          res.setHeader('Content-Type', parsed.mimeType);
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          return res.send(parsed.buffer);
+        }
+        if (/^https:\/\//i.test(rawLogo)) {
+          return res.redirect(302, rawLogo);
+        }
+      }
+
+      return res.redirect(302, fallbackUrl);
+    } catch {
+      return res.redirect(302, fallbackUrl);
+    }
+  });
+
+  // Dynamic per-school Web App Manifest (ONLY for approved school login links — keeps main site non-installable)
+  app.get('/api/public/school-manifest/:slug', async (req, res) => {
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const rawSlug = slugifySchoolName(String(req.params.slug || ''));
+    if (!rawSlug || rawSlug.length < 2) {
+      return res.status(400).json({ error: 'Invalid school portal link.' });
+    }
+    try {
+      const matched = await findSchoolByPortalSlug(
+        adminRes.client,
+        rawSlug,
+        'id, school_code, name, approved, data'
+      );
+
+      if (!matched) {
+        return res.status(404).json({ error: 'School portal not found.' });
+      }
+      if (matched.approved !== true) {
+        return res.status(403).json({ error: 'This school has not been approved yet.' });
+      }
+
+      const d = (matched.data && typeof matched.data === 'object' ? matched.data : {}) as Record<string, unknown>;
+      const schoolName = String(matched.name || d.name || 'EDUGAP School').trim();
+      const portalSlug = slugifySchoolName(String(d.portalSlug || schoolName || matched.school_code || rawSlug)) || rawSlug;
+      const rawColor = String(d.primaryColor || '').trim();
+      const themeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#064e3b';
+
+      // Build ≤ 12 char short_name without clipping words awkwardly
+      const compactAlpha = schoolName.replace(/[^A-Za-z0-9\s]/g, '').trim();
+      const shortName = compactAlpha.length <= 12 && compactAlpha.length >= 2
+        ? compactAlpha
+        : (compactAlpha.split(/\s+/)[0] || 'EDUGAP').slice(0, 12);
+
+      // Optional invite or join token sanitized to prevent injection / open redirect
+      const rawInvite = typeof req.query.invite === 'string' ? req.query.invite.trim() : '';
+      const safeInvite = /^[A-Za-z0-9_-]{3,120}$/.test(rawInvite) ? rawInvite : '';
+      const rawJoin = typeof req.query.join === 'string' ? req.query.join.trim() : '';
+      const safeJoin = /^[A-Za-z0-9_-]{3,120}$/.test(rawJoin) ? rawJoin : '';
+      const startUrl = safeJoin
+        ? `/join-school/${encodeURIComponent(safeJoin)}`
+        : safeInvite
+          ? `/school/${encodeURIComponent(portalSlug)}?invite=${encodeURIComponent(safeInvite)}`
+          : `/school/${encodeURIComponent(portalSlug)}`;
+
+      const pwaIcons = extractSchoolPwaIcons(d);
+      const rawLogo = String(d.logoUrl || '').trim();
+      const logoVersion = pwaIcons?.version || computeShortLogoVersion(rawLogo);
+      const encodedSlug = encodeURIComponent(portalSlug);
+      const versionParam = logoVersion ? `&v=${encodeURIComponent(logoVersion)}` : '';
+
+      let icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+      if (pwaIcons) {
+        icons = [
+          {
+            src: `/api/public/school-icon/${encodedSlug}?variant=192${versionParam}`,
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: `/api/public/school-icon/${encodedSlug}?variant=512${versionParam}`,
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: `/api/public/school-icon/${encodedSlug}?variant=maskable${versionParam}`,
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ];
+      } else {
+        icons = [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ];
+        // If school already has a logo uploaded before icon sync ran, include it with its real MIME & dimensions
+        // while keeping the 192/512 PNG fallbacks so beforeinstallprompt always fires cleanly.
+        const parsedLogo = rawLogo ? parseImageDataUrl(rawLogo) : null;
+        if (parsedLogo && parsedLogo.mimeType === 'image/svg+xml') {
+          icons.push({
+            src: `/api/public/school-icon/${encodedSlug}?variant=512${versionParam}`,
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any',
+          });
+        } else if (
+          parsedLogo &&
+          (parsedLogo.mimeType === 'image/png' || parsedLogo.mimeType === 'image/webp') &&
+          parsedLogo.width &&
+          parsedLogo.height &&
+          parsedLogo.width === parsedLogo.height &&
+          parsedLogo.width >= 192
+        ) {
+          icons.push({
+            src: `/api/public/school-icon/${encodedSlug}?variant=512${versionParam}`,
+            sizes: `${parsedLogo.width}x${parsedLogo.height}`,
+            type: parsedLogo.mimeType,
+            purpose: 'any',
+          });
+        }
+      }
+
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.json({
+        id: `/school/${portalSlug}`,
+        name: `${schoolName} — EDUGAP`,
+        short_name: shortName || 'EDUGAP',
+        description: `Official ${schoolName} portal powered by EDUGAP.`,
+        start_url: startUrl,
+        scope: '/',
+        display: 'standalone',
+        orientation: 'any',
+        theme_color: themeColor,
+        background_color: '#ffffff',
+        icons,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to generate school manifest.' });
     }
   });
 
@@ -3602,12 +4078,14 @@ export function registerSupabaseRoutes(
         typeof body.appOrigin === 'string' && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(body.appOrigin.trim())
           ? body.appOrigin.trim()
           : getSafeOrigin(req);
-      const schoolPortalSlug = String(schoolExtra.portalSlug || '').trim();
+      const schoolPortalSlug = slugifySchoolName(
+        String(schoolExtra.portalSlug || schoolName || schoolRow?.school_code || '')
+      );
       const signupUrl =
         inviteType === 'staff_join_link'
           ? `${originHeader}/join-school/${inviteId}`
-          : role === 'School Administrator' && schoolPortalSlug
-            ? `${originHeader}/school/${schoolPortalSlug}?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`
+          : schoolPortalSlug
+            ? `${originHeader}/school/${encodeURIComponent(schoolPortalSlug)}?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`
             : `${originHeader}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role)}`;
 
       let temporaryPassword: string | undefined;
@@ -3805,14 +4283,14 @@ export function registerSupabaseRoutes(
       const targetEmail = String(invRow.target_email || '').trim().toLowerCase();
       const targetName = String(invRow.target_name || '').trim();
       const inviteType = String(invRow.invite_type || 'direct');
-      const useBrandedSchoolLink = role === 'School Administrator' && Boolean(portalSlug);
+      const resolvedPortalSlug = slugifySchoolName(portalSlug || schoolName || '');
       const signupUrl =
         inviteType === 'staff_join_link'
           ? `${originHeader}/join-school/${cleanInviteId}`
-          : useBrandedSchoolLink && isClaimedSchoolAdmin
-            ? `${originHeader}/school/${portalSlug}`
-            : useBrandedSchoolLink
-              ? `${originHeader}/school/${portalSlug}?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`
+          : role === 'School Administrator' && resolvedPortalSlug && isClaimedSchoolAdmin
+            ? `${originHeader}/school/${encodeURIComponent(resolvedPortalSlug)}`
+            : resolvedPortalSlug
+              ? `${originHeader}/school/${encodeURIComponent(resolvedPortalSlug)}?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`
               : `${originHeader}/?invite=${encodeURIComponent(cleanInviteId)}&role=${encodeURIComponent(role)}`;
 
       let temporaryPassword: string | undefined;
@@ -3921,15 +4399,19 @@ export function registerSupabaseRoutes(
 
     const { data: sch } = await ctx.adminClient
       .from('schools')
-      .select('name')
+      .select('name, school_code, data')
       .eq('id', schoolId)
       .maybeSingle();
 
     const origin = getSafeOrigin(req);
+    const schData = (sch?.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+    const schSlug = slugifySchoolName(String(schData.portalSlug || sch?.name || sch?.school_code || ''));
     const resolvedLink =
-      signupUrl && signupUrl.startsWith(origin)
+      signupUrl && signupUrl.startsWith(origin) && !signupUrl.includes('/?invite=')
         ? signupUrl
-        : `${origin}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role || String(inv.role))}`;
+        : schSlug
+          ? `${origin}/school/${encodeURIComponent(schSlug)}?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role || String(inv.role))}`
+          : `${origin}/?invite=${encodeURIComponent(inviteId)}&role=${encodeURIComponent(role || String(inv.role))}`;
 
     const emailRes = await dispatchPortalLinkEmail({
       adminClient: ctx.adminClient,
@@ -3988,18 +4470,18 @@ export function registerSupabaseRoutes(
         : { data: null };
 
       const origin = getSafeOrigin(req);
+      const { data: sch } = await ctx.adminClient
+        .from('schools')
+        .select('id, name, school_code, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      const schExtra = (sch?.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
       if (existingInv && existingInv.status !== 'revoked') {
         await ctx.adminClient
           .from('portal_invites')
           .update({ linked_student_ids: mergedIds })
           .eq('id', inviteId);
       } else {
-        const { data: sch } = await ctx.adminClient
-          .from('schools')
-          .select('id, name, school_code, data')
-          .eq('id', schoolId)
-          .maybeSingle();
-        const schExtra = (sch?.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
         inviteId = `inv_${crypto.randomBytes(4).toString('hex')}`;
         const nowIso = new Date().toISOString();
         const expiresAt = new Date(Date.now() + 365 * 86400000).toISOString();
@@ -4064,9 +4546,14 @@ export function registerSupabaseRoutes(
         .update({ linked_student_ids: mergedIds })
         .eq('uid', parentUid);
 
+      const parentPortalSlug = slugifySchoolName(
+        String(schExtra.portalSlug || sch?.name || sch?.school_code || '')
+      );
       return res.json({
         inviteId,
-        signupUrl: `${origin}/?invite=${encodeURIComponent(inviteId)}&role=Parent`,
+        signupUrl: parentPortalSlug
+          ? `${origin}/school/${encodeURIComponent(parentPortalSlug)}?invite=${encodeURIComponent(inviteId)}&role=Parent`
+          : `${origin}/?invite=${encodeURIComponent(inviteId)}&role=Parent`,
       });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update parent link.' });
@@ -4293,8 +4780,13 @@ export function registerSupabaseRoutes(
         const personalInviteId = `inv_${crypto.randomBytes(4).toString('hex')}`;
         const nowIso = new Date().toISOString();
         const expiresAt = new Date(Date.now() + 365 * 86400000).toISOString();
-        const staffPortalLink = `${origin}/?invite=${encodeURIComponent(personalInviteId)}&role=${encodeURIComponent(finalRole)}`;
         const schExtra = (schoolRow?.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+        const staffPortalSlug = slugifySchoolName(
+          String(schExtra.portalSlug || schoolRow?.name || schoolRow?.school_code || '')
+        );
+        const staffPortalLink = staffPortalSlug
+          ? `${origin}/school/${encodeURIComponent(staffPortalSlug)}?invite=${encodeURIComponent(personalInviteId)}&role=${encodeURIComponent(finalRole)}`
+          : `${origin}/?invite=${encodeURIComponent(personalInviteId)}&role=${encodeURIComponent(finalRole)}`;
 
         await adminClient.from('portal_invites').insert({
           id: personalInviteId,

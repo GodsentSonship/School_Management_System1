@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AlertTriangle, Clock, KeyRound, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull, supabase, testSupabaseConnection } from './lib/supabase';
+import { detectIsStandalone, readInstalledSchoolSlug } from './hooks/usePWAInstall';
 import { getSchoolExpiryIso, isSchoolPlanExpired } from './lib/subscription';
 import {
   checkOwnerInitAllowed,
@@ -10,6 +11,7 @@ import {
   DEFAULT_SUBSCRIPTION_PLANS,
   extractInviteCode,
   getPlatformConfig,
+  getPublicInviteMeta,
   getSchoolById,
   getSchoolMemberProfile,
   hydrateSupabaseSession,
@@ -262,8 +264,49 @@ export default function App() {
         } else if (roleParam) {
           setAuthModalRole('Teacher');
         }
-        setAuthModalRegistrationMode(false);
-        setAuthModalOpen(true);
+        // Redirect legacy /?invite=... links (already sent via SMS to teachers, parents, students)
+        // straight to the school's branded portal URL so app installation is always enforced!
+        getPublicInviteMeta(cleaned)
+          .then((meta) => {
+            const rawName = meta?.schoolName || meta?.schoolCode || '';
+            const slug = String(rawName)
+              .toLowerCase()
+              .normalize('NFKD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 56);
+            if (meta?.inviteType === 'staff_join_link') {
+              window.history.replaceState({}, '', `/join-school/${encodeURIComponent(cleaned)}`);
+              setJoinToken(cleaned);
+              return;
+            }
+            if (slug) {
+              const roleQuery = roleParam ? `&role=${encodeURIComponent(roleParam)}` : '';
+              window.history.replaceState(
+                {},
+                '',
+                `/school/${encodeURIComponent(slug)}?invite=${encodeURIComponent(cleaned)}${roleQuery}`
+              );
+              setSchoolPortalSlug(slug);
+              return;
+            }
+            setAuthModalRegistrationMode(false);
+            setAuthModalOpen(true);
+          })
+          .catch(() => {
+            setAuthModalRegistrationMode(false);
+            setAuthModalOpen(true);
+          });
+      }
+      return;
+    }
+    // If opened from the installed standalone app icon at /, go straight to the saved school portal
+    if (detectIsStandalone() && params.get('view') !== 'site') {
+      const savedSlug = readInstalledSchoolSlug();
+      if (savedSlug) {
+        window.history.replaceState({}, '', `/school/${encodeURIComponent(savedSlug)}`);
+        setSchoolPortalSlug(savedSlug);
       }
     }
   }, []);
@@ -672,6 +715,10 @@ export default function App() {
       }
       setActiveMember(claimed.member);
       setAuthModalOpen(false);
+      setSchoolPortalSlug('');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/');
+      }
       setView('school_workspace');
       return;
     }
@@ -1255,6 +1302,82 @@ export default function App() {
     );
   }
 
+  const portalAuthModalElement = (
+    <PortalAuthModal
+      open={authModalOpen}
+      onClose={() => {
+        setAuthModalOpen(false);
+        setAuthModalRegistrationMode(false);
+        setExpiredLoginInfo(null);
+      }}
+      initialRole={authModalRole}
+      pendingInviteId={pendingInviteId}
+      registrationMode={authModalRegistrationMode}
+      isSignedIn={Boolean(user)}
+      isEmailVerified={isEmailConfirmed(user)}
+      signedInEmail={user?.email || pendingVerificationEmail}
+      authError={authModalError}
+      authNotice={authModalNotice}
+      needsEmailVerification={needsEmailVerification}
+      loading={authModalLoading}
+      expiredSubscription={expiredLoginInfo}
+      privacyPolicyTitle={pricingRules.privacyPolicyTitle}
+      privacyPolicyText={pricingRules.privacyPolicyText}
+      privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
+      onAuthenticate={handlePortalAuthenticate}
+      onSmsOtpSignupComplete={async ({ email, password, fullName }) => {
+        setAuthModalError('');
+        setAuthModalNotice('');
+        setAuthModalLoading(true);
+        try {
+          const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+          if (error || !data.user) {
+            throw error || new Error('Account verified, please sign in with your email and password.');
+          }
+          setUser(data.user);
+          setNeedsEmailVerification(false);
+          setPendingVerificationEmail('');
+          await syncUserProfile({
+            uid: data.user.id,
+            email: data.user.email || email,
+            displayName: fullName || getUserDisplayName(data.user),
+          });
+          await hydrateUserSession(data.user);
+          setAuthModalRegistrationMode(false);
+          setAuthModalOpen(false);
+          setView('landing');
+          setOpenApplyTrigger((c) => c + 1);
+        } catch (err) {
+          setAuthModalError(formatSupabaseAuthError(err));
+        } finally {
+          setAuthModalLoading(false);
+        }
+      }}
+      onCheckVerification={handleCheckEmailVerification}
+      onResendVerification={handleResendEmailVerification}
+      onSwitchToSignIn={() => {
+        setNeedsEmailVerification(false);
+        setAuthModalError('');
+        setAuthModalNotice('Sign in with your confirmed email and password below.');
+      }}
+      onSwitchAccount={async () => {
+        setAuthModalError('');
+        setAuthModalNotice('');
+        setExpiredLoginInfo(null);
+        await handleSignOut();
+      }}
+      onOpenPatronageInquiry={() => {
+        setAuthModalOpen(false);
+        setView('landing');
+        setPatronageModalTrigger((c) => c + 1);
+      }}
+      onReactivateSubscription={(info) => {
+        setAuthModalOpen(false);
+        setReactivateModalInfo(info);
+      }}
+    />
+  );
+
   if (schoolPortalSlug) {
     return (
       <AppErrorBoundary>
@@ -1262,6 +1385,13 @@ export default function App() {
           schoolSlug={schoolPortalSlug}
           user={user}
           inviteCode={pendingInviteId}
+          onOpenInviteAuth={(invCode) => {
+            setPendingInviteId(invCode);
+            setAuthModalRegistrationMode(false);
+            setAuthModalError('');
+            setAuthModalNotice('');
+            setAuthModalOpen(true);
+          }}
           onAuthenticated={async (sbUser, schoolMeta, invCode) => {
             setUser(sbUser);
             if (invCode) {
@@ -1328,6 +1458,13 @@ export default function App() {
             setView('landing');
           }}
           onSignOut={handleSignOut}
+        />
+        {portalAuthModalElement}
+        <ReactivateSubscriptionModal
+          open={Boolean(reactivateModalInfo)}
+          info={reactivateModalInfo}
+          defaultEmail={user?.email || ''}
+          onClose={() => setReactivateModalInfo(null)}
         />
         <OfflineIndicator />
       </AppErrorBoundary>
@@ -1632,79 +1769,7 @@ export default function App() {
         </div>
       )}
 
-      <PortalAuthModal
-        open={authModalOpen}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setAuthModalRegistrationMode(false);
-          setExpiredLoginInfo(null);
-        }}
-        initialRole={authModalRole}
-        pendingInviteId={pendingInviteId}
-        registrationMode={authModalRegistrationMode}
-        isSignedIn={Boolean(user)}
-        isEmailVerified={isEmailConfirmed(user)}
-        signedInEmail={user?.email || pendingVerificationEmail}
-        authError={authModalError}
-        authNotice={authModalNotice}
-        needsEmailVerification={needsEmailVerification}
-        loading={authModalLoading}
-        expiredSubscription={expiredLoginInfo}
-        privacyPolicyTitle={pricingRules.privacyPolicyTitle}
-        privacyPolicyText={pricingRules.privacyPolicyText}
-        privacyPolicyUpdatedAt={pricingRules.privacyPolicyUpdatedAt}
-        onAuthenticate={handlePortalAuthenticate}
-        onSmsOtpSignupComplete={async ({ email, password, fullName }) => {
-          setAuthModalError('');
-          setAuthModalNotice('');
-          setAuthModalLoading(true);
-          try {
-            const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-            if (error || !data.user) {
-              throw error || new Error('Account verified, please sign in with your email and password.');
-            }
-            setUser(data.user);
-            setNeedsEmailVerification(false);
-            setPendingVerificationEmail('');
-            await syncUserProfile({
-              uid: data.user.id,
-              email: data.user.email || email,
-              displayName: fullName || getUserDisplayName(data.user),
-            });
-            await hydrateUserSession(data.user);
-            setAuthModalRegistrationMode(false);
-            setAuthModalOpen(false);
-            setView('landing');
-            setOpenApplyTrigger((c) => c + 1);
-          } catch (err) {
-            setAuthModalError(formatSupabaseAuthError(err));
-          } finally {
-            setAuthModalLoading(false);
-          }
-        }}
-        onCheckVerification={handleCheckEmailVerification}
-        onResendVerification={handleResendEmailVerification}
-        onSwitchToSignIn={() => {
-          setNeedsEmailVerification(false);
-          setAuthModalError('');
-          setAuthModalNotice('Sign in with your confirmed email and password below.');
-        }}
-        onSwitchAccount={async () => {
-          setAuthModalError('');
-          setAuthModalNotice('');
-          setExpiredLoginInfo(null);
-          await handleSignOut();
-        }}
-        onOpenPatronageInquiry={() => {
-          setAuthModalOpen(false);
-          setView('landing');
-          setPatronageModalTrigger((c) => c + 1);
-        }}
-        onReactivateSubscription={(info) => {
-          setAuthModalOpen(false);
-          setReactivateModalInfo(info);
-        }}
-      />
+      {portalAuthModalElement}
 
       <ReactivateSubscriptionModal
         open={Boolean(reactivateModalInfo)}

@@ -264,6 +264,14 @@ export interface School {
   timezone: string;
   workingDays: string[];
   logoUrl?: string;
+  pwaIcons?: {
+    version: string;
+    icon180Path: string;
+    icon192Path: string;
+    icon512Path: string;
+    maskable512Path: string;
+    updatedAt?: string;
+  };
   primaryColor: string;
   accentColor: string;
   reportCardPrimaryColor?: string;
