@@ -72,6 +72,7 @@ import { StaffPayslipsModule } from './StaffPayslipsModule';
 import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
 import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
 import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
+import { DepartmentTeacherAssignmentsPanel } from '../academics/DepartmentTeacherAssignmentsPanel';
 import { getHeadedDepartmentsForEmployee } from '../../lib/departmentUtils';
 import { CalendarDays } from 'lucide-react';
 
@@ -82,6 +83,7 @@ export type TeacherTab =
   | 'attendance'
   | 'timetable'
   | 'dept_timetable'
+  | 'dept_teachers'
   | 'messages'
   | 'payslips'
   | 'chat';
@@ -137,6 +139,7 @@ interface TeacherPortalModuleProps {
   onMaterialCreated?: (material: LearningMaterial) => void;
   onMaterialUpdated?: (material: LearningMaterial) => void;
   onMaterialDeleted?: (materialId: string) => void;
+  onSchoolUpdated?: (school: School) => void;
   controlledTab?: TeacherTab;
   onTabChange?: (tab: TeacherTab) => void;
   hideInternalShell?: boolean;
@@ -179,6 +182,7 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   onMaterialCreated,
   onMaterialUpdated,
   onMaterialDeleted,
+  onSchoolUpdated,
   controlledTab,
   onTabChange,
   hideInternalShell = false,
@@ -889,7 +893,10 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
               { key: 'attendance', label: 'Class Attendance', icon: CalendarCheck },
               { key: 'timetable', label: 'Online Class & Assignments', icon: BookOpen },
               ...(headedDepartments.length > 0 || allowTeacherSwitch || memberRole === 'Departmental Head'
-                ? [{ key: 'dept_timetable', label: 'Department Timetable', icon: CalendarDays }]
+                ? [
+                    { key: 'dept_timetable', label: 'Department Timetable', icon: CalendarDays },
+                    { key: 'dept_teachers', label: 'Department Teachers', icon: UserCheck },
+                  ]
                 : []),
               {
                 key: 'messages',
@@ -968,6 +975,17 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
             onSlotDeleted={onTimetableSlotDeleted}
           />
         </div>
+      ) : tab === 'dept_teachers' ? (
+        <DepartmentTeacherAssignmentsPanel
+          mode="hod"
+          school={school}
+          classes={effectiveClassesForDepts}
+          subjects={subjects}
+          employees={employees}
+          headedDepartmentNames={headedDepartments.map((d) => d.name)}
+          canManageAllDepartments={allowTeacherSwitch}
+          onSchoolUpdated={onSchoolUpdated}
+        />
       ) : accessibleClasses.length === 0 ? (
         <Card className="p-8 text-center space-y-2">
           <GraduationCap className="h-8 w-8 mx-auto text-slate-400" />

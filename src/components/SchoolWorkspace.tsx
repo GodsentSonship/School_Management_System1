@@ -148,6 +148,7 @@ type NavKey =
   | 'teacher_marks'
   | 'teacher_materials'
   | 'teacher_dept_timetable'
+  | 'teacher_dept_teachers'
   | 'teacher_messages'
   | 'teacher_payslips'
   | 'my_payslips'
@@ -1264,7 +1265,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'fees', label: 'Fee Collection', section: 'FEES', icon: CreditCard },
     { key: 'parent_financials', label: 'Financial Reports', section: 'FEES', icon: CreditCard },
     { key: 'accounting', label: 'Expenses & Ledger', section: 'FEES', icon: FileSpreadsheet },
-    { key: 'academics', label: 'Academics & Classes', section: 'ACADEMICS', icon: BookOpen },
+    {
+      key: 'academics',
+      label: 'Academics & Classes',
+      section: 'ACADEMICS',
+      icon: BookOpen,
+      badge: (currentSchool.teacherAssignmentRequests || []).filter((r) => r.status === 'pending').length,
+    },
     { key: 'examinations', label: 'Exams & Marks', section: 'ACADEMICS', icon: Award },
     { key: 'elearning', label: 'E-Learning', section: 'ACADEMICS', icon: GraduationCap },
     { key: 'student_learning', label: 'Online Class & Timetable', section: 'ACADEMICS', icon: BookOpen },
@@ -1277,6 +1284,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'teacher_marks', label: 'Marks & Assessments', section: 'ACADEMICS', icon: Award },
     { key: 'teacher_materials', label: 'Online Class & Tasks', section: 'ACADEMICS', icon: BookOpen },
     { key: 'teacher_dept_timetable', label: 'Department Timetable', section: 'ACADEMICS', icon: Calendar },
+    { key: 'teacher_dept_teachers', label: 'Department Teachers', section: 'ACADEMICS', icon: UserCheck },
     { key: 'teacher_messages', label: 'Parent Messages', section: 'OPERATIONS', icon: MessageSquareWarning, badge: openTeacherMessagesCount },
     { key: 'teacher_payslips', label: 'My Payslips', section: 'OPERATIONS', icon: Receipt },
     { key: 'teacher_portal', label: 'Teacher Portal', section: 'ACADEMICS', icon: Briefcase },
@@ -1328,7 +1336,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         'teacher_marks',
         'teacher_materials',
         ...(headedDepartments.length > 0 || effectiveRole === 'Departmental Head'
-          ? ['teacher_dept_timetable']
+          ? ['teacher_dept_timetable', 'teacher_dept_teachers']
           : []),
         'teacher_messages',
         'teacher_payslips',
@@ -2631,6 +2639,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             activeNav === 'teacher_marks' ||
             activeNav === 'teacher_materials' ||
             activeNav === 'teacher_dept_timetable' ||
+            activeNav === 'teacher_dept_teachers' ||
             activeNav === 'teacher_messages' ||
             activeNav === 'teacher_payslips') &&
             allowedNavSet.has(activeNav) && (
@@ -2686,6 +2695,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 onMaterialDeleted={(matId) =>
                   setLearningMaterials((prev) => prev.filter((m) => m.id !== matId))
                 }
+                onSchoolUpdated={(updated) => setLiveSchool(updated)}
                 controlledTab={
                   isTeacherRole
                     ? activeNav === 'teacher_classes'
@@ -2698,11 +2708,13 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                             ? 'timetable'
                             : activeNav === 'teacher_dept_timetable'
                               ? 'dept_timetable'
-                              : activeNav === 'teacher_messages'
-                                ? 'messages'
-                                : activeNav === 'teacher_payslips'
-                                  ? 'payslips'
-                                  : 'overview'
+                              : activeNav === 'teacher_dept_teachers'
+                                ? 'dept_teachers'
+                                : activeNav === 'teacher_messages'
+                                  ? 'messages'
+                                  : activeNav === 'teacher_payslips'
+                                    ? 'payslips'
+                                    : 'overview'
                     : undefined
                 }
                 onTabChange={
@@ -2713,6 +2725,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                         else if (nextTab === 'marks') setActiveNav('teacher_marks');
                         else if (nextTab === 'timetable') setActiveNav('teacher_materials');
                         else if (nextTab === 'dept_timetable') setActiveNav('teacher_dept_timetable');
+                        else if (nextTab === 'dept_teachers') setActiveNav('teacher_dept_teachers');
                         else if (nextTab === 'messages') setActiveNav('teacher_messages');
                         else if (nextTab === 'payslips') setActiveNav('teacher_payslips');
                         else if (nextTab === 'chat') setActiveNav('chat_room');

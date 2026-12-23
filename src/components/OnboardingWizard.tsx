@@ -19,7 +19,7 @@ import {
   registerSchoolTenant,
 } from '../services/edugapService';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
-import { Button, Card, Input, Select } from './ui/Primitives';
+import { Button, Card, Input, PWAInstallButton, Select } from './ui/Primitives';
 import { LocationCascadeFields } from './ui/SearchableSelect';
 
 interface OnboardingWizardProps {
@@ -295,11 +295,14 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               School Registration &amp; Initial Setup Wizard
             </h1>
           </div>
-          {onCancel && (
-            <Button variant="outline" size="sm" onClick={onCancel}>
-              Back
-            </Button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton label="Install App" />
+            {onCancel && (
+              <Button variant="outline" size="sm" onClick={onCancel}>
+                Back
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Stepper */}

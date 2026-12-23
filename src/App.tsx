@@ -2,7 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AlertTriangle, Clock, KeyRound, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull, supabase, testSupabaseConnection } from './lib/supabase';
-import { detectIsStandalone, readInstalledSchoolSlug } from './hooks/usePWAInstall';
+import {
+  detectIsStandalone,
+  readInstalledSchoolSlug,
+  setActivePlatformManifest,
+  setActiveSchoolManifest,
+} from './hooks/usePWAInstall';
 import { getSchoolExpiryIso, isSchoolPlanExpired } from './lib/subscription';
 import {
   checkOwnerInitAllowed,
@@ -28,7 +33,7 @@ import type {
   SubscriptionPlanId,
   UserProfile,
 } from './types/edugap';
-import { AppErrorBoundary, Button, Card, Input, Modal, OfflineIndicator } from './components/ui/Primitives';
+import { AppErrorBoundary, Button, Card, Input, Modal, OfflineIndicator, PWAInstallButton } from './components/ui/Primitives';
 import { LandingPage } from './components/LandingPage';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { SuperAdminPortal } from './components/SuperAdminPortal';
@@ -301,6 +306,10 @@ export default function App() {
       }
       return;
     }
+    // If launched from the installed Owner / Platform app (/?portal=owner), skip school redirect
+    if (params.get('portal') === 'owner') {
+      return;
+    }
     // If opened from the installed standalone app icon at /, go straight to the saved school portal
     if (detectIsStandalone() && params.get('view') !== 'site') {
       const savedSlug = readInstalledSchoolSlug();
@@ -514,7 +523,8 @@ export default function App() {
               typeof window !== 'undefined' &&
               !parseOwnerLoginFromPath() &&
               (window.location.hash.includes('access_token') ||
-                window.location.search.includes('code='))
+                window.location.search.includes('code=') ||
+                new URLSearchParams(window.location.search).get('portal') === 'owner')
             ) {
               try {
                 await verifyPlatformOwnerSession();
@@ -1206,6 +1216,41 @@ export default function App() {
     Boolean(user && isEmailConfirmed(user)) &&
     (isPlatformOwner || isPlatformStaffSession);
 
+  // Attach Web App Manifest ONLY for signed-in owner/admin portals or approved school workspaces.
+  // The main public landing page stays strictly non-installable (read & register only).
+  useEffect(() => {
+    if (schoolPortalSlug || joinToken) return;
+    if (view === 'super_admin' && user && isSuperAdmin) {
+      return setActivePlatformManifest();
+    }
+    if (view === 'onboarding' && user) {
+      return setActivePlatformManifest();
+    }
+    if (view === 'school_workspace' && user && activeSchool) {
+      if (activeSchool.approved === true) {
+        const slug = String(activeSchool.portalSlug || activeSchool.name || activeSchool.schoolCode || '')
+          .toLowerCase()
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 56);
+        if (slug) {
+          return setActiveSchoolManifest({
+            slug,
+            schoolName: activeSchool.name,
+            primaryColor: activeSchool.primaryColor,
+            logoUrl: activeSchool.logoUrl,
+            logoVersion: activeSchool.pwaIcons?.version,
+            hasCustomPwaIcons: Boolean(activeSchool.pwaIcons?.icon192Path),
+          });
+        }
+      }
+      return setActivePlatformManifest();
+    }
+    return undefined;
+  }, [view, user, isSuperAdmin, activeSchool, schoolPortalSlug, joinToken]);
+
   const isSchoolExpired = Boolean(
     activeSchool && !isSuperAdmin && isSchoolPlanExpired(activeSchool)
   );
@@ -1567,6 +1612,7 @@ export default function App() {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <PWAInstallButton label="Install App" />
                 <Button size="sm" variant="outline" onClick={() => setDarkMode(!darkMode)}>
                   {darkMode ? 'Light' : 'Dark'}
                 </Button>

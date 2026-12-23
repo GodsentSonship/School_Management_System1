@@ -2968,6 +2968,29 @@ export function registerSupabaseRoutes(
     }
   });
 
+  // Dynamic EDUGAP Platform / Owner Web App Manifest (attached ONLY after sign-in / owner portal — keeps main public site non-installable)
+  app.get('/api/public/platform-manifest', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.json({
+      id: '/platform',
+      name: 'EDUGAP — School Management System',
+      short_name: 'EDUGAP',
+      description: 'EDUGAP platform owner and school management console.',
+      start_url: '/?portal=owner',
+      scope: '/',
+      display: 'standalone',
+      orientation: 'any',
+      theme_color: '#064e3b',
+      background_color: '#ffffff',
+      icons: [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    });
+  });
+
   // Dynamic per-school Web App Manifest (ONLY for approved school login links — keeps main site non-installable)
   app.get('/api/public/school-manifest/:slug', async (req, res) => {
     const adminRes = getSupabaseAdminClient();
@@ -11466,6 +11489,560 @@ export function registerSupabaseRoutes(
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to save academic departments.',
+      });
+    }
+  });
+
+  // Strict Departmental Head (or School Admin) check — excludes Examination Officer
+  async function verifyDepartmentHeadOrAdmin(params: {
+    adminClient: SupabaseClient;
+    schoolId: string;
+    uid: string;
+    userEmail: string;
+    isPlatformAdmin: boolean;
+    targetDepartment: string;
+  }): Promise<{ allowed: boolean; isAdmin: boolean; employeeId?: string; displayName?: string }> {
+    const { adminClient, schoolId, uid, userEmail, isPlatformAdmin, targetDepartment } = params;
+    const isAdmin = await verifySchoolAdminAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (isAdmin) {
+      return { allowed: true, isAdmin: true };
+    }
+
+    const access = await verifySchoolMemberAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (!access.allowed) return { allowed: false, isAdmin: false };
+
+    const { data: schRow } = await adminClient
+      .from('schools')
+      .select('data')
+      .eq('id', schoolId)
+      .maybeSingle();
+    const schData = (schRow?.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+    const depts = Array.isArray(schData.academicDepartments)
+      ? (schData.academicDepartments as Record<string, unknown>[])
+      : [];
+
+    const emailLower = userEmail.trim().toLowerCase();
+    const targetNorm = normServerDept(targetDepartment).toLowerCase();
+
+    const matchedDept = depts.find((d) => {
+      const dName = normServerDept(String(d.name || '')).toLowerCase();
+      if (targetNorm && dName !== targetNorm) return false;
+      if (access.employeeId && String(d.headEmployeeId || '') === access.employeeId) return true;
+      if (emailLower && String(d.headEmail || '').trim().toLowerCase() === emailLower) return true;
+      return false;
+    });
+
+    if (matchedDept) {
+      return {
+        allowed: true,
+        isAdmin: false,
+        employeeId: access.employeeId || String(matchedDept.headEmployeeId || ''),
+        displayName: String(matchedDept.headName || ''),
+      };
+    }
+
+    if (access.role === 'Departmental Head' && access.employeeId) {
+      const { data: empRow } = await adminClient
+        .from('employees')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('id', access.employeeId)
+        .maybeSingle();
+      const empData = (empRow?.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+      const empDept = normServerDept(String(empData.department || '')).toLowerCase();
+      if (targetNorm && empDept === targetNorm) {
+        return {
+          allowed: true,
+          isAdmin: false,
+          employeeId: access.employeeId,
+          displayName: String(empData.fullName || ''),
+        };
+      }
+    }
+
+    return { allowed: false, isAdmin: false };
+  }
+
+  // Departmental Head submits a Class Teacher or Subject Teacher nomination for School Admin approval
+  app.post('/api/schools/:schoolId/teacher-assignments', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      department?: string;
+      assignmentType?: string;
+      action?: string;
+      teacherId?: string;
+      classId?: string;
+      subjectId?: string;
+      note?: string;
+    };
+
+    const assignmentType =
+      body.assignmentType === 'class_teacher' || body.assignmentType === 'subject_teacher'
+        ? body.assignmentType
+        : null;
+    if (!assignmentType) {
+      return res.status(400).json({ error: 'assignmentType must be class_teacher or subject_teacher.' });
+    }
+    const action: 'assign' | 'unassign' = body.action === 'unassign' ? 'unassign' : 'assign';
+    const rawDepartment = normServerDept(String(body.department || ''));
+    const classId = String(body.classId || '').trim();
+    const subjectId = String(body.subjectId || '').trim();
+    const teacherId = String(body.teacherId || '').trim();
+    const note = body.note ? String(body.note).trim().slice(0, 400) : undefined;
+
+    if (assignmentType === 'class_teacher' && !classId) {
+      return res.status(400).json({ error: 'classId is required for class teacher assignment.' });
+    }
+    if (assignmentType === 'subject_teacher' && !subjectId) {
+      return res.status(400).json({ error: 'subjectId is required for subject teacher assignment.' });
+    }
+    if (action === 'assign' && !teacherId) {
+      return res.status(400).json({ error: 'Please select a teacher to assign.' });
+    }
+
+    try {
+      const [{ data: schRow, error: schErr }, { data: clsRow }, { data: subRow }, { data: empRow }] =
+        await Promise.all([
+          ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle(),
+          classId
+            ? ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId).eq('id', classId).maybeSingle()
+            : Promise.resolve({ data: null }),
+          subjectId
+            ? ctx.adminClient.from('subjects').select('id, data').eq('school_id', schoolId).eq('id', subjectId).maybeSingle()
+            : Promise.resolve({ data: null }),
+          teacherId
+            ? ctx.adminClient.from('employees').select('id, data').eq('school_id', schoolId).eq('id', teacherId).maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+      if (classId && !clsRow) return res.status(404).json({ error: 'Class not found for this school.' });
+      if (subjectId && !subRow) return res.status(404).json({ error: 'Subject not found for this school.' });
+      if (action === 'assign' && !empRow) return res.status(404).json({ error: 'Selected teacher not found in this school.' });
+
+      const clsData = (clsRow?.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      const subData = (subRow?.data && typeof subRow.data === 'object' ? subRow.data : {}) as Record<string, unknown>;
+      const empData = (empRow?.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+
+      const resolvedDept =
+        rawDepartment ||
+        (classId
+          ? normServerDept(String(clsData.department || '')) ||
+            inferServerClassDept(String(clsData.name || ''), String(schRow.school_type || ''))
+          : normServerDept(String(subData.department || ''))) ||
+        'General Studies';
+
+      const perm = await verifyDepartmentHeadOrAdmin({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: ctx.user.email || '',
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: resolvedDept,
+      });
+
+      if (!perm.allowed) {
+        return res.status(403).json({
+          error: `Only the assigned Departmental Head for ${resolvedDept} (or School Administrator) can assign teachers in this department.`,
+        });
+      }
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const existingRequests = Array.isArray(prevData.teacherAssignmentRequests)
+        ? (prevData.teacherAssignmentRequests as Record<string, unknown>[])
+        : [];
+
+      const nowIso = new Date().toISOString();
+      const newReq = {
+        id: genId('tar'),
+        schoolId,
+        department: resolvedDept,
+        assignmentType,
+        action,
+        teacherId: action === 'assign' ? teacherId : '',
+        teacherName: action === 'assign' ? String(empData.fullName || 'Teacher') : 'Unassign current teacher',
+        teacherEmail: action === 'assign' && empData.email ? String(empData.email) : undefined,
+        classId: classId || undefined,
+        className: classId ? String(clsData.name || '') : undefined,
+        subjectId: subjectId || undefined,
+        subjectName: subjectId ? String(subData.name || '') : undefined,
+        subjectCode: subjectId ? String(subData.code || '') : undefined,
+        note,
+        status: 'pending' as const,
+        requestedByUid: ctx.user.id,
+        requestedByEmail: ctx.user.email || '',
+        requestedByName: perm.displayName || (ctx.user.user_metadata?.displayName as string) || ctx.user.email || 'Departmental Head',
+        requestedByEmployeeId: perm.employeeId || undefined,
+        requestedAt: nowIso,
+      };
+
+      // Supersede any existing pending request for the exact same class/subject slot
+      const filtered = existingRequests.filter((r) => {
+        if (r.status !== 'pending') return true;
+        if (r.assignmentType !== assignmentType) return true;
+        if (assignmentType === 'class_teacher') {
+          return String(r.classId || '') !== classId;
+        }
+        return String(r.subjectId || '') !== subjectId || String(r.classId || '') !== classId;
+      });
+
+      const nextRequests = [newReq, ...filtered].slice(0, 250);
+      const { data: updatedSch, error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({
+          data: { ...prevData, teacherAssignmentRequests: nextRequests },
+          updated_at: nowIso,
+        })
+        .eq('id', schoolId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'TEACHER_ASSIGNMENT_REQUESTED',
+          entity: 'schools',
+          recordId: newReq.id,
+          summary:
+            assignmentType === 'class_teacher'
+              ? `Submitted Class Teacher nomination for ${newReq.className || classId}: ${newReq.teacherName} (${resolvedDept})`
+              : `Submitted Subject Teacher nomination for ${newReq.subjectName || subjectId}: ${newReq.teacherName} (${resolvedDept})`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        request: newReq,
+        school: mapSchoolRowToModel(updatedSch as Record<string, unknown>),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to submit teacher assignment request.',
+      });
+    }
+  });
+
+  // School System Administrator ONLY: Approve or Reject a Departmental Head's teacher assignment
+  app.post('/api/schools/:schoolId/teacher-assignments/:requestId/review', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    const requestId = String(req.params.requestId || '').trim();
+    if (!schoolId || !requestId) {
+      return res.status(400).json({ error: 'schoolId and requestId are required.' });
+    }
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const isAdmin = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!isAdmin) {
+      return res.status(403).json({
+        error: 'Only the School System Administrator can approve or reject teacher assignments.',
+      });
+    }
+
+    const body = (req.body || {}) as { decision?: string; reviewNote?: string };
+    const decision = body.decision === 'approve' ? 'approve' : body.decision === 'reject' ? 'reject' : null;
+    if (!decision) {
+      return res.status(400).json({ error: 'decision must be approve or reject.' });
+    }
+    const reviewNote = body.reviewNote ? String(body.reviewNote).trim().slice(0, 400) : undefined;
+
+    try {
+      const { data: schRow, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const existingRequests = Array.isArray(prevData.teacherAssignmentRequests)
+        ? (prevData.teacherAssignmentRequests as Record<string, unknown>[])
+        : [];
+
+      const idx = existingRequests.findIndex((r) => String(r.id || '') === requestId);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Teacher assignment request not found.' });
+      }
+      const target = existingRequests[idx];
+      if (target.status !== 'pending') {
+        return res.status(409).json({ error: `This request has already been ${String(target.status)}.` });
+      }
+
+      const nowIso = new Date().toISOString();
+      const action = target.action === 'unassign' ? 'unassign' : 'assign';
+      const assignmentType = String(target.assignmentType || '');
+      const teacherId = String(target.teacherId || '').trim();
+      const classId = String(target.classId || '').trim();
+      const subjectId = String(target.subjectId || '').trim();
+
+      if (decision === 'approve') {
+        if (assignmentType === 'class_teacher' && classId) {
+          const { data: clsRow } = await ctx.adminClient
+            .from('classes')
+            .select('id, data')
+            .eq('school_id', schoolId)
+            .eq('id', classId)
+            .maybeSingle();
+          if (!clsRow) return res.status(404).json({ error: 'Target class no longer exists.' });
+          const cData = (clsRow.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+          const prevTeacherId = String(cData.classTeacherId || '').trim();
+
+          await ctx.adminClient
+            .from('classes')
+            .update({
+              data: {
+                ...cData,
+                classTeacherId: action === 'assign' ? teacherId : '',
+                classTeacherIds: action === 'assign' && teacherId ? [teacherId] : [],
+              },
+              updated_at: nowIso,
+            })
+            .eq('school_id', schoolId)
+            .eq('id', classId);
+
+          if (action === 'assign' && teacherId) {
+            const { data: empRow } = await ctx.adminClient
+              .from('employees')
+              .select('id, data')
+              .eq('school_id', schoolId)
+              .eq('id', teacherId)
+              .maybeSingle();
+            if (empRow) {
+              const eData = (empRow.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+              const prevClasses = Array.isArray(eData.assignedClassIds) ? (eData.assignedClassIds as string[]) : [];
+              await ctx.adminClient
+                .from('employees')
+                .update({
+                  data: {
+                    ...eData,
+                    assignedClassIds: Array.from(new Set([...prevClasses, classId])),
+                  },
+                  updated_at: nowIso,
+                })
+                .eq('school_id', schoolId)
+                .eq('id', teacherId);
+            }
+          } else if (action === 'unassign' && prevTeacherId) {
+            const { data: prevEmpRow } = await ctx.adminClient
+              .from('employees')
+              .select('id, data')
+              .eq('school_id', schoolId)
+              .eq('id', prevTeacherId)
+              .maybeSingle();
+            if (prevEmpRow) {
+              const peData = (prevEmpRow.data && typeof prevEmpRow.data === 'object' ? prevEmpRow.data : {}) as Record<string, unknown>;
+              const prevClasses = Array.isArray(peData.assignedClassIds) ? (peData.assignedClassIds as string[]) : [];
+              await ctx.adminClient
+                .from('employees')
+                .update({
+                  data: {
+                    ...peData,
+                    assignedClassIds: prevClasses.filter((id) => id !== classId),
+                  },
+                  updated_at: nowIso,
+                })
+                .eq('school_id', schoolId)
+                .eq('id', prevTeacherId);
+            }
+          }
+        } else if (assignmentType === 'subject_teacher' && subjectId) {
+          const { data: subRow } = await ctx.adminClient
+            .from('subjects')
+            .select('id, data')
+            .eq('school_id', schoolId)
+            .eq('id', subjectId)
+            .maybeSingle();
+          if (!subRow) return res.status(404).json({ error: 'Target subject no longer exists.' });
+          const sData = (subRow.data && typeof subRow.data === 'object' ? subRow.data : {}) as Record<string, unknown>;
+          const prevTeacherId = String(sData.teacherId || '').trim();
+          const prevClassIds = Array.isArray(sData.classIds) ? (sData.classIds as string[]) : [];
+
+          await ctx.adminClient
+            .from('subjects')
+            .update({
+              data: {
+                ...sData,
+                teacherId: action === 'assign' ? teacherId : '',
+                teacherIds: action === 'assign' && teacherId ? [teacherId] : [],
+                ...(classId ? { classIds: Array.from(new Set([...prevClassIds, classId])) } : {}),
+              },
+              updated_at: nowIso,
+            })
+            .eq('school_id', schoolId)
+            .eq('id', subjectId);
+
+          if (action === 'assign' && teacherId) {
+            const { data: empRow } = await ctx.adminClient
+              .from('employees')
+              .select('id, data')
+              .eq('school_id', schoolId)
+              .eq('id', teacherId)
+              .maybeSingle();
+            if (empRow) {
+              const eData = (empRow.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+              const prevSubs = Array.isArray(eData.subjectIds) ? (eData.subjectIds as string[]) : [];
+              const prevClasses = Array.isArray(eData.assignedClassIds) ? (eData.assignedClassIds as string[]) : [];
+              const nextClasses = classId ? Array.from(new Set([...prevClasses, classId])) : prevClasses;
+              await ctx.adminClient
+                .from('employees')
+                .update({
+                  data: {
+                    ...eData,
+                    subjectIds: Array.from(new Set([...prevSubs, subjectId])),
+                    assignedClassIds: nextClasses,
+                  },
+                  updated_at: nowIso,
+                })
+                .eq('school_id', schoolId)
+                .eq('id', teacherId);
+            }
+          } else if (action === 'unassign' && prevTeacherId) {
+            const { data: prevEmpRow } = await ctx.adminClient
+              .from('employees')
+              .select('id, data')
+              .eq('school_id', schoolId)
+              .eq('id', prevTeacherId)
+              .maybeSingle();
+            if (prevEmpRow) {
+              const peData = (prevEmpRow.data && typeof prevEmpRow.data === 'object' ? prevEmpRow.data : {}) as Record<string, unknown>;
+              const prevSubs = Array.isArray(peData.subjectIds) ? (peData.subjectIds as string[]) : [];
+              await ctx.adminClient
+                .from('employees')
+                .update({
+                  data: {
+                    ...peData,
+                    subjectIds: prevSubs.filter((id) => id !== subjectId),
+                  },
+                  updated_at: nowIso,
+                })
+                .eq('school_id', schoolId)
+                .eq('id', prevTeacherId);
+            }
+          }
+        }
+      }
+
+      const updatedReq = {
+        ...target,
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        reviewedByUid: ctx.user.id,
+        reviewedByEmail: ctx.user.email || '',
+        reviewedAt: nowIso,
+        ...(reviewNote ? { reviewNote } : {}),
+      };
+      const nextRequests = existingRequests.map((r, i) => (i === idx ? updatedReq : r));
+
+      const { data: updatedSch, error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({
+          data: { ...prevData, teacherAssignmentRequests: nextRequests },
+          updated_at: nowIso,
+        })
+        .eq('id', schoolId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: decision === 'approve' ? 'TEACHER_ASSIGNMENT_APPROVED' : 'TEACHER_ASSIGNMENT_REJECTED',
+          entity: 'schools',
+          recordId: requestId,
+          summary: `${decision === 'approve' ? 'Approved' : 'Rejected'} ${assignmentType === 'class_teacher' ? 'Class Teacher' : 'Subject Teacher'} nomination: ${String(target.teacherName || '')} (${String(target.className || target.subjectName || '')})`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        request: updatedReq,
+        school: mapSchoolRowToModel(updatedSch as Record<string, unknown>),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to review teacher assignment request.',
+      });
+    }
+  });
+
+  // Departmental Head (for own department) or School Admin can withdraw a pending request
+  app.delete('/api/schools/:schoolId/teacher-assignments/:requestId', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    const requestId = String(req.params.requestId || '').trim();
+    if (!schoolId || !requestId) {
+      return res.status(400).json({ error: 'schoolId and requestId are required.' });
+    }
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    try {
+      const { data: schRow, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const existingRequests = Array.isArray(prevData.teacherAssignmentRequests)
+        ? (prevData.teacherAssignmentRequests as Record<string, unknown>[])
+        : [];
+      const target = existingRequests.find((r) => String(r.id || '') === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'Teacher assignment request not found.' });
+      }
+      if (target.status !== 'pending') {
+        return res.status(409).json({ error: 'Only pending requests can be withdrawn.' });
+      }
+
+      const perm = await verifyDepartmentHeadOrAdmin({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: ctx.user.email || '',
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: String(target.department || ''),
+      });
+      if (!perm.allowed) {
+        return res.status(403).json({ error: 'You are not authorized to withdraw this request.' });
+      }
+
+      const nextRequests = existingRequests.filter((r) => String(r.id || '') !== requestId);
+      const { data: updatedSch, error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({
+          data: { ...prevData, teacherAssignmentRequests: nextRequests },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', schoolId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      return res.json({
+        ok: true,
+        school: mapSchoolRowToModel(updatedSch as Record<string, unknown>),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to withdraw teacher assignment request.',
       });
     }
   });

@@ -5018,6 +5018,87 @@ export async function deleteDepartmentTimetableSlot(schoolId: string, slotId: st
   }
 }
 
+export async function submitTeacherAssignmentRequest(
+  schoolId: string,
+  payload: {
+    department: string;
+    assignmentType: 'class_teacher' | 'subject_teacher';
+    action?: 'assign' | 'unassign';
+    teacherId?: string;
+    classId?: string;
+    subjectId?: string;
+    note?: string;
+  }
+): Promise<{
+  request: import('../types/edugap').TeacherAssignmentRequest;
+  school?: School;
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/teacher-assignments`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    request?: import('../types/edugap').TeacherAssignmentRequest;
+    school?: School;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.request) {
+    throw new Error(data.error || `Failed to submit teacher assignment request (HTTP ${res.status}).`);
+  }
+  return { request: data.request, school: data.school };
+}
+
+export async function reviewTeacherAssignmentRequest(
+  schoolId: string,
+  requestId: string,
+  decision: 'approve' | 'reject',
+  reviewNote?: string
+): Promise<{
+  request: import('../types/edugap').TeacherAssignmentRequest;
+  school?: School;
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/teacher-assignments/${encodeURIComponent(requestId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ decision, reviewNote }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    request?: import('../types/edugap').TeacherAssignmentRequest;
+    school?: School;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.request) {
+    throw new Error(data.error || `Failed to review teacher assignment request (HTTP ${res.status}).`);
+  }
+  return { request: data.request, school: data.school };
+}
+
+export async function cancelTeacherAssignmentRequest(
+  schoolId: string,
+  requestId: string
+): Promise<{ school?: School }> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/teacher-assignments/${encodeURIComponent(requestId)}`,
+    { method: 'DELETE' }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    school?: School;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to withdraw teacher assignment request (HTTP ${res.status}).`);
+  }
+  return { school: data.school };
+}
+
 export async function sendSignupSmsOtp(params: {
   fullName: string;
   email: string;

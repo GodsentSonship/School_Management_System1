@@ -50,6 +50,7 @@ import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
 import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
+import { DepartmentTeacherAssignmentsPanel } from '../academics/DepartmentTeacherAssignmentsPanel';
 import type { FeeStructure, Invoice, PaymentRecord } from '../../types/edugap';
 
 interface AcademicsExamsModuleProps {
@@ -1527,7 +1528,17 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
 
         <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
           {[
-            { key: 'structure', label: 'Classes & Subjects' },
+            {
+              key: 'structure',
+              label: (() => {
+                const pendingCnt = (school.teacherAssignmentRequests || []).filter(
+                  (r) => r.status === 'pending'
+                ).length;
+                return pendingCnt > 0
+                  ? `Classes & Subjects (${pendingCnt})`
+                  : 'Classes & Subjects';
+              })(),
+            },
             { key: 'timetable', label: 'Timetables' },
             { key: 'books', label: 'Required Book List' },
             { key: 'rubric', label: 'Assessment Rubric (100%)' },
@@ -1569,7 +1580,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Add, edit, or remove departments and assign any staff member as Departmental Head (Timetable Lead). Click Save Departments &amp; Heads to apply changes.
+                  Assign staff as Departmental Heads. Departmental Heads assign Class &amp; Subject Teachers for their departments, and you approve those assignments below.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1953,6 +1964,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
               </div>
             </Card>
           )}
+
+          {/* 2. Teacher Assignment Approvals Queue (School System Administrator) */}
+          <DepartmentTeacherAssignmentsPanel
+            mode="admin"
+            school={school}
+            classes={classes}
+            subjects={subjects}
+            employees={employees}
+            onSchoolUpdated={onSchoolUpdated}
+          />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card className="p-6 space-y-4">

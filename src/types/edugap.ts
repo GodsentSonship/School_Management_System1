@@ -272,6 +272,7 @@ export interface School {
     maskable512Path: string;
     updatedAt?: string;
   };
+  teacherAssignmentRequests?: TeacherAssignmentRequest[];
   primaryColor: string;
   accentColor: string;
   reportCardPrimaryColor?: string;
@@ -480,6 +481,36 @@ export interface TimetableSlot {
   subjectId: string;
   teacherId: string;
   room?: string;
+}
+
+export type TeacherAssignmentType = 'class_teacher' | 'subject_teacher';
+export type TeacherAssignmentStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TeacherAssignmentRequest {
+  id: string;
+  schoolId: string;
+  department: string;
+  assignmentType: TeacherAssignmentType;
+  action: 'assign' | 'unassign';
+  teacherId: string;
+  teacherName: string;
+  teacherEmail?: string;
+  classId?: string;
+  className?: string;
+  subjectId?: string;
+  subjectName?: string;
+  subjectCode?: string;
+  note?: string;
+  status: TeacherAssignmentStatus;
+  requestedByUid: string;
+  requestedByEmail: string;
+  requestedByName: string;
+  requestedByEmployeeId?: string;
+  requestedAt: string;
+  reviewedByUid?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
 }
 
 export interface StudentReopeningRegistration {

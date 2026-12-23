@@ -120,42 +120,69 @@ export const Modal: React.FC<{
   );
 };
 
-export const PWAInstallButton: React.FC<{ compact?: boolean; className?: string }> = ({ compact, className }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+export const PWAInstallButton: React.FC<{ compact?: boolean; className?: string; label?: string }> = ({
+  compact,
+  className,
+  label = 'Install App',
+}) => {
+  const { isInstallable, isInstalled, isIOS, isChromiumLike, isInAppBrowser, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
 
   if (isInstalled) return null;
 
   if (isInstallable) {
     return (
-      <Button variant="outline" size="sm" onClick={install} title="Install EDUGAP App" className={className}>
+      <Button variant="outline" size="sm" onClick={install} title={label} className={className}>
         <Download className="h-3.5 w-3.5" />
-        {!compact && 'Install App'}
+        {!compact && label}
       </Button>
     );
   }
 
-  if (isIOS) {
-    return (
-      <>
-        <Button variant="outline" size="sm" onClick={() => setShowIOSGuide(true)} className={className}>
-          <Download className="h-3.5 w-3.5" />
-          {!compact && 'Install iOS'}
-        </Button>
-        <Modal open={showIOSGuide} onClose={() => setShowIOSGuide(false)} title="Install EDUGAP on iPhone / iPad" maxWidth="max-w-sm">
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => setShowGuide(true)}
+        title={label}
+        className={className}
+      >
+        <Download className="h-3.5 w-3.5" />
+        {!compact && (isIOS ? 'Install iOS' : label)}
+      </Button>
+      <Modal
+        open={showGuide}
+        onClose={() => setShowGuide(false)}
+        title={isIOS ? 'Install EDUGAP on iPhone / iPad' : 'Install EDUGAP on Your Device'}
+        maxWidth="max-w-sm"
+      >
+        {isInAppBrowser ? (
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            Open this page in <strong>{isIOS ? 'Safari' : 'Google Chrome or Microsoft Edge'}</strong> from the corner menu to install the EDUGAP app on your device.
+          </p>
+        ) : isIOS ? (
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             1. Tap the <strong>Share</strong> icon in Safari.<br />
-            2. Scroll down and select <strong>Add to Home Screen</strong>.
+            2. Scroll down and select <strong>Add to Home Screen</strong>.<br />
+            3. Tap <strong>Add</strong> to save the app icon.
           </p>
-          <div className="mt-4 flex justify-end">
-            <Button onClick={() => setShowIOSGuide(false)}>Done</Button>
-          </div>
-        </Modal>
-      </>
-    );
-  }
-
-  return null;
+        ) : isChromiumLike ? (
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            1. Click the <strong>Install</strong> icon in your browser&apos;s address bar, or open the browser menu (<strong>⋮</strong>).<br />
+            2. Select <strong>Install EDUGAP</strong> or <strong>Add to Home screen</strong>.
+          </p>
+        ) : (
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            To install EDUGAP as an app on this device, open it in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Safari</strong> on iPhone/iPad.
+          </p>
+        )}
+        <div className="mt-4 flex justify-end">
+          <Button onClick={() => setShowGuide(false)}>Done</Button>
+        </div>
+      </Modal>
+    </>
+  );
 };
 
 export const OfflineIndicator: React.FC = () => {

@@ -198,6 +198,42 @@ export function setActiveSchoolManifest(params: {
   };
 }
 
+/**
+ * Dynamically attaches the EDUGAP Owner / Platform Web App Manifest for signed-in owners
+ * (Platform Owner, Platform Team, or newly signed-up school owners in onboarding) and
+ * removes it on cleanup so the signed-out public landing page stays non-installable.
+ */
+export function setActivePlatformManifest(): () => void {
+  if (typeof document === 'undefined') return () => {};
+
+  const prevTitle = document.title;
+  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  const prevThemeColor = themeMeta?.getAttribute('content') || '#064e3b';
+  const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+  const prevAppleTitle = appleTitleMeta?.getAttribute('content') || 'EDUGAP';
+
+  document.querySelectorAll('link[rel="manifest"]').forEach((el) => el.remove());
+
+  const link = document.createElement('link');
+  link.rel = 'manifest';
+  link.href = '/api/public/platform-manifest';
+  link.setAttribute('data-platform-manifest', 'true');
+  document.head.appendChild(link);
+
+  if (themeMeta) themeMeta.setAttribute('content', '#064e3b');
+  if (appleTitleMeta) appleTitleMeta.setAttribute('content', 'EDUGAP');
+
+  return () => {
+    link.remove();
+    globalDeferredPrompt = null;
+    globalInstalledEventFired = false;
+    document.title = prevTitle;
+    if (themeMeta) themeMeta.setAttribute('content', prevThemeColor);
+    if (appleTitleMeta) appleTitleMeta.setAttribute('content', prevAppleTitle);
+    notifyListeners();
+  };
+}
+
 export function usePWAInstall() {
   const [, forceRender] = useState(0);
   const [isStandalone, setIsStandalone] = useState<boolean>(() => detectIsStandalone());
