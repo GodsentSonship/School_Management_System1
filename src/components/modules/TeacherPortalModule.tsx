@@ -706,24 +706,6 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
     }
   };
 
-  if (teachingStaff.length === 0 || (isLockedTeacher && !activeTeacher)) {
-    return (
-      <Card className="p-8 text-center space-y-2">
-        <UserCheck className="h-8 w-8 mx-auto text-slate-400" />
-        <h3 className="text-base font-semibold">
-          {isLockedTeacher
-            ? 'Your Staff Profile Has Not Been Assigned Yet'
-            : 'No Teaching Staff Profiles Configured Yet'}
-        </h3>
-        <p className="text-xs text-slate-500 max-w-md mx-auto">
-          {isLockedTeacher
-            ? `Signed in as ${actorEmail}. Ask your School Administrator to link your staff profile and assign your classes/subjects.`
-            : 'Register teachers in HR & Payroll, then assign them as Class Teachers or Subject Teachers in Academics to unlock their scoped Teacher Portal.'}
-        </p>
-      </Card>
-    );
-  }
-
   const accessibleStudentIds = useMemo(() => {
     const classIdSet = new Set(accessibleClasses.map((c) => c.classRoom.id));
     return new Set(students.filter((s) => classIdSet.has(s.classId)).map((s) => s.id));
@@ -751,6 +733,24 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
       (b) => !b.classId || b.classId === activeClassEntry.classRoom.id
     );
   }, [school.requiredBookList, activeClassEntry]);
+
+  if (teachingStaff.length === 0 || (isLockedTeacher && !activeTeacher)) {
+    return (
+      <Card className="p-8 text-center space-y-2">
+        <UserCheck className="h-8 w-8 mx-auto text-slate-400" />
+        <h3 className="text-base font-semibold">
+          {isLockedTeacher
+            ? 'Your Staff Profile Has Not Been Assigned Yet'
+            : 'No Teaching Staff Profiles Configured Yet'}
+        </h3>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          {isLockedTeacher
+            ? `Signed in as ${actorEmail}. Ask your School Administrator to link your staff profile and assign your classes/subjects.`
+            : 'Register teachers in HR & Payroll, then assign them as Class Teachers or Subject Teachers in Academics to unlock their scoped Teacher Portal.'}
+        </p>
+      </Card>
+    );
+  }
 
   const handleSendTeacherReply = async (item: ParentComplaint) => {
     const nextStatus = statusDrafts[item.id] ?? (item.status === 'open' ? 'resolved' : item.status);
