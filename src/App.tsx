@@ -41,6 +41,7 @@ import { SchoolWorkspace } from './components/SchoolWorkspace';
 import { StaffJoinPage } from './components/StaffJoinPage';
 import { OwnerLoginPage } from './components/OwnerLoginPage';
 import { SchoolPortalLoginPage } from './components/SchoolPortalLoginPage';
+import { PublicPayslipPage } from './components/PublicPayslipPage';
 import {
   PortalAuthModal,
   type PortalAuthSubmitOpts,
@@ -68,6 +69,12 @@ function parseSchoolSlugFromPath(): string {
 function parseOwnerLoginFromPath(): boolean {
   if (typeof window === 'undefined') return false;
   return window.location.pathname === '/owner-login' || window.location.pathname === '/owner-login/';
+}
+
+function parsePayslipTokenFromPath(): string {
+  if (typeof window === 'undefined') return '';
+  const m = window.location.pathname.match(/^\/payslip\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
 }
 
 function getUserDisplayName(sbUser: User | null): string {
@@ -156,6 +163,7 @@ export default function App() {
 
   // Routing / invite / owner portal / password recovery state
   const [joinToken, setJoinToken] = useState<string>(parseJoinTokenFromPath);
+  const [payslipToken, setPayslipToken] = useState<string>(parsePayslipTokenFromPath);
   const [schoolPortalSlug, setSchoolPortalSlug] = useState<string>(parseSchoolSlugFromPath);
   const [isOwnerRoute, setIsOwnerRoute] = useState<boolean>(parseOwnerLoginFromPath);
   const [activateAdminMode, setActivateAdminMode] = useState(false);
@@ -218,6 +226,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
       setJoinToken(parseJoinTokenFromPath());
+      setPayslipToken(parsePayslipTokenFromPath());
       setSchoolPortalSlug(parseSchoolSlugFromPath());
       setIsOwnerRoute(parseOwnerLoginFromPath());
     };
@@ -227,6 +236,11 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const payslipInPath = parsePayslipTokenFromPath();
+    if (payslipInPath) {
+      setPayslipToken(payslipInPath);
+      return;
+    }
     const tokenInPath = parseJoinTokenFromPath();
     if (tokenInPath) {
       setJoinToken(tokenInPath);
@@ -1263,9 +1277,15 @@ export default function App() {
         isSchoolExpired)
   );
 
+  const isNonTeachingBlocked = Boolean(
+    !isSuperAdmin &&
+      (activeMember?.role === 'Non-Teaching Staff' || profile?.role === 'Non-Teaching Staff')
+  );
+
   const isMemberBlocked = Boolean(
     !isSuperAdmin &&
-      (activeMember?.status === 'pending_approval' ||
+      (isNonTeachingBlocked ||
+        activeMember?.status === 'pending_approval' ||
         activeMember?.status === 'suspended' ||
         profile?.status === 'pending' ||
         profile?.status === 'suspended')
@@ -1290,6 +1310,23 @@ export default function App() {
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-300">
         Initializing EDUGAP Workspace...
       </div>
+    );
+  }
+
+  if (payslipToken) {
+    return (
+      <AppErrorBoundary>
+        <PublicPayslipPage
+          token={payslipToken}
+          onExitHome={() => {
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+            }
+            setPayslipToken('');
+            setView('landing');
+          }}
+        />
+      </AppErrorBoundary>
     );
   }
 
@@ -1658,15 +1695,17 @@ export default function App() {
               </div>
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
-                  {activeMember?.status === 'pending_approval' || profile?.status === 'pending'
-                    ? 'Account Pending School Administrator Approval'
-                    : activeMember?.status === 'suspended' || profile?.status === 'suspended'
-                      ? 'Staff / Member Account Suspended'
-                      : activeSchool.approved !== true
-                        ? 'School Registration Awaiting Platform Approval'
-                        : isSchoolExpired
-                          ? 'Your Subscription Is Expired'
-                          : 'School Workspace Suspended'}
+                  {isNonTeachingBlocked
+                    ? 'No Portal Login for Non-Teaching Staff'
+                    : activeMember?.status === 'pending_approval' || profile?.status === 'pending'
+                      ? 'Account Pending School Administrator Approval'
+                      : activeMember?.status === 'suspended' || profile?.status === 'suspended'
+                        ? 'Staff / Member Account Suspended'
+                        : activeSchool.approved !== true
+                          ? 'School Registration Awaiting Platform Approval'
+                          : isSchoolExpired
+                            ? 'Your Subscription Is Expired'
+                            : 'School Workspace Suspended'}
                 </h2>
                 <p className="text-xs text-slate-500">
                   {activeSchool.name} ({activeSchool.schoolCode}) · Signed in as {user.email}
@@ -1675,7 +1714,13 @@ export default function App() {
             </div>
 
             <div className="rounded-lg bg-slate-100 dark:bg-slate-800/70 p-4 text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
-              {activeMember?.status === 'pending_approval' || profile?.status === 'pending' ? (
+              {isNonTeachingBlocked ? (
+                <p>
+                  Non-teaching staff do not need to log in to this portal. Whenever payroll is ready,{' '}
+                  <strong>{activeSchool.name}</strong> sends a personal <strong>payslip link by SMS</strong> to your
+                  phone — simply tap that link to view and download your PDF payslip anytime.
+                </p>
+              ) : activeMember?.status === 'pending_approval' || profile?.status === 'pending' ? (
                 <p>
                   Your staff registration request has been submitted and your email is verified. For school security,
                   access to records remains locked until your School Administrator approves your account and assigns your

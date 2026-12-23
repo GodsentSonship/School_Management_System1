@@ -75,7 +75,7 @@ interface TeacherDashboardOverviewProps {
   terms: Term[];
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
-  onOpenTab: (tab: 'overview' | 'classes' | 'marks' | 'attendance' | 'timetable' | 'messages' | 'chat') => void;
+  onOpenTab: (tab: 'overview' | 'classes' | 'marks' | 'attendance' | 'timetable' | 'messages' | 'payslips' | 'chat') => void;
   onPreviewStudentReport: (student: Student) => void;
 }
 
@@ -445,6 +445,45 @@ export const TeacherDashboardOverview: React.FC<TeacherDashboardOverviewProps> =
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* Main Center Pedagogical Column */}
       <div className="xl:col-span-8 space-y-5">
+        {/* Simple Welcome Banner for Teaching Staff Right After Login */}
+        <Card className="p-4 sm:p-5 border-t-4 border-t-[#081B5E] dark:border-t-amber-400 bg-gradient-to-br from-white via-slate-50 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/30">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                Welcome to {school.name}
+              </div>
+              <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+                Welcome, {(teacher?.fullName || 'Teacher').split(' ')[0]}! Here are your assigned duties:
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {teacher?.roleTitle || 'Teacher'}
+                {teacher?.department ? ` · ${teacher.department}` : ''}
+                {accessibleClasses.length > 0 && (
+                  <>
+                    {' '}
+                    · <strong>{accessibleClasses.length}</strong> assigned{' '}
+                    {accessibleClasses.length === 1 ? 'class' : 'classes'} ({accessibleClasses.map((c) => c.classRoom.name).join(', ')})
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button size="sm" onClick={() => onOpenTab('attendance')} className="bg-[#081B5E] hover:bg-[#0f2970] dark:bg-blue-600">
+                Take Attendance
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => onOpenTab('marks')}>
+                Enter Marks
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => onOpenTab('classes')}>
+                My Classes
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => onOpenTab('payslips')}>
+                My Payslips
+              </Button>
+            </div>
+          </div>
+        </Card>
+
         {/* Clean Dashboard Header with Bold Assigned Class Name & Class/Arm Filters */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

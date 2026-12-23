@@ -3724,6 +3724,8 @@ export async function approveStaffApplication(params: {
   employeeId: string;
   inviteId?: string;
   portalLink?: string;
+  payslipLink?: string;
+  noPortalLogin?: boolean;
   smsResult: { status: SmsLog['status']; error?: string };
   emailResult?: { status: 'sent' | 'skipped' | 'failed'; error?: string };
 }> {
@@ -3740,6 +3742,8 @@ export async function approveStaffApplication(params: {
     employeeId?: string;
     inviteId?: string;
     portalLink?: string;
+    payslipLink?: string;
+    noPortalLogin?: boolean;
     sms?: { status: SmsLog['status']; detail?: string };
     email?: { status: 'sent' | 'skipped' | 'failed'; detail?: string };
     error?: string;
@@ -3751,6 +3755,8 @@ export async function approveStaffApplication(params: {
     employeeId: payload.employeeId,
     inviteId: payload.inviteId,
     portalLink: payload.portalLink,
+    payslipLink: payload.payslipLink,
+    noPortalLogin: Boolean(payload.noPortalLogin),
     smsResult: {
       status: payload.sms?.status || 'requires_credentials',
       error: payload.sms?.detail,
@@ -4475,6 +4481,99 @@ export async function fetchStaffSelfPayslips(
   return {
     employee: data.employee ?? null,
     payslips: Array.isArray(data.payslips) ? data.payslips : [],
+  };
+}
+
+export interface PublicPayslipResponse {
+  school: Partial<School> & { id: string; name: string; schoolCode: string; currency: string };
+  employee: Partial<Employee> & { id: string; fullName: string; roleTitle: string; category: 'Teaching' | 'Non-Teaching' };
+  payslips: StaffPayslipRecord[];
+}
+
+export async function fetchPublicPayslipByToken(token: string): Promise<PublicPayslipResponse> {
+  const cleanToken = encodeURIComponent(token.trim());
+  const res = await fetch(buildApiUrl(`/api/public/payslip/${cleanToken}`));
+  const payload = (await res.json().catch(() => ({}))) as Partial<PublicPayslipResponse> & { error?: string };
+  if (!res.ok || !payload.school || !payload.employee) {
+    throw new Error(payload.error || 'Could not open this payslip link.');
+  }
+  return {
+    school: payload.school,
+    employee: payload.employee,
+    payslips: Array.isArray(payload.payslips) ? payload.payslips : [],
+  };
+}
+
+export async function generateEmployeePayslipLink(params: {
+  schoolId: string;
+  employeeId: string;
+  sendSms?: boolean;
+  rotate?: boolean;
+  month?: string;
+}): Promise<{
+  payslipUrl: string;
+  rotated: boolean;
+  sms?: { status: string; detail?: string };
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(params.schoolId)}/employees/${encodeURIComponent(params.employeeId)}/payslip-link`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        sendSms: Boolean(params.sendSms),
+        rotate: Boolean(params.rotate),
+        month: params.month || '',
+      }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    payslipUrl?: string;
+    rotated?: boolean;
+    sms?: { status: string; detail?: string };
+    error?: string;
+  };
+  if (!res.ok || !payload.payslipUrl) {
+    throw new Error(payload.error || 'Unable to generate payslip link.');
+  }
+  return {
+    payslipUrl: payload.payslipUrl,
+    rotated: Boolean(payload.rotated),
+    sms: payload.sms,
+  };
+}
+
+export async function sendPayrollRunPayslipSms(params: {
+  schoolId: string;
+  runId: string;
+  includeAll?: boolean;
+}): Promise<{
+  month: string;
+  sentCount: number;
+  skippedCount: number;
+  failedCount: number;
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(params.schoolId)}/payroll-runs/${encodeURIComponent(params.runId)}/send-payslip-sms`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ includeAll: Boolean(params.includeAll) }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    month?: string;
+    sentCount?: number;
+    skippedCount?: number;
+    failedCount?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(payload.error || 'Unable to send payslip SMS links.');
+  }
+  return {
+    month: String(payload.month || ''),
+    sentCount: Number(payload.sentCount || 0),
+    skippedCount: Number(payload.skippedCount || 0),
+    failedCount: Number(payload.failedCount || 0),
   };
 }
 

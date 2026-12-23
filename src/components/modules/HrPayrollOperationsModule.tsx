@@ -21,6 +21,7 @@ import {
   PenTool,
   Plus,
   RefreshCw,
+  Send,
   Shield,
   Trash2,
   Upload,
@@ -62,6 +63,7 @@ import {
   createTenantRecord,
   deleteTeacherMaterial,
   getSchoolPaymentSettings,
+  generateEmployeePayslipLink,
   listSchoolMembers,
   listSchoolPortalInvites,
   listStaffApplications,
@@ -75,6 +77,7 @@ import {
   saveSchoolReopeningSettings,
   saveSchoolSmsSettings,
   sendMemberPasswordResetEmail,
+  sendPayrollRunPayslipSms,
   clearSchoolPwaIcons,
   syncSchoolPwaIcons,
   testSchoolPaymentSettings,
@@ -188,6 +191,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
     item: PayrollRun['items'][number];
     employee?: Employee;
   } | null>(null);
+  const [payslipBusyId, setPayslipBusyId] = useState('');
 
   // Library states
   const [libraryPageMode, setLibraryPageMode] = useState<'none' | 'add_book' | 'issue_book'>('none');
@@ -976,7 +980,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               <option value="Storekeeper">Storekeeper</option>
                               <option value="Transport Manager">Transport Manager</option>
                               <option value="Assistant Administrator">Assistant Administrator</option>
-                              <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                              <option value="Non-Teaching Staff">Non-Teaching Staff (Payslip Only · No Login)</option>
                             </Select>
                             <Button
                               size="sm"
@@ -993,14 +997,21 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                                     actorEmail,
                                   });
                                   await loadPortalSetupData();
-                                  if (res.portalLink) {
-                                    setLatestJoinLink(res.portalLink);
+                                  if (res.noPortalLogin && res.payslipLink) {
+                                    await navigator.clipboard?.writeText(res.payslipLink).catch(() => {});
+                                    setNotice(
+                                      `Added ${app.fullName} as Non-Teaching Staff (no portal login). Personal payslip link sent by SMS (${res.smsResult.status}) and copied to clipboard.`
+                                    );
+                                  } else {
+                                    if (res.portalLink) {
+                                      setLatestJoinLink(res.portalLink);
+                                    }
+                                    setNotice(
+                                      `Approved ${app.fullName} as ${selectedRole}. Login link sent — Email: ${
+                                        res.emailResult?.status || 'skipped'
+                                      }, SMS: ${res.smsResult.status}.`
+                                    );
                                   }
-                                  setNotice(
-                                    `Approved ${app.fullName} as ${selectedRole}. Personal portal link sent — Email: ${
-                                      res.emailResult?.status || 'skipped'
-                                    }, SMS: ${res.smsResult.status}.`
-                                  );
                                 } finally {
                                   setStaffAppBusyId('');
                                 }
@@ -1231,49 +1242,103 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               </Button>
                             </>
                           ) : (
-                            <span className="text-slate-500">{resolvedRole}</span>
+                            <span className="inline-flex items-center rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                              {resolvedRole === 'Non-Teaching Staff' ? 'Payslip Link Only · No Login' : resolvedRole}
+                            </span>
                           )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={async () => {
-                              try {
-                                const res = await createPortalInvite({
-                                  school,
-                                  role: resolvedRole,
-                                  targetName: emp.fullName,
-                                  targetPhone: emp.phone,
-                                  targetEmail: emp.email,
-                                  employeeId: emp.id,
-                                  createdByUid: actorUid,
-                                  sendSms: Boolean(emp.phone?.trim()),
-                                });
-                                await navigator.clipboard?.writeText(res.signupUrl).catch(() => {});
-                                setGeneratedInviteCreds({
-                                  targetName: emp.fullName,
-                                  role: resolvedRole,
-                                  email: emp.email,
-                                  signupUrl: res.signupUrl,
-                                  temporaryPassword: res.temporaryPassword,
-                                  accountStatus: res.accountStatus,
-                                  accountDetail: res.accountDetail,
-                                  source: 'hr',
-                                });
-                                await loadPortalSetupData();
-                                setNotice(
-                                  `${resolvedRole} sign-in link created for ${emp.fullName}${
-                                    res.temporaryPassword ? ' with temporary password' : ''
-                                  }${res.emailResult?.status === 'sent' ? ' · Email sent' : ''}${
-                                    res.smsResult?.status === 'delivered' ? ' · SMS sent' : ''
-                                  }.`
-                                );
-                              } catch (err) {
-                                setNotice(err instanceof Error ? err.message : 'Unable to generate staff sign-in link.');
-                              }
-                            }}
-                          >
-                            <Link2 className="h-3.5 w-3.5" /> Signup Link
-                          </Button>
+                          {resolvedRole === 'Non-Teaching Staff' ? (
+                            <>
+                              <Button
+                                size="sm"
+                                disabled={payslipBusyId === emp.id}
+                                onClick={async () => {
+                                  setPayslipBusyId(emp.id);
+                                  try {
+                                    const res = await generateEmployeePayslipLink({
+                                      schoolId: school.id,
+                                      employeeId: emp.id,
+                                      sendSms: true,
+                                    });
+                                    await navigator.clipboard?.writeText(res.payslipUrl).catch(() => {});
+                                    setNotice(
+                                      `Payslip link for ${emp.fullName} sent via SMS (${res.sms?.status || 'done'})${res.sms?.detail ? ` — ${res.sms.detail}` : ''} and copied to clipboard.`
+                                    );
+                                  } catch (err) {
+                                    setNotice(err instanceof Error ? err.message : 'Unable to send payslip SMS link.');
+                                  } finally {
+                                    setPayslipBusyId('');
+                                  }
+                                }}
+                              >
+                                <Send className="h-3.5 w-3.5" /> Send Payslip SMS
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={payslipBusyId === emp.id}
+                                onClick={async () => {
+                                  setPayslipBusyId(emp.id);
+                                  try {
+                                    const res = await generateEmployeePayslipLink({
+                                      schoolId: school.id,
+                                      employeeId: emp.id,
+                                      sendSms: false,
+                                    });
+                                    await navigator.clipboard?.writeText(res.payslipUrl).catch(() => {});
+                                    setNotice(`Copied personal payslip link for ${emp.fullName}: ${res.payslipUrl}`);
+                                  } catch (err) {
+                                    setNotice(err instanceof Error ? err.message : 'Unable to copy payslip link.');
+                                  } finally {
+                                    setPayslipBusyId('');
+                                  }
+                                }}
+                              >
+                                <Link2 className="h-3.5 w-3.5" /> Copy Payslip Link
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={async () => {
+                                try {
+                                  const res = await createPortalInvite({
+                                    school,
+                                    role: resolvedRole,
+                                    targetName: emp.fullName,
+                                    targetPhone: emp.phone,
+                                    targetEmail: emp.email,
+                                    employeeId: emp.id,
+                                    createdByUid: actorUid,
+                                    sendSms: Boolean(emp.phone?.trim()),
+                                  });
+                                  await navigator.clipboard?.writeText(res.signupUrl).catch(() => {});
+                                  setGeneratedInviteCreds({
+                                    targetName: emp.fullName,
+                                    role: resolvedRole,
+                                    email: emp.email,
+                                    signupUrl: res.signupUrl,
+                                    temporaryPassword: res.temporaryPassword,
+                                    accountStatus: res.accountStatus,
+                                    accountDetail: res.accountDetail,
+                                    source: 'hr',
+                                  });
+                                  await loadPortalSetupData();
+                                  setNotice(
+                                    `${resolvedRole} sign-in link created for ${emp.fullName}${
+                                      res.temporaryPassword ? ' with temporary password' : ''
+                                    }${res.emailResult?.status === 'sent' ? ' · Email sent' : ''}${
+                                      res.smsResult?.status === 'delivered' ? ' · SMS sent' : ''
+                                    }.`
+                                  );
+                                } catch (err) {
+                                  setNotice(err instanceof Error ? err.message : 'Unable to generate staff sign-in link.');
+                                }
+                              }}
+                            >
+                              <Link2 className="h-3.5 w-3.5" /> Signup Link
+                            </Button>
+                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3">{emp.paymentMethod}</td>
@@ -1416,9 +1481,40 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               <h3 className="text-sm font-semibold">Payroll Runs &amp; Payslips</h3>
               {payrollRuns.map((run) => (
                 <div key={run.id} className="border border-slate-200 rounded-lg p-4 dark:border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-semibold">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                     <span>Batch {run.month} · {run.staffCount} staff</span>
-                    <span className="font-mono tabular-nums">Net Total: {formatMoney(run.totalNet, school.currency)}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono tabular-nums">Net Total: {formatMoney(run.totalNet, school.currency)}</span>
+                      {run.status !== 'draft' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={payslipBusyId === run.id}
+                          onClick={async () => {
+                            setPayslipBusyId(run.id);
+                            try {
+                              const res = await sendPayrollRunPayslipSms({
+                                schoolId: school.id,
+                                runId: run.id,
+                                includeAll: false,
+                              });
+                              setNotice(
+                                `Sent ${res.sentCount} payslip SMS link${res.sentCount === 1 ? '' : 's'} to non-teaching staff for ${res.month || run.month}${
+                                  res.failedCount ? ` (${res.failedCount} failed)` : ''
+                                }${res.skippedCount ? ` · ${res.skippedCount} skipped` : ''}.`
+                              );
+                            } catch (err) {
+                              setNotice(err instanceof Error ? err.message : 'Unable to send payslip SMS links.');
+                            } finally {
+                              setPayslipBusyId('');
+                            }
+                          }}
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {payslipBusyId === run.id ? 'Sending...' : 'SMS Non-Teaching Payslips'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {run.items.map((item) => {
@@ -1555,7 +1651,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                               <option value="Librarian">Librarian</option>
                               <option value="Storekeeper">Storekeeper</option>
                               <option value="Transport Manager">Transport Manager</option>
-                              <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                              <option value="Non-Teaching Staff">Non-Teaching Staff (No Login)</option>
                             </Select>
                           </td>
                           <td className="px-4 py-2.5 capitalize font-medium">{mem.status}</td>
@@ -3597,7 +3693,9 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       <option value="Librarian">Librarian</option>
                       <option value="Storekeeper">Storekeeper</option>
                       <option value="Transport Manager">Transport Manager</option>
-                      <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                      <option value="Non-Teaching Staff" disabled>
+                        Non-Teaching Staff (Send Payslip SMS from HR &amp; Payroll — No Login)
+                      </option>
                       <option value="School Administrator">School Administrator</option>
                     </Select>
                   </div>

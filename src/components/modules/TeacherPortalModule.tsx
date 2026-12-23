@@ -987,13 +987,92 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           onSchoolUpdated={onSchoolUpdated}
         />
       ) : accessibleClasses.length === 0 ? (
-        <Card className="p-8 text-center space-y-2">
-          <GraduationCap className="h-8 w-8 mx-auto text-slate-400" />
-          <h3 className="text-base font-semibold">No Classes or Subjects Assigned to {activeTeacher?.fullName}</h3>
-          <p className="text-xs text-slate-500 max-w-lg mx-auto">
-            Assign this teacher as a Class Teacher in Academics &rarr; Classes, assign them subjects in Academics &rarr; Subjects, or update their Portal Assignments in HR &amp; Payroll.
-          </p>
-        </Card>
+        <div className="space-y-4">
+          <Card className="p-6 sm:p-7 border-t-4 border-t-[#081B5E] dark:border-t-amber-400 bg-gradient-to-br from-white via-slate-50 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/30">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-4 min-w-0">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#081B5E] text-white dark:bg-amber-400 dark:text-slate-950 font-display font-bold text-base">
+                  {getInitials(activeTeacher?.fullName || actorEmail)}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    Welcome to {school.name}
+                  </div>
+                  <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+                    Welcome, {(activeTeacher?.fullName || actorEmail).split(' ')[0]}!
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                    Your teaching account is active as{' '}
+                    <strong>{activeTeacher?.roleTitle || memberRole || 'Teacher'}</strong>
+                    {activeTeacher?.department ? ` (${activeTeacher.department})` : ''}.
+                    {headedDepartments.length > 0
+                      ? ` You head the ${headedDepartments.map((d) => d.name).join(', ')} department — you can start assigning teachers and preparing timetables right away.`
+                      : ' Your Departmental Head will assign your classes and subjects soon. Once approved, they will appear right here.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {headedDepartments.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTab('dept_teachers')}
+                    className="text-left rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50/70 p-3.5 transition-colors cursor-pointer dark:border-indigo-900 dark:bg-slate-900 dark:hover:bg-indigo-950/40"
+                  >
+                    <UserCheck className="h-4 w-4 text-[#081B5E] dark:text-amber-400 mb-1.5" />
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">Assign Teachers</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {headedDepartments.map((d) => d.name).join(', ')}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('dept_timetable')}
+                    className="text-left rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50/70 p-3.5 transition-colors cursor-pointer dark:border-indigo-900 dark:bg-slate-900 dark:hover:bg-indigo-950/40"
+                  >
+                    <CalendarDays className="h-4 w-4 text-[#081B5E] dark:text-amber-400 mb-1.5" />
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">Department Timetable</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Plan class periods</div>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setTab('payslips')}
+                className="text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/70"
+              >
+                <Receipt className="h-4 w-4 text-emerald-700 dark:text-emerald-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">My Payslips</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">View &amp; download salary slips</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('chat')}
+                className="text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/70"
+              >
+                <MessageSquare className="h-4 w-4 text-sky-700 dark:text-sky-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Staff Chat Room</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Message colleagues &amp; office</div>
+              </button>
+            </div>
+          </Card>
+
+          <Card className="p-5 flex items-start gap-3">
+            <GraduationCap className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                No Classes or Subjects Assigned Yet
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {allowTeacherSwitch
+                  ? `Assign ${activeTeacher?.fullName || 'this teacher'} in Academics → Classes, Academics → Subjects, or HR & Payroll → Assign Classes & Subjects.`
+                  : 'Once your Departmental Head assigns your class or subject and the School Administrator approves it, your attendance register, marks sheet, and timetable will show up automatically.'}
+              </p>
+            </div>
+          </Card>
+        </div>
       ) : (
         <>
           {/* Persistent Top Assigned Classes Banner & Subject-Teacher Class Switcher */}

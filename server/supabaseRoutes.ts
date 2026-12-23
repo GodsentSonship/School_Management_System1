@@ -1349,6 +1349,9 @@ export async function verifySchoolMemberAccess(
     }
     return { allowed: false };
   }
+  if (String(mem.role) === 'Non-Teaching Staff') {
+    return { allowed: false, role: 'Non-Teaching Staff' };
+  }
   return {
     allowed: true,
     role: String(mem.role),
@@ -3402,6 +3405,11 @@ export function registerSupabaseRoutes(
       if (String(inviteRow.role) === 'Platform Super Admin' || String(inviteRow.role) === 'Owner') {
         return res.status(403).json({ error: 'Invalid role on portal invitation.' });
       }
+      if (String(inviteRow.role) === 'Non-Teaching Staff') {
+        return res.status(403).json({
+          error: 'Non-teaching staff do not log in to this portal. Please use the payslip link sent to your phone by SMS to view and download your payslips.',
+        });
+      }
       if (inviteRow.status === 'revoked') {
         return res.status(409).json({ error: 'This invitation link has been revoked by your School Administrator.' });
       }
@@ -3453,6 +3461,11 @@ export function registerSupabaseRoutes(
         if (!matchesClaimedUser) {
           return res.status(409).json({
             error: 'This invitation link has already been activated by a different account. Sign in with the original email or request a new link.',
+          });
+        }
+        if (existingMember?.role === 'Non-Teaching Staff') {
+          return res.status(403).json({
+            error: 'Non-teaching staff do not log in to this portal. Please open the payslip link sent to your phone by SMS to view and download your payslips.',
           });
         }
         if (existingMember?.status === 'suspended') {
@@ -4006,6 +4019,11 @@ export function registerSupabaseRoutes(
     }
     if (role === 'Platform Super Admin' || role === 'Owner') {
       return res.status(403).json({ error: 'Owner / Platform Super Admin accounts cannot be invited via school portal invites.' });
+    }
+    if (role === 'Non-Teaching Staff' && inviteType === 'direct') {
+      return res.status(400).json({
+        error: 'Non-teaching staff cannot log in to the portal. Open HR & Payroll and click "Send Payslip SMS" to send them their personal payslip download link.',
+      });
     }
 
     const adminAllowed = await verifySchoolAdminAccess(adminClient, schoolId, user.id, isPlatformAdmin);
@@ -4758,11 +4776,23 @@ export function registerSupabaseRoutes(
         const firstName = nameParts[0] || 'Staff';
         const lastName = nameParts.slice(1).join(' ') || 'Member';
         const category =
-          finalRole === 'Teacher' || finalRole === 'Class Teacher'
-            ? 'Teaching'
-            : appData.staffCategory === 'Teaching'
+          finalRole === 'Non-Teaching Staff'
+            ? 'Non-Teaching'
+            : finalRole === 'Teacher' || finalRole === 'Class Teacher' || finalRole === 'Departmental Head'
               ? 'Teaching'
-              : 'Non-Teaching';
+              : appData.staffCategory === 'Teaching'
+                ? 'Teaching'
+                : 'Non-Teaching';
+
+        const isNonTeachingOnly = finalRole === 'Non-Teaching Staff';
+        const nowIso = new Date().toISOString();
+        const origin = getSafeOrigin(req);
+        const payslipToken = isNonTeachingOnly
+          ? `psl_${crypto.randomBytes(18).toString('hex')}`
+          : undefined;
+        const payslipLink = payslipToken
+          ? `${origin}/payslip/${encodeURIComponent(payslipToken)}`
+          : undefined;
 
         const empData = {
           id: empId,
@@ -4774,7 +4804,7 @@ export function registerSupabaseRoutes(
           lastName,
           gender: appData.gender || 'Male',
           category,
-          department: String(appData.department || appData.departmentOrSubject || 'Academics'),
+          department: String(appData.department || appData.departmentOrSubject || (isNonTeachingOnly ? 'Support Services' : 'Academics')),
           roleTitle: finalRole,
           phone: String(appRow.phone || ''),
           email: String(appRow.email || ''),
@@ -4790,6 +4820,13 @@ export function registerSupabaseRoutes(
           assignedClassIds: [],
           assignedSubjectIds: [],
           status: 'active',
+          ...(payslipToken
+            ? {
+                payslipToken,
+                payslipTokenCreatedAt: nowIso,
+                noPortalLogin: true,
+              }
+            : {}),
         };
 
         await adminClient.from('employees').insert({
@@ -4799,9 +4836,68 @@ export function registerSupabaseRoutes(
           data: empData,
         });
 
-        const origin = getSafeOrigin(req);
+        // Non-teaching staff do NOT receive portal login access — only an SMS link to view & download their payslips.
+        if (isNonTeachingOnly && payslipLink) {
+          await adminClient.from('school_members').upsert(
+            {
+              id: String(appRow.applicant_uid),
+              school_id: schoolId,
+              uid: String(appRow.applicant_uid),
+              email: String(appRow.email),
+              display_name: String(appRow.full_name),
+              phone: String(appRow.phone || ''),
+              role: 'Non-Teaching Staff',
+              employee_id: empId,
+              status: 'suspended',
+            },
+            { onConflict: 'school_id,uid' }
+          );
+
+          await adminClient
+            .from('users_profile')
+            .update({
+              role: 'Non-Teaching Staff',
+              school_id: schoolId,
+              employee_id: empId,
+              status: 'suspended',
+            })
+            .eq('uid', String(appRow.applicant_uid));
+
+          await adminClient
+            .from('staff_applications')
+            .update({
+              status: 'approved',
+              assigned_role: finalRole,
+              reviewed_by_uid: user.id,
+              reviewed_at: nowIso,
+              data: {
+                ...appData,
+                status: 'approved',
+                assignedRole: finalRole,
+                approvedRole: finalRole,
+                employeeId: empId,
+                noPortalLogin: true,
+                payslipLink,
+              },
+            })
+            .eq('id', applicationId);
+
+          const sms = await sendServerSms({
+            adminClient,
+            senderId,
+            recipient: String(appRow.phone || ''),
+            message: `EDUGAP (${schoolName}): Welcome ${appRow.full_name}! You have been added as ${finalRole}. Non-teaching staff do not need to log in. Use this link anytime to view and download your payslips: ${payslipLink}`,
+          });
+
+          return res.json({
+            employeeId: empId,
+            noPortalLogin: true,
+            payslipLink,
+            sms,
+          });
+        }
+
         const personalInviteId = `inv_${crypto.randomBytes(4).toString('hex')}`;
-        const nowIso = new Date().toISOString();
         const expiresAt = new Date(Date.now() + 365 * 86400000).toISOString();
         const schExtra = (schoolRow?.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
         const staffPortalSlug = slugifySchoolName(
@@ -4909,7 +5005,7 @@ export function registerSupabaseRoutes(
             adminClient,
             senderId,
             recipient: String(appRow.phone || ''),
-            message: `EDUGAP (${schoolName}): Hello ${appRow.full_name}, your account is APPROVED as ${finalRole}. Sign in via your portal link: ${staffPortalLink}`,
+            message: `EDUGAP (${schoolName}): Welcome ${appRow.full_name}! You have been approved as ${finalRole}. Log in here to view your welcome page and assigned duties: ${staffPortalLink}`,
           }),
           dispatchPortalLinkEmail({
             adminClient,
@@ -5011,6 +5107,12 @@ export function registerSupabaseRoutes(
       if (role === 'Platform Super Admin') {
         return res.status(403).json({ error: 'Platform Super Admin cannot be assigned at school level.' });
       }
+      const nextRole = role || String(mem.role || '');
+      if (nextRole === 'Non-Teaching Staff' && status === 'active') {
+        return res.status(400).json({
+          error: 'Non-teaching staff cannot have portal login access enabled. Send them their payslip SMS link from HR & Payroll instead.',
+        });
+      }
 
       const memUpdate: Record<string, unknown> = {};
       const userUpdate: Record<string, unknown> = {};
@@ -5018,7 +5120,10 @@ export function registerSupabaseRoutes(
         memUpdate.role = role;
         userUpdate.role = role;
       }
-      if (status === 'active' || status === 'suspended') {
+      if (nextRole === 'Non-Teaching Staff') {
+        memUpdate.status = 'suspended';
+        userUpdate.status = 'suspended';
+      } else if (status === 'active' || status === 'suspended') {
         memUpdate.status = status;
         userUpdate.status = status;
       }
@@ -8808,6 +8913,391 @@ export function registerSupabaseRoutes(
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to load staff payslips.',
+      });
+    }
+  });
+
+  // Helper: ensure an employee has an unguessable CSPRNG payslip link token (supports rotation to revoke old links)
+  async function ensureEmployeePayslipToken(
+    adminClient: SupabaseClient,
+    schoolId: string,
+    employeeId: string,
+    rotate = false
+  ): Promise<{ token: string; employee: Record<string, unknown> }> {
+    const { data: empRow, error: empErr } = await adminClient
+      .from('employees')
+      .select('id, school_id, email, data')
+      .eq('school_id', schoolId)
+      .eq('id', employeeId)
+      .maybeSingle();
+    if (empErr) throw empErr;
+    if (!empRow) throw new Error('Employee not found.');
+
+    const empData = (empRow.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+    const existingToken = typeof empData.payslipToken === 'string' ? empData.payslipToken.trim() : '';
+    const isValidExisting = /^psl_[a-f0-9]{24,64}$/.test(existingToken);
+    if (isValidExisting && !rotate) {
+      return { token: existingToken, employee: { ...empData, id: String(empRow.id), email: String(empRow.email || empData.email || '') } };
+    }
+
+    const nextToken = `psl_${crypto.randomBytes(18).toString('hex')}`;
+    const updatedData = {
+      ...empData,
+      payslipToken: nextToken,
+      payslipTokenCreatedAt: new Date().toISOString(),
+    };
+    const { error: updErr } = await adminClient
+      .from('employees')
+      .update({ data: updatedData })
+      .eq('school_id', schoolId)
+      .eq('id', employeeId);
+    if (updErr) throw updErr;
+
+    return {
+      token: nextToken,
+      employee: { ...updatedData, id: String(empRow.id), email: String(empRow.email || empData.email || '') },
+    };
+  }
+
+  async function verifyPayrollStaffSenderAccess(
+    adminClient: SupabaseClient,
+    schoolId: string,
+    uid: string,
+    isPlatformAdmin: boolean
+  ): Promise<boolean> {
+    if (isPlatformAdmin) return true;
+    const isAdmin = await verifySchoolAdminAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (isAdmin) return true;
+    const member = await verifySchoolMemberAccess(adminClient, schoolId, uid, isPlatformAdmin);
+    if (!member.allowed || !member.role) return false;
+    return (
+      member.role === 'Human Resource Manager' ||
+      SERVER_FINANCE_OFFICER_ROLES.has(member.role)
+    );
+  }
+
+  // Generate / copy / rotate / SMS a personal payslip link for any employee (especially non-teaching staff)
+  app.post('/api/schools/:schoolId/employees/:employeeId/payslip-link', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const employeeId = String(req.params.employeeId || '').trim();
+    if (!schoolId || !employeeId) {
+      return res.status(400).json({ error: 'schoolId and employeeId are required.' });
+    }
+
+    const allowed = await verifyPayrollStaffSenderAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!allowed) {
+      return res.status(403).json({
+        error: 'Only School Administrators, HR Managers, or Finance Officers may send payslip links.',
+      });
+    }
+
+    try {
+      const rotate = Boolean(req.body?.rotate);
+      const sendSms = Boolean(req.body?.sendSms);
+      const monthLabel = String(req.body?.month || '').trim();
+
+      const { data: schoolRow } = await ctx.adminClient
+        .from('schools')
+        .select('id, name, school_code, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (!schoolRow) return res.status(404).json({ error: 'School not found.' });
+
+      const { token, employee } = await ensureEmployeePayslipToken(
+        ctx.adminClient,
+        schoolId,
+        employeeId,
+        rotate
+      );
+
+      const origin = getSafeOrigin(req);
+      const payslipUrl = `${origin}/payslip/${encodeURIComponent(token)}`;
+      const schoolExtra = (schoolRow.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+      const senderId = String(schoolExtra.smsSenderId || schoolRow.school_code || 'EDUGAP');
+      const schoolName = String(schoolRow.name || 'Your School');
+      const empName = String(employee.fullName || 'Staff Member');
+      const phone = String(employee.phone || '').trim();
+
+      let sms: { status: string; detail?: string } | undefined;
+      if (sendSms) {
+        if (!phone) {
+          sms = { status: 'failed', detail: 'No phone number saved for this staff member.' };
+        } else {
+          const monthText = monthLabel ? ` for ${monthLabel}` : '';
+          sms = await sendServerSms({
+            adminClient: ctx.adminClient,
+            senderId,
+            recipient: phone,
+            message: `EDUGAP (${schoolName}): Hello ${empName}, your payslip${monthText} is ready. Open this link to view and download your PDF payslip (no login needed): ${payslipUrl}`,
+          });
+        }
+      }
+
+      return res.json({
+        ok: true,
+        payslipUrl,
+        rotated: rotate,
+        sms,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to generate payslip link.',
+      });
+    }
+  });
+
+  // Batch-send payslip SMS links for a finalized payroll run (defaults to Non-Teaching staff)
+  app.post('/api/schools/:schoolId/payroll-runs/:runId/send-payslip-sms', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const runId = String(req.params.runId || '').trim();
+    if (!schoolId || !runId) {
+      return res.status(400).json({ error: 'schoolId and runId are required.' });
+    }
+
+    const allowed = await verifyPayrollStaffSenderAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!allowed) {
+      return res.status(403).json({
+        error: 'Only School Administrators, HR Managers, or Finance Officers may send payslip SMS links.',
+      });
+    }
+
+    try {
+      const includeAll = Boolean(req.body?.includeAll);
+      const [{ data: schoolRow }, { data: runRow }, { data: empRows }] = await Promise.all([
+        ctx.adminClient.from('schools').select('id, name, school_code, data').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('payroll_runs').select('id, school_id, data').eq('school_id', schoolId).eq('id', runId).maybeSingle(),
+        ctx.adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+      ]);
+
+      if (!schoolRow) return res.status(404).json({ error: 'School not found.' });
+      if (!runRow) return res.status(404).json({ error: 'Payroll run not found.' });
+
+      const runData = (runRow.data && typeof runRow.data === 'object' ? runRow.data : {}) as Record<string, unknown>;
+      if (String(runData.status || 'approved') === 'draft') {
+        return res.status(400).json({ error: 'Draft payroll runs cannot be sent to staff. Approve the payroll run first.' });
+      }
+
+      const items = Array.isArray(runData.items) ? (runData.items as Record<string, unknown>[]) : [];
+      const monthLabel = String(runData.month || '').trim();
+      const schoolExtra = (schoolRow.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+      const senderId = String(schoolExtra.smsSenderId || schoolRow.school_code || 'EDUGAP');
+      const schoolName = String(schoolRow.name || 'Your School');
+      const origin = getSafeOrigin(req);
+
+      const empMap = new Map<string, Record<string, unknown>>();
+      (empRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        empMap.set(String(r.id), { ...d, id: String(r.id), email: String(r.email || d.email || '') });
+      });
+
+      let sentCount = 0;
+      let skippedCount = 0;
+      let failedCount = 0;
+
+      for (const item of items) {
+        const empId = String(item.employeeId || '').trim();
+        if (!empId) {
+          skippedCount += 1;
+          continue;
+        }
+        const emp = empMap.get(empId);
+        if (!emp) {
+          skippedCount += 1;
+          continue;
+        }
+        const isNonTeaching =
+          String(emp.category || '').toLowerCase() === 'non-teaching' ||
+          String(emp.roleTitle || '').toLowerCase() === 'non-teaching staff' ||
+          Boolean(emp.noPortalLogin);
+        if (!includeAll && !isNonTeaching) {
+          skippedCount += 1;
+          continue;
+        }
+        const phone = String(emp.phone || '').trim();
+        if (!phone) {
+          skippedCount += 1;
+          continue;
+        }
+
+        try {
+          const { token } = await ensureEmployeePayslipToken(ctx.adminClient, schoolId, empId, false);
+          const payslipUrl = `${origin}/payslip/${encodeURIComponent(token)}`;
+          const empName = String(emp.fullName || item.employeeName || 'Staff Member');
+          const smsRes = await sendServerSms({
+            adminClient: ctx.adminClient,
+            senderId,
+            recipient: phone,
+            message: `EDUGAP (${schoolName}): Hello ${empName}, your ${monthLabel || 'monthly'} payslip is ready. Open this link to view and download your PDF payslip: ${payslipUrl}`,
+          });
+          if (smsRes.status === 'delivered') {
+            sentCount += 1;
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        month: monthLabel,
+        sentCount,
+        skippedCount,
+        failedCount,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send payslip SMS links.',
+      });
+    }
+  });
+
+  // Public tokenized payslip viewer endpoint (no login required, strictly scoped to one employee)
+  app.get('/api/public/payslip/:token', async (req, res) => {
+    const token = String(req.params.token || '').trim();
+    if (!/^psl_[a-f0-9]{24,64}$/.test(token)) {
+      return res.status(400).json({ error: 'This payslip link is invalid.' });
+    }
+
+    try {
+      const admin = getSupabaseAdminClient();
+      if (!admin.ok || !admin.client) {
+        return res.status(503).json({ error: admin.error || 'Payslip service is temporarily unavailable.' });
+      }
+      const adminClient = admin.client;
+      const { data: empRow, error: empErr } = await adminClient
+        .from('employees')
+        .select('id, school_id, data')
+        .filter('data->>payslipToken', 'eq', token)
+        .limit(1)
+        .maybeSingle();
+      if (empErr) throw empErr;
+      if (!empRow) {
+        return res.status(404).json({
+          error: 'This payslip link was not found or has been replaced with a newer link. Please contact your school office.',
+        });
+      }
+
+      const schoolId = String(empRow.school_id || '');
+      const empData = (empRow.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+      const [{ data: schoolRow }, { data: runRows, error: runErr }] = await Promise.all([
+        adminClient
+          .from('schools')
+          .select('id, name, school_code, data')
+          .eq('id', schoolId)
+          .maybeSingle(),
+        adminClient
+          .from('payroll_runs')
+          .select('id, data, created_at')
+          .eq('school_id', schoolId),
+      ]);
+      if (runErr) throw runErr;
+      if (!schoolRow) {
+        return res.status(404).json({ error: 'School record not found for this payslip.' });
+      }
+
+      const schoolExtra = (schoolRow.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+      const safeSchool = {
+        id: String(schoolRow.id),
+        name: String(schoolRow.name || schoolExtra.name || 'School'),
+        schoolCode: String(schoolRow.school_code || schoolExtra.schoolCode || ''),
+        logoUrl: typeof schoolExtra.logoUrl === 'string' && schoolExtra.logoUrl.length <= 400000 ? schoolExtra.logoUrl : '',
+        primaryColor: String(schoolExtra.primaryColor || '#081B5E'),
+        secondaryColor: String(schoolExtra.secondaryColor || '#10B981'),
+        motto: String(schoolExtra.motto || ''),
+        address: String(schoolExtra.address || ''),
+        phone: String(schoolExtra.phone || ''),
+        email: String(schoolExtra.email || ''),
+        currency: String(schoolExtra.currency || 'GHS'),
+        portalSlug: String(schoolExtra.portalSlug || ''),
+      };
+
+      const rawAcct = String(empData.accountNumber || '').trim();
+      const maskedAcct = rawAcct.length > 4 ? `••••${rawAcct.slice(-4)}` : rawAcct;
+
+      const safeEmployee = {
+        id: String(empRow.id),
+        schoolId,
+        employeeCode: String(empData.employeeCode || empData.staffCode || ''),
+        fullName: String(empData.fullName || 'Staff Member'),
+        department: String(empData.department || ''),
+        roleTitle: String(empData.roleTitle || 'Non-Teaching Staff'),
+        category: String(empData.category || 'Non-Teaching'),
+        paymentMethod: String(empData.paymentMethod || ''),
+        bankName: String(empData.bankName || ''),
+        accountNumber: maskedAcct,
+        taxNumber: String(empData.taxNumber || empData.ssnitNumber || ''),
+      };
+
+      const targetEmpId = String(empRow.id);
+      const targetEmpName = safeEmployee.fullName.trim().toLowerCase();
+
+      const payslips: Array<{
+        runId: string;
+        month: string;
+        status: string;
+        createdAt: string;
+        item: Record<string, unknown>;
+      }> = [];
+
+      (runRows || []).forEach((row) => {
+        const d = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+        const status = String(d.status || 'approved');
+        if (status === 'draft') return;
+        const items = Array.isArray(d.items) ? (d.items as Record<string, unknown>[]) : [];
+        const matchedItem = items.find((it) => {
+          const itemEmpId = String(it.employeeId || '');
+          if (itemEmpId && itemEmpId === targetEmpId) return true;
+          if (!itemEmpId && targetEmpName && String(it.employeeName || '').trim().toLowerCase() === targetEmpName) {
+            return true;
+          }
+          return false;
+        });
+        if (!matchedItem) return;
+
+        payslips.push({
+          runId: String(row.id),
+          month: String(d.month || ''),
+          status,
+          createdAt: String(d.createdAt || row.created_at || ''),
+          item: {
+            ...matchedItem,
+            employeeCode: matchedItem.employeeCode || safeEmployee.employeeCode,
+            department: matchedItem.department || safeEmployee.department,
+            roleTitle: matchedItem.roleTitle || safeEmployee.roleTitle,
+            taxNumber: matchedItem.taxNumber || safeEmployee.taxNumber,
+          },
+        });
+      });
+
+      payslips.sort((a, b) => (b.month || '').localeCompare(a.month || ''));
+
+      return res.json({
+        ok: true,
+        school: safeSchool,
+        employee: safeEmployee,
+        payslips,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load payslip right now.',
       });
     }
   });
