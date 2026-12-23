@@ -513,6 +513,111 @@ export interface TeacherAssignmentRequest {
   reviewNote?: string;
 }
 
+export type StudentEditableFieldKey =
+  | 'firstName'
+  | 'lastName'
+  | 'gender'
+  | 'dateOfBirth'
+  | 'classArm'
+  | 'boardingStatus'
+  | 'guardianName'
+  | 'guardianRelationship'
+  | 'guardianPhone'
+  | 'guardianEmail'
+  | 'emergencyContactPhone'
+  | 'address'
+  | 'medicalNotes';
+
+export interface StudentEditRequest {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  studentCode: string;
+  studentName: string;
+  classId: string;
+  className: string;
+  department: string;
+  proposedChanges: Partial<Pick<Student, StudentEditableFieldKey>>;
+  previousValues: Partial<Record<StudentEditableFieldKey, string>>;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedByUid: string;
+  requestedByEmployeeId?: string;
+  requestedByName: string;
+  requestedByEmail: string;
+  requestedAt: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedByRole?: string;
+  reviewNote?: string;
+  reviewedAt?: string;
+}
+
+export interface WeeklyLessonPlan {
+  id: string;
+  schoolId: string;
+  teacherEmployeeId?: string;
+  teacherUid: string;
+  teacherName: string;
+  teacherEmail: string;
+  department: string;
+  classId: string;
+  className: string;
+  subjectId?: string;
+  subjectName: string;
+  weekLabel: string;
+  weekStartDate: string;
+  weekEndDate: string;
+  topic: string;
+  objectives: string;
+  activities: string;
+  resources?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  status: 'submitted' | 'approved' | 'needs_revision';
+  headmasterComment?: string;
+  reviewedByName?: string;
+  reviewedByRole?: string;
+  reviewedAt?: string;
+  submittedAt: string;
+  updatedAt?: string;
+}
+
+export type StaffQueryCategory =
+  | 'Punctuality & Attendance'
+  | 'Lesson Plan'
+  | 'Conduct'
+  | 'Academic Performance'
+  | 'Administrative'
+  | 'General';
+
+export type StaffQuerySeverity = 'normal' | 'warning' | 'urgent';
+
+export interface StaffQuery {
+  id: string;
+  schoolId: string;
+  targetEmployeeId: string;
+  targetEmployeeName: string;
+  targetEmployeeRole: string;
+  targetEmployeeEmail?: string;
+  subject: string;
+  category: StaffQueryCategory;
+  severity: StaffQuerySeverity;
+  message: string;
+  dueDate?: string;
+  status: 'open' | 'responded' | 'closed';
+  issuedByUid: string;
+  issuedByName: string;
+  issuedByRole: string;
+  issuedAt: string;
+  staffResponse?: string;
+  respondedAt?: string;
+  respondedByName?: string;
+  resolutionNote?: string;
+  closedAt?: string;
+  closedByName?: string;
+}
+
 export interface StudentReopeningRegistration {
   status: 'registered';
   termLabel?: string;
@@ -823,6 +928,11 @@ export interface AttendanceRecord {
   clockSource?: 'manual' | 'clock_timer' | 'biometric_terminal';
   deviceId?: string;
   reason?: string;
+  submitted?: boolean;
+  locked?: boolean;
+  submittedAt?: string;
+  submittedByUid?: string;
+  submittedByName?: string;
 }
 
 export interface SmsLog {

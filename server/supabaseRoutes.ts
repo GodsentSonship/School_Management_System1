@@ -6845,7 +6845,7 @@ export function registerSupabaseRoutes(
       ctx.user.id,
       ctx.isPlatformAdmin
     );
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
     if (!isAdminUser && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher or Administrator access required.' });
     }
@@ -6980,7 +6980,7 @@ export function registerSupabaseRoutes(
       ctx.user.id,
       ctx.isPlatformAdmin
     );
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
     if (!isAdminUser && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher or Administrator access required.' });
     }
@@ -7679,7 +7679,7 @@ export function registerSupabaseRoutes(
     const isAdminOrExam =
       (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
       memberAccess.role === 'Examination Officer';
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
 
     if (!isAdminOrExam && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required to upload class files.' });
@@ -7815,7 +7815,7 @@ export function registerSupabaseRoutes(
     const isAdminOrExam =
       (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
       memberAccess.role === 'Examination Officer';
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
 
     if (!isAdminOrExam && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required.' });
@@ -7977,7 +7977,7 @@ export function registerSupabaseRoutes(
     const isAdminOrExam =
       (await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
       memberAccess.role === 'Examination Officer';
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
     if (!isAdminOrExam && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher or Administrator access required.' });
     }
@@ -8362,7 +8362,7 @@ export function registerSupabaseRoutes(
     const isAdminOrExam =
       (await verifySchoolAdminAccess(ctx.adminClient, cleanSchoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
       memberAccess.role === 'Examination Officer';
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
     if (!isAdminOrExam && !isTeacherUser) {
       return res.status(403).json({ error: 'Teacher, Examination Officer, or Administrator access required.' });
     }
@@ -8493,7 +8493,7 @@ export function registerSupabaseRoutes(
     const isAdminOrExam =
       (await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin)) ||
       memberAccess.role === 'Examination Officer';
-    const isTeacherUser = ['Teacher', 'Class Teacher'].includes(memberAccess.role || '');
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
 
     if (!isAdminOrExam && !isTeacherUser) {
       return res.status(403).json({ error: 'Insufficient permissions to delete learning material.' });
@@ -8832,7 +8832,21 @@ export function registerSupabaseRoutes(
       const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
       let targetEmployee: Record<string, unknown> | undefined;
 
-      if (isAdminUser && requestedEmployeeId) {
+      if (requestedEmployeeId && !isAdminUser) {
+        const ownEmp =
+          (memberAccess.employeeId
+            ? mappedEmployees.find((e) => String(e.id) === memberAccess.employeeId)
+            : undefined) ||
+          (callerEmail
+            ? mappedEmployees.find((e) => String(e.email || '').trim().toLowerCase() === callerEmail)
+            : undefined);
+        if (!ownEmp || String(ownEmp.id) !== requestedEmployeeId) {
+          return res.status(403).json({
+            error: 'Staff members may only view and download their own payslips.',
+          });
+        }
+        targetEmployee = ownEmp;
+      } else if (isAdminUser && requestedEmployeeId) {
         targetEmployee = mappedEmployees.find((e) => String(e.id) === requestedEmployeeId);
       } else {
         targetEmployee =
@@ -8905,14 +8919,1704 @@ export function registerSupabaseRoutes(
 
       payslips.sort((a, b) => (b.month || '').localeCompare(a.month || ''));
 
+      const { payslipToken: _pt, payslipTokenCreatedAt: _ptAt, ...safeSelfEmployee } = targetEmployee;
+
       return res.json({
         ok: true,
-        employee: targetEmployee,
+        employee: safeSelfEmployee,
         payslips,
       });
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to load staff payslips.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // SUBMITTED & PERMANENTLY LOCKED STUDENT ATTENDANCE ENDPOINT
+  // =========================================================================
+  app.post('/api/schools/:schoolId/attendance/submit', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const classId = String(req.body?.classId || '').trim();
+    const date = String(req.body?.date || '').trim().slice(0, 10);
+    const session = String(req.body?.session || 'Morning').trim();
+    const rawRecords = Array.isArray(req.body?.records) ? req.body.records : [];
+
+    if (!schoolId || !classId || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: 'Valid schoolId, classId, and date (YYYY-MM-DD) are required.' });
+    }
+    if (!['Morning', 'Afternoon', 'Full Day'].includes(session)) {
+      return res.status(400).json({ error: 'Session must be Morning, Afternoon, or Full Day.' });
+    }
+    if (rawRecords.length === 0) {
+      return res.status(400).json({ error: 'Please mark attendance for at least one student before submitting.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    const isAdminUser = await verifySchoolAdminAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
+    if (!isAdminUser && !isTeacherUser) {
+      return res.status(403).json({ error: 'Only assigned teachers or administrators may submit class attendance.' });
+    }
+
+    try {
+      const [{ data: clsRow }, { data: empRows }, { data: stuRows }, { data: existingAttRows }] = await Promise.all([
+        ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId).eq('id', classId).maybeSingle(),
+        ctx.adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+        ctx.adminClient.from('students').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient
+          .from('attendance')
+          .select('id, target_id, data')
+          .eq('school_id', schoolId)
+          .eq('attendance_type', 'student'),
+      ]);
+
+      if (!clsRow) {
+        return res.status(404).json({ error: 'Selected class was not found.' });
+      }
+
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      const callerEmp = (empRows || []).find((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return (
+          (memberAccess.employeeId && String(r.id) === memberAccess.employeeId) ||
+          (callerEmail && String(r.email || d.email || '').trim().toLowerCase() === callerEmail)
+        );
+      });
+      const callerEmpId = callerEmp ? String(callerEmp.id) : '';
+      const callerEmpData = (callerEmp?.data && typeof callerEmp.data === 'object' ? callerEmp.data : {}) as Record<string, unknown>;
+      const clsData = (clsRow.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+
+      if (!isAdminUser) {
+        const assignedClassIds = Array.isArray(callerEmpData.assignedClassIds)
+          ? (callerEmpData.assignedClassIds as unknown[]).map((v) => String(v))
+          : [];
+        const classTeacherIds = Array.isArray(clsData.classTeacherIds)
+          ? (clsData.classTeacherIds as unknown[]).map((v) => String(v))
+          : [];
+        const isAssignedClassTeacher =
+          Boolean(callerEmpId) &&
+          (String(clsData.classTeacherId || '') === callerEmpId ||
+            classTeacherIds.includes(callerEmpId) ||
+            assignedClassIds.includes(classId));
+
+        if (!isAssignedClassTeacher) {
+          return res.status(403).json({
+            error: 'Only the assigned Class Teacher for this class or a School Administrator may submit its attendance register.',
+          });
+        }
+      }
+
+      // Check permanent lock: once submitted for this class + date + session, it CANNOT be modified again!
+      const matchingExisting = (existingAttRows || []).filter((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return (
+          String(d.classId || '') === classId &&
+          String(d.date || '').slice(0, 10) === date &&
+          String(d.session || '') === session
+        );
+      });
+      const alreadyLocked = matchingExisting.some((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        return Boolean(d.locked || d.submitted);
+      });
+      if (alreadyLocked) {
+        return res.status(409).json({
+          error: `Attendance for ${String(clsData.name || 'this class')} on ${date} (${session}) has already been submitted and locked. It cannot be edited again.`,
+        });
+      }
+
+      const validStudentsMap = new Map<string, string>();
+      (stuRows || []).forEach((s) => {
+        const d = (s.data && typeof s.data === 'object' ? s.data : {}) as Record<string, unknown>;
+        if (String(d.classId || '') === classId) {
+          validStudentsMap.set(
+            String(s.id),
+            `${String(d.firstName || '').trim()} ${String(d.lastName || '').trim()}`.trim() || 'Student'
+          );
+        }
+      });
+
+      const allowedStatuses = new Set(['present', 'late', 'absent', 'excused']);
+      const nowIso = new Date().toISOString();
+      const submittedByName =
+        String(callerEmpData.fullName || ctx.user.user_metadata?.displayName || ctx.user.email || 'Teacher').trim();
+
+      const cleanedRecords: Array<{
+        id: string;
+        studentId: string;
+        targetName: string;
+        status: 'present' | 'late' | 'absent' | 'excused';
+        reason?: string;
+      }> = [];
+      const seenStudentIds = new Set<string>();
+
+      for (const raw of rawRecords) {
+        const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const studentId = String(item.studentId || '').trim();
+        const status = String(item.status || '').trim() as 'present' | 'late' | 'absent' | 'excused';
+        if (!studentId || !validStudentsMap.has(studentId) || seenStudentIds.has(studentId)) continue;
+        if (!allowedStatuses.has(status)) {
+          return res.status(400).json({ error: `Invalid attendance status: ${status}` });
+        }
+        seenStudentIds.add(studentId);
+        cleanedRecords.push({
+          id: `att_${crypto.randomBytes(6).toString('hex')}`,
+          studentId,
+          targetName: validStudentsMap.get(studentId) || 'Student',
+          status,
+          ...(item.reason ? { reason: String(item.reason).trim().slice(0, 200) } : {}),
+        });
+      }
+
+      if (cleanedRecords.length === 0) {
+        return res.status(400).json({ error: 'No valid students from this class were included in the attendance submission.' });
+      }
+
+      // Remove any older unlocked drafts for the exact same class/date/session before locking the final set
+      const staleIds = matchingExisting.map((r) => String(r.id)).filter(Boolean);
+      if (staleIds.length > 0) {
+        await ctx.adminClient
+          .from('attendance')
+          .delete()
+          .eq('school_id', schoolId)
+          .in('id', staleIds);
+      }
+
+      const rowsToInsert = cleanedRecords.map((rec) => ({
+        id: rec.id,
+        school_id: schoolId,
+        target_id: rec.studentId,
+        attendance_type: 'student',
+        data: {
+          id: rec.id,
+          schoolId,
+          type: 'student',
+          targetId: rec.studentId,
+          targetName: rec.targetName,
+          classId,
+          date,
+          session,
+          status: rec.status,
+          ...(rec.reason ? { reason: rec.reason } : {}),
+          submitted: true,
+          locked: true,
+          submittedAt: nowIso,
+          submittedByUid: ctx.user.id,
+          submittedByName,
+        },
+      }));
+
+      const { error: insErr } = await ctx.adminClient.from('attendance').insert(rowsToInsert);
+      if (insErr) throw insErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'ATTENDANCE_SUBMITTED_LOCKED',
+          entity: 'attendance',
+          recordId: `${classId}:${date}:${session}`,
+          summary: `${submittedByName} submitted and locked ${session} attendance for ${String(clsData.name || classId)} on ${date} (${cleanedRecords.length} students).`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        submittedAt: nowIso,
+        submittedByName,
+        count: cleanedRecords.length,
+        records: rowsToInsert.map((r) => r.data),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit attendance register.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // SCHOOL STAFF CHAT DIRECTORY & PRIVATE DIRECT MESSAGES
+  // =========================================================================
+  async function resolveSchoolChatParticipants(
+    adminClient: SupabaseClient,
+    schoolId: string
+  ): Promise<Array<{ id: string; name: string; role: string; email: string; department: string; isAdmin: boolean; uid?: string }>> {
+    const [{ data: schoolRow }, { data: empRows }, { data: memRows }] = await Promise.all([
+      adminClient.from('schools').select('id, owner_uid, name, data').eq('id', schoolId).maybeSingle(),
+      adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+      adminClient
+        .from('school_members')
+        .select('uid, email, display_name, role, employee_id, status')
+        .eq('school_id', schoolId)
+        .eq('status', 'active'),
+    ]);
+
+    const participants: Array<{ id: string; name: string; role: string; email: string; department: string; isAdmin: boolean; uid?: string }> = [];
+    const seenIds = new Set<string>();
+    const seenEmails = new Set<string>();
+
+    const schData = (schoolRow?.data && typeof schoolRow.data === 'object' ? schoolRow.data : {}) as Record<string, unknown>;
+    if (schoolRow?.owner_uid) {
+      const ownerId = `admin:${String(schoolRow.owner_uid)}`;
+      participants.push({
+        id: ownerId,
+        name: String(schData.headteacherName || schData.proprietorName || 'School Administrator'),
+        role: 'School Administrator',
+        email: String(schData.email || ''),
+        department: 'Administration',
+        isAdmin: true,
+        uid: String(schoolRow.owner_uid),
+      });
+      seenIds.add(ownerId);
+    }
+
+    (empRows || []).forEach((r) => {
+      const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+      // Skip non-teaching staff who cannot log in to chat
+      if (String(d.roleTitle || '') === 'Non-Teaching Staff' || Boolean(d.noPortalLogin)) return;
+      const empId = String(r.id);
+      const email = String(r.email || d.email || '').trim().toLowerCase();
+      if (seenIds.has(empId)) return;
+      const matchedMem = (memRows || []).find(
+        (m) =>
+          (m.employee_id && String(m.employee_id) === empId) ||
+          (email && String(m.email || '').trim().toLowerCase() === email)
+      );
+      participants.push({
+        id: empId,
+        name: String(d.fullName || 'Staff Member'),
+        role: String(d.roleTitle || d.category || 'Teacher'),
+        email,
+        department: String(d.department || ''),
+        isAdmin: SERVER_FEE_ADMIN_ROLES.has(String(matchedMem?.role || '')),
+        uid: matchedMem?.uid ? String(matchedMem.uid) : undefined,
+      });
+      seenIds.add(empId);
+      if (email) seenEmails.add(email);
+    });
+
+    // Include active admin/staff school_members who don't have an employee row (e.g. Assistant Admin)
+    (memRows || []).forEach((m) => {
+      const role = String(m.role || '');
+      if (['Parent', 'Student', 'Non-Teaching Staff'].includes(role)) return;
+      const uid = String(m.uid || '');
+      const email = String(m.email || '').trim().toLowerCase();
+      if (schoolRow?.owner_uid && uid === String(schoolRow.owner_uid)) return;
+      if (m.employee_id && seenIds.has(String(m.employee_id))) return;
+      if (email && seenEmails.has(email)) return;
+      const memChatId = `member:${uid}`;
+      if (seenIds.has(memChatId)) return;
+      participants.push({
+        id: memChatId,
+        name: String(m.display_name || email.split('@')[0] || 'Staff Member'),
+        role: role || 'Staff',
+        email,
+        department: SERVER_FEE_ADMIN_ROLES.has(role) ? 'Administration' : 'Staff',
+        isAdmin: SERVER_FEE_ADMIN_ROLES.has(role),
+        uid,
+      });
+      seenIds.add(memChatId);
+      if (email) seenEmails.add(email);
+    });
+
+    return participants;
+  }
+
+  function resolveCallerChatParticipant(
+    participants: Array<{ id: string; name: string; role: string; email: string; department: string; isAdmin: boolean; uid?: string }>,
+    uid: string,
+    email: string,
+    employeeId?: string,
+    fallbackName?: string,
+    fallbackRole?: string
+  ) {
+    const emailLower = email.trim().toLowerCase();
+    return (
+      (employeeId ? participants.find((p) => p.id === employeeId) : undefined) ||
+      participants.find((p) => p.uid === uid) ||
+      (emailLower ? participants.find((p) => p.email && p.email.toLowerCase() === emailLower) : undefined) ||
+      participants.find((p) => p.id === `admin:${uid}`) ||
+      participants.find((p) => p.id === `member:${uid}`) || {
+        id: `member:${uid}`,
+        name: fallbackName || email.split('@')[0] || 'Staff Member',
+        role: fallbackRole || 'Staff',
+        email: emailLower,
+        department: '',
+        isAdmin: false,
+        uid,
+      }
+    );
+  }
+
+  app.get('/api/schools/:schoolId/chat/directory', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required for staff messaging.' });
+    }
+
+    try {
+      const participants = await resolveSchoolChatParticipants(ctx.adminClient, schoolId);
+      const self = resolveCallerChatParticipant(
+        participants,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+      return res.json({
+        ok: true,
+        selfId: self.id,
+        participants: participants.map(({ id, name, role, email, department, isAdmin }) => ({
+          id,
+          name,
+          role,
+          email,
+          department,
+          isAdmin,
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load staff chat directory.',
+      });
+    }
+  });
+
+  app.get('/api/schools/:schoolId/chat/messages', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required for staff messaging.' });
+    }
+
+    try {
+      const [participants, msgRes] = await Promise.all([
+        resolveSchoolChatParticipants(ctx.adminClient, schoolId),
+        ctx.adminClient
+          .from('chat_messages')
+          .select('id, sender_uid, data, created_at')
+          .eq('school_id', schoolId)
+          .order('created_at', { ascending: true }),
+      ]);
+      if (msgRes.error) throw msgRes.error;
+
+      const self = resolveCallerChatParticipant(
+        participants,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+
+      // Strict privacy: show all group messages, and ONLY direct messages where caller is sender or recipient
+      const myIds = new Set<string>([
+        self.id,
+        `member:${ctx.user.id}`,
+        `user:${ctx.user.id}`,
+        `admin:${ctx.user.id}`,
+      ]);
+      if (memberAccess.employeeId) myIds.add(memberAccess.employeeId);
+
+      const messages = (msgRes.data || [])
+        .map((row) => {
+          const d = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+          return {
+            ...d,
+            id: String(row.id),
+            schoolId,
+            senderUid: String(row.sender_uid || d.senderUid || ''),
+            createdAt: String(d.createdAt || row.created_at || ''),
+          } as Record<string, unknown>;
+        })
+        .filter((m) => {
+          if (String(m.channelType || 'group') !== 'direct') return true;
+          const sId = String(m.senderParticipantId || '');
+          const rId = String(m.recipientParticipantId || '');
+          const chId = String(m.channelId || '');
+          if (String(m.senderUid || '') === ctx.user.id) return true;
+          if (myIds.has(sId) || myIds.has(rId)) return true;
+          if (chId.startsWith('dm:')) {
+            const parts = chId.slice(3).split('__');
+            if (parts.some((p) => myIds.has(p))) return true;
+          }
+          return false;
+        });
+
+      return res.json({
+        ok: true,
+        selfId: self.id,
+        messages,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load messages.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/chat/send', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const channelType = req.body?.channelType === 'direct' ? 'direct' : 'group';
+    const rawGroupChannelId = String(req.body?.channelId || '').trim();
+    const recipientParticipantId = String(req.body?.recipientParticipantId || '').trim();
+    const text = String(req.body?.text || '').trim().slice(0, 3000);
+
+    if (!schoolId || !text) {
+      return res.status(400).json({ error: 'schoolId and message text are required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(
+      ctx.adminClient,
+      schoolId,
+      ctx.user.id,
+      ctx.isPlatformAdmin
+    );
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required to send messages.' });
+    }
+
+    try {
+      const participants = await resolveSchoolChatParticipants(ctx.adminClient, schoolId);
+      const isAdminUser = await verifySchoolAdminAccess(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        ctx.isPlatformAdmin
+      );
+      const requestedSenderId = String(req.body?.senderParticipantId || '').trim();
+      const self =
+        (isAdminUser && requestedSenderId
+          ? participants.find((p) => p.id === requestedSenderId)
+          : undefined) ||
+        resolveCallerChatParticipant(
+          participants,
+          ctx.user.id,
+          String(ctx.user.email || ''),
+          memberAccess.employeeId,
+          String(ctx.user.user_metadata?.displayName || ''),
+          memberAccess.role
+        );
+
+      let channelId = rawGroupChannelId;
+      let channelName = String(req.body?.channelName || 'Staff Chat');
+      let recipient: { id: string; name: string; role: string } | undefined;
+
+      if (channelType === 'direct') {
+        const foundRecipient = participants.find((p) => p.id === recipientParticipantId);
+        if (!foundRecipient) {
+          return res.status(404).json({ error: 'Selected recipient was not found in this school.' });
+        }
+        if (foundRecipient.id === self.id) {
+          return res.status(400).json({ error: 'Please select another person to message directly.' });
+        }
+        recipient = { id: foundRecipient.id, name: foundRecipient.name, role: foundRecipient.role };
+        channelId = `dm:${[self.id, foundRecipient.id].sort().join('__')}`;
+        channelName = `${self.name} ↔ ${foundRecipient.name}`;
+      } else {
+        const allowedGroups = new Map<string, string>([
+          ['group:all_staff', 'All Staff & Teachers Group'],
+          ['group:teachers', 'Teachers Staff Room'],
+          ['group:admin', 'Leadership & Administration'],
+        ]);
+        if (!allowedGroups.has(channelId)) {
+          channelId = 'group:all_staff';
+        }
+        channelName = allowedGroups.get(channelId) || 'All Staff & Teachers Group';
+      }
+
+      const msgId = `msg_${crypto.randomBytes(6).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const msgData = {
+        id: msgId,
+        schoolId,
+        channelType,
+        channelId,
+        channelName,
+        senderUid: ctx.user.id,
+        senderParticipantId: self.id,
+        senderName: self.name,
+        senderRole: self.role,
+        ...(recipient
+          ? {
+              recipientParticipantId: recipient.id,
+              recipientName: recipient.name,
+              recipientRole: recipient.role,
+            }
+          : {}),
+        text,
+        createdAt: nowIso,
+      };
+
+      const { error: insErr } = await ctx.adminClient.from('chat_messages').insert({
+        id: msgId,
+        school_id: schoolId,
+        sender_uid: ctx.user.id,
+        data: msgData,
+      });
+      if (insErr) throw insErr;
+
+      return res.json({ ok: true, message: msgData });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send message right now.',
+      });
+    }
+  });
+
+  app.delete('/api/schools/:schoolId/chat/messages/:messageId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const messageId = String(req.params.messageId || '').trim();
+    if (!schoolId || !messageId) {
+      return res.status(400).json({ error: 'schoolId and messageId are required.' });
+    }
+
+    try {
+      const { data: msgRow } = await ctx.adminClient
+        .from('chat_messages')
+        .select('id, sender_uid')
+        .eq('school_id', schoolId)
+        .eq('id', messageId)
+        .maybeSingle();
+      if (!msgRow) return res.status(404).json({ error: 'Message not found.' });
+
+      const isAdminUser = await verifySchoolAdminAccess(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        ctx.isPlatformAdmin
+      );
+      if (!isAdminUser && String(msgRow.sender_uid || '') !== ctx.user.id) {
+        return res.status(403).json({ error: 'You can only delete your own messages.' });
+      }
+
+      const { error: delErr } = await ctx.adminClient
+        .from('chat_messages')
+        .delete()
+        .eq('school_id', schoolId)
+        .eq('id', messageId);
+      if (delErr) throw delErr;
+
+      return res.json({ ok: true, deletedId: messageId });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete message.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // ENCRYPTED SERVER-ONLY WORKFLOW STORE HELPERS
+  // (Stored in RLS-locked gateway_secrets table so no direct client reads can leak private records)
+  // =========================================================================
+  async function readWorkflowItems<T>(adminClient: SupabaseClient, scopeId: string): Promise<T[]> {
+    const raw = await readScopeSecrets<{ itemsJson?: string }>(adminClient, scopeId);
+    if (!raw?.itemsJson || typeof raw.itemsJson !== 'string') return [];
+    try {
+      const parsed = JSON.parse(raw.itemsJson);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function writeWorkflowItems<T>(
+    adminClient: SupabaseClient,
+    scopeId: string,
+    items: T[],
+    actorEmail: string
+  ): Promise<void> {
+    await writeScopeSecrets<{ itemsJson?: string }>(
+      adminClient,
+      scopeId,
+      { itemsJson: JSON.stringify(items.slice(0, 400)) },
+      [],
+      actorEmail || 'workflow-system'
+    );
+  }
+
+  function sanitizeHttpUrlServer(raw?: unknown): string | undefined {
+    const s = String(raw || '').trim();
+    if (!s) return undefined;
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+
+  async function resolveCallerSchoolIdentity(
+    adminClient: SupabaseClient,
+    schoolId: string,
+    uid: string,
+    userEmail: string,
+    memberEmployeeId?: string,
+    fallbackDisplayName?: string,
+    fallbackRole?: string
+  ): Promise<{
+    employeeId: string;
+    fullName: string;
+    email: string;
+    role: string;
+    headedDeptNames: string[];
+    assignedClassIds: string[];
+    subjectIds: string[];
+  }> {
+    const [{ data: schRow }, { data: empRows }, { data: clsRows }, { data: subRows }, { data: ttRows }] =
+      await Promise.all([
+        adminClient.from('schools').select('id, school_type, data').eq('id', schoolId).maybeSingle(),
+        adminClient.from('employees').select('id, email, data').eq('school_id', schoolId),
+        adminClient.from('classes').select('id, data').eq('school_id', schoolId),
+        adminClient.from('subjects').select('id, data').eq('school_id', schoolId),
+        adminClient.from('timetables').select('id, data').eq('school_id', schoolId),
+      ]);
+
+    const emailLower = userEmail.trim().toLowerCase();
+    const empRow = (empRows || []).find((r) => {
+      const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+      return (
+        (memberEmployeeId && String(r.id) === memberEmployeeId) ||
+        (emailLower && String(r.email || d.email || '').trim().toLowerCase() === emailLower)
+      );
+    });
+    const empId = empRow ? String(empRow.id) : '';
+    const empData = (empRow?.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+    const schData = (schRow?.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+    const depts = Array.isArray(schData.academicDepartments)
+      ? (schData.academicDepartments as Array<Record<string, unknown>>)
+      : [];
+
+    const headedDeptNames: string[] = [];
+    depts.forEach((dept) => {
+      const deptName = normServerDept(String(dept.name || ''));
+      if (!deptName) return;
+      const headEmpId = String(dept.headEmployeeId || '');
+      const headEmail = String(dept.headEmail || '').trim().toLowerCase();
+      if ((empId && headEmpId === empId) || (emailLower && headEmail && headEmail === emailLower)) {
+        if (!headedDeptNames.some((n) => n.toLowerCase() === deptName.toLowerCase())) {
+          headedDeptNames.push(deptName);
+        }
+      }
+    });
+    if (
+      headedDeptNames.length === 0 &&
+      (fallbackRole === 'Departmental Head' || String(empData.roleTitle || '') === 'Departmental Head') &&
+      empData.department
+    ) {
+      headedDeptNames.push(normServerDept(String(empData.department)));
+    }
+    const headedSet = new Set(headedDeptNames.map((n) => n.toLowerCase()));
+
+    const assignedClassSet = new Set<string>(
+      Array.isArray(empData.assignedClassIds)
+        ? (empData.assignedClassIds as unknown[]).map((v) => String(v)).filter(Boolean)
+        : []
+    );
+    const subjectSet = new Set<string>(
+      Array.isArray(empData.subjectIds)
+        ? (empData.subjectIds as unknown[]).map((v) => String(v)).filter(Boolean)
+        : []
+    );
+
+    if (empId) {
+      (clsRows || []).forEach((cls) => {
+        const d = (cls.data && typeof cls.data === 'object' ? cls.data : {}) as Record<string, unknown>;
+        const ctIds = Array.isArray(d.classTeacherIds) ? (d.classTeacherIds as unknown[]).map(String) : [];
+        const deptName =
+          normServerDept(String(d.department || '')) ||
+          inferServerClassDept(String(d.name || ''), String(schRow?.school_type || ''));
+        if (
+          String(d.classTeacherId || '') === empId ||
+          ctIds.includes(empId) ||
+          headedSet.has(deptName.toLowerCase())
+        ) {
+          assignedClassSet.add(String(cls.id));
+        }
+      });
+
+      (ttRows || []).forEach((slot) => {
+        const d = (slot.data && typeof slot.data === 'object' ? slot.data : {}) as Record<string, unknown>;
+        if (String(d.teacherId || '') === empId && d.classId) {
+          assignedClassSet.add(String(d.classId));
+          if (d.subjectId) subjectSet.add(String(d.subjectId));
+        }
+      });
+
+      (subRows || []).forEach((sub) => {
+        const d = (sub.data && typeof sub.data === 'object' ? sub.data : {}) as Record<string, unknown>;
+        const tIds = Array.isArray(d.teacherIds) ? (d.teacherIds as unknown[]).map(String) : [];
+        if (String(d.teacherId || '') === empId || tIds.includes(empId)) {
+          subjectSet.add(String(sub.id));
+          if (Array.isArray(d.classIds)) {
+            (d.classIds as unknown[]).forEach((cid) => assignedClassSet.add(String(cid)));
+          }
+        }
+      });
+    }
+
+    return {
+      employeeId: empId,
+      fullName: String(empData.fullName || fallbackDisplayName || userEmail.split('@')[0] || 'Staff Member').trim(),
+      email: emailLower,
+      role: String(empData.roleTitle || fallbackRole || 'Staff'),
+      headedDeptNames,
+      assignedClassIds: Array.from(assignedClassSet),
+      subjectIds: Array.from(subjectSet),
+    };
+  }
+
+  // =========================================================================
+  // 1. TEACHER STUDENT RECORD EDIT REQUESTS (HOD / SCHOOL ADMIN APPROVAL)
+  // =========================================================================
+  const EDITABLE_STUDENT_FIELDS = new Set<string>([
+    'firstName',
+    'lastName',
+    'gender',
+    'dateOfBirth',
+    'classArm',
+    'boardingStatus',
+    'guardianName',
+    'guardianRelationship',
+    'guardianPhone',
+    'guardianEmail',
+    'emergencyContactPhone',
+    'address',
+    'medicalNotes',
+  ]);
+
+  app.get('/api/schools/:schoolId/student-edit-requests', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required.' });
+    }
+
+    try {
+      const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+      const allItems = await readWorkflowItems<Record<string, unknown>>(
+        ctx.adminClient,
+        `student_edits:${schoolId}`
+      );
+      if (isAdminUser) {
+        return res.json({ ok: true, requests: allItems });
+      }
+      const identity = await resolveCallerSchoolIdentity(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+      const headedSet = new Set(identity.headedDeptNames.map((n) => n.toLowerCase()));
+      const visible = allItems.filter((item) => {
+        if (String(item.requestedByUid || '') === ctx.user.id) return true;
+        if (identity.employeeId && String(item.requestedByEmployeeId || '') === identity.employeeId) return true;
+        if (headedSet.size > 0 && headedSet.has(normServerDept(String(item.department || '')).toLowerCase())) {
+          return true;
+        }
+        return false;
+      });
+      return res.json({ ok: true, requests: visible });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load student edit requests.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/student-edit-requests', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const studentId = String(req.body?.studentId || '').trim();
+    const rawChanges = (req.body?.proposedChanges && typeof req.body.proposedChanges === 'object'
+      ? req.body.proposedChanges
+      : {}) as Record<string, unknown>;
+    const reason = String(req.body?.reason || '').trim().slice(0, 500);
+
+    if (!schoolId || !studentId) {
+      return res.status(400).json({ error: 'schoolId and studentId are required.' });
+    }
+    if (!reason) {
+      return res.status(400).json({ error: 'Please explain why this student record should be updated.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+    const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
+    if (!isAdminUser && !isTeacherUser) {
+      return res.status(403).json({ error: 'Only assigned teachers, HODs, or administrators may submit student edit requests.' });
+    }
+
+    try {
+      const [{ data: stuRow }, { data: schRow }] = await Promise.all([
+        ctx.adminClient.from('students').select('id, data').eq('school_id', schoolId).eq('id', studentId).maybeSingle(),
+        ctx.adminClient.from('schools').select('school_type').eq('id', schoolId).maybeSingle(),
+      ]);
+      if (!stuRow) return res.status(404).json({ error: 'Student not found in this school.' });
+
+      const stuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+      const classId = String(stuData.classId || '');
+      const { data: clsRow } = classId
+        ? await ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId).eq('id', classId).maybeSingle()
+        : { data: null };
+      const clsData = (clsRow?.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      const className = String(clsData.name || 'Class');
+      const department =
+        normServerDept(String(clsData.department || '')) ||
+        inferServerClassDept(className, String(schRow?.school_type || '')) ||
+        'General Studies';
+
+      const identity = await resolveCallerSchoolIdentity(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+
+      if (!isAdminUser && !identity.assignedClassIds.includes(classId)) {
+        return res.status(403).json({
+          error: 'You can only request record edits for students in your assigned classes.',
+        });
+      }
+
+      const proposedChanges: Record<string, string> = {};
+      const previousValues: Record<string, string> = {};
+      for (const [key, rawVal] of Object.entries(rawChanges)) {
+        if (!EDITABLE_STUDENT_FIELDS.has(key)) continue;
+        const nextVal = String(rawVal ?? '').trim().slice(0, key === 'medicalNotes' || key === 'address' ? 400 : 160);
+        const prevVal = String(stuData[key] ?? '').trim();
+        if (nextVal !== prevVal) {
+          if (key === 'gender' && nextVal !== 'Male' && nextVal !== 'Female') {
+            return res.status(400).json({ error: 'Gender must be Male or Female.' });
+          }
+          if (key === 'boardingStatus' && nextVal !== 'Day' && nextVal !== 'Boarding') {
+            return res.status(400).json({ error: 'Boarding status must be Day or Boarding.' });
+          }
+          if (key === 'dateOfBirth' && nextVal && !/^\d{4}-\d{2}-\d{2}$/.test(nextVal)) {
+            return res.status(400).json({ error: 'Date of birth must be YYYY-MM-DD.' });
+          }
+          proposedChanges[key] = nextVal;
+          previousValues[key] = prevVal;
+        }
+      }
+
+      if (Object.keys(proposedChanges).length === 0) {
+        return res.status(400).json({ error: 'No changes were detected compared to the current student record.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const newRequest = {
+        id: genId('ser'),
+        schoolId,
+        studentId,
+        studentCode: String(stuData.studentIdCode || ''),
+        studentName: `${String(stuData.firstName || '').trim()} ${String(stuData.lastName || '').trim()}`.trim() || 'Student',
+        classId,
+        className,
+        department,
+        proposedChanges,
+        previousValues,
+        reason,
+        status: 'pending' as const,
+        requestedByUid: ctx.user.id,
+        requestedByEmployeeId: identity.employeeId || undefined,
+        requestedByName: identity.fullName,
+        requestedByEmail: identity.email,
+        requestedAt: nowIso,
+      };
+
+      const existing = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `student_edits:${schoolId}`);
+      await writeWorkflowItems(ctx.adminClient, `student_edits:${schoolId}`, [newRequest, ...existing], ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STUDENT_EDIT_REQUESTED',
+          entity: 'students',
+          recordId: studentId,
+          summary: `${identity.fullName} requested student record edit for ${newRequest.studentName} (${Object.keys(proposedChanges).join(', ')}).`,
+        },
+      });
+
+      return res.json({ ok: true, request: newRequest });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit student edit request.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/student-edit-requests/:requestId/review', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const requestId = String(req.params.requestId || '').trim();
+    const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : '';
+    const reviewNote = String(req.body?.reviewNote || '').trim().slice(0, 400);
+
+    if (!schoolId || !requestId || !decision) {
+      return res.status(400).json({ error: 'schoolId, requestId, and decision (approve/reject) are required.' });
+    }
+
+    try {
+      const items = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `student_edits:${schoolId}`);
+      const targetIdx = items.findIndex((x) => String(x.id || '') === requestId);
+      if (targetIdx === -1) return res.status(404).json({ error: 'Student edit request not found.' });
+
+      const target = items[targetIdx];
+      if (String(target.status || '') !== 'pending') {
+        return res.status(409).json({ error: 'This student edit request has already been reviewed.' });
+      }
+
+      const perm = await verifyDepartmentHeadOrAdmin({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: String(ctx.user.email || ''),
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: normServerDept(String(target.department || 'General Studies')),
+      });
+      if (!perm.allowed) {
+        return res.status(403).json({
+          error: `Only the Head of Department for ${String(target.department || 'this department')} or a School Administrator can approve or reject this student record change.`,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedStudent: Record<string, unknown> | undefined;
+      if (decision === 'approve') {
+        const studentId = String(target.studentId || '');
+        const { data: stuRow } = await ctx.adminClient
+          .from('students')
+          .select('id, data')
+          .eq('school_id', schoolId)
+          .eq('id', studentId)
+          .maybeSingle();
+        if (!stuRow) return res.status(404).json({ error: 'Student record no longer exists.' });
+
+        const prevStuData = (stuRow.data && typeof stuRow.data === 'object' ? stuRow.data : {}) as Record<string, unknown>;
+        const changes = (target.proposedChanges && typeof target.proposedChanges === 'object'
+          ? target.proposedChanges
+          : {}) as Record<string, unknown>;
+        const safeUpdates: Record<string, string> = {};
+        for (const [k, v] of Object.entries(changes)) {
+          if (EDITABLE_STUDENT_FIELDS.has(k)) {
+            safeUpdates[k] = String(v ?? '').trim();
+          }
+        }
+        const nextStuData: Record<string, unknown> = { ...prevStuData, ...safeUpdates, id: studentId, schoolId };
+        const fullName = `${String(nextStuData.firstName || '').trim()} ${String(nextStuData.lastName || '').trim()}`.trim();
+        const { error: stuUpdErr } = await ctx.adminClient
+          .from('students')
+          .update({
+            data: nextStuData,
+            ...(fullName ? { full_name: fullName } : {}),
+            updated_at: nowIso,
+          })
+          .eq('school_id', schoolId)
+          .eq('id', studentId);
+        if (stuUpdErr) throw stuUpdErr;
+        updatedStudent = nextStuData;
+      }
+
+      const reviewedRole = perm.isAdmin ? 'School Administrator' : 'Departmental Head';
+      const reviewedName = perm.displayName || String(ctx.user.user_metadata?.displayName || ctx.user.email || reviewedRole);
+      const updatedReq = {
+        ...target,
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        reviewedByUid: ctx.user.id,
+        reviewedByName: reviewedName,
+        reviewedByRole: reviewedRole,
+        reviewNote: reviewNote || undefined,
+        reviewedAt: nowIso,
+      };
+      const nextItems = [...items];
+      nextItems[targetIdx] = updatedReq;
+      await writeWorkflowItems(ctx.adminClient, `student_edits:${schoolId}`, nextItems, ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: decision === 'approve' ? 'STUDENT_EDIT_APPROVED' : 'STUDENT_EDIT_REJECTED',
+          entity: 'students',
+          recordId: String(target.studentId || ''),
+          summary: `${reviewedName} (${reviewedRole}) ${decision === 'approve' ? 'approved & applied' : 'rejected'} student edit request for ${String(target.studentName || 'Student')}.`,
+        },
+      });
+
+      return res.json({ ok: true, request: updatedReq, updatedStudent });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to review student edit request.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // 2. WEEKLY LESSON PLANS (TEACHERS SUBMIT -> HEADMASTER / ADMIN REVIEWS)
+  // =========================================================================
+  app.get('/api/schools/:schoolId/lesson-plans', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required.' });
+    }
+
+    try {
+      const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+      const allPlans = await readWorkflowItems<Record<string, unknown>>(
+        ctx.adminClient,
+        `lesson_plans:${schoolId}`
+      );
+      if (isAdminUser) {
+        return res.json({ ok: true, plans: allPlans });
+      }
+      const identity = await resolveCallerSchoolIdentity(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+      const headedSet = new Set(identity.headedDeptNames.map((n) => n.toLowerCase()));
+      const visible = allPlans.filter((p) => {
+        if (String(p.teacherUid || '') === ctx.user.id) return true;
+        if (identity.employeeId && String(p.teacherEmployeeId || '') === identity.employeeId) return true;
+        if (headedSet.size > 0 && headedSet.has(normServerDept(String(p.department || '')).toLowerCase())) {
+          return true;
+        }
+        return false;
+      });
+      return res.json({ ok: true, plans: visible });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load weekly lesson plans.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/lesson-plans', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const classId = String(req.body?.classId || '').trim();
+    const subjectId = String(req.body?.subjectId || '').trim();
+    const weekLabel = String(req.body?.weekLabel || '').trim().slice(0, 60);
+    const weekStartDate = String(req.body?.weekStartDate || '').trim().slice(0, 10);
+    const weekEndDate = String(req.body?.weekEndDate || weekStartDate).trim().slice(0, 10);
+    const topic = String(req.body?.topic || '').trim().slice(0, 200);
+    const objectives = String(req.body?.objectives || '').trim().slice(0, 2000);
+    const activities = String(req.body?.activities || '').trim().slice(0, 2500);
+    const resources = String(req.body?.resources || '').trim().slice(0, 600);
+    const attachmentUrl = sanitizeHttpUrlServer(req.body?.attachmentUrl);
+    const attachmentName = String(req.body?.attachmentName || '').trim().slice(0, 180);
+    const existingPlanId = String(req.body?.planId || '').trim();
+
+    if (!schoolId || !classId || !weekLabel || !weekStartDate || !topic || !objectives) {
+      return res.status(400).json({
+        error: 'Class, week label, week start date, topic, and learning objectives are required.',
+      });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStartDate)) {
+      return res.status(400).json({ error: 'Week start date must be in YYYY-MM-DD format.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+    const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    const isTeacherUser = ['Teacher', 'Class Teacher', 'Departmental Head'].includes(memberAccess.role || '');
+    if (!isAdminUser && !isTeacherUser) {
+      return res.status(403).json({ error: 'Only teaching staff may submit weekly lesson plans.' });
+    }
+
+    try {
+      const [{ data: clsRow }, { data: subRow }, { data: schRow }] = await Promise.all([
+        ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId).eq('id', classId).maybeSingle(),
+        subjectId
+          ? ctx.adminClient.from('subjects').select('id, data').eq('school_id', schoolId).eq('id', subjectId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        ctx.adminClient.from('schools').select('school_type').eq('id', schoolId).maybeSingle(),
+      ]);
+      if (!clsRow) return res.status(404).json({ error: 'Selected class was not found.' });
+
+      const clsData = (clsRow.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      const subData = (subRow?.data && typeof subRow.data === 'object' ? subRow.data : {}) as Record<string, unknown>;
+      const className = String(clsData.name || 'Class');
+      const subjectName = String(req.body?.subjectName || subData.name || 'General').trim().slice(0, 120);
+      const department =
+        normServerDept(String(clsData.department || '')) ||
+        inferServerClassDept(className, String(schRow?.school_type || '')) ||
+        'General Studies';
+
+      const identity = await resolveCallerSchoolIdentity(
+        ctx.adminClient,
+        schoolId,
+        ctx.user.id,
+        String(ctx.user.email || ''),
+        memberAccess.employeeId,
+        String(ctx.user.user_metadata?.displayName || ''),
+        memberAccess.role
+      );
+
+      if (!isAdminUser && !identity.assignedClassIds.includes(classId)) {
+        return res.status(403).json({
+          error: 'You can only submit weekly lesson plans for your assigned classes.',
+        });
+      }
+
+      const existingPlans = await readWorkflowItems<Record<string, unknown>>(
+        ctx.adminClient,
+        `lesson_plans:${schoolId}`
+      );
+      const nowIso = new Date().toISOString();
+
+      if (existingPlanId) {
+        const idx = existingPlans.findIndex((p) => String(p.id || '') === existingPlanId);
+        if (idx === -1) return res.status(404).json({ error: 'Lesson plan not found.' });
+        const prev = existingPlans[idx];
+        if (!isAdminUser && String(prev.teacherUid || '') !== ctx.user.id) {
+          return res.status(403).json({ error: 'You can only update your own lesson plan.' });
+        }
+        const updatedPlan = {
+          ...prev,
+          classId,
+          className,
+          department,
+          subjectId: subjectId || undefined,
+          subjectName,
+          weekLabel,
+          weekStartDate,
+          weekEndDate,
+          topic,
+          objectives,
+          activities,
+          resources: resources || undefined,
+          ...(attachmentUrl ? { attachmentUrl, attachmentName: attachmentName || 'Lesson Plan File' } : {}),
+          status: 'submitted' as const,
+          updatedAt: nowIso,
+        };
+        const nextPlans = [...existingPlans];
+        nextPlans[idx] = updatedPlan;
+        await writeWorkflowItems(ctx.adminClient, `lesson_plans:${schoolId}`, nextPlans, ctx.user.email || '');
+        return res.json({ ok: true, plan: updatedPlan });
+      }
+
+      const newPlan = {
+        id: genId('lpn'),
+        schoolId,
+        teacherEmployeeId: identity.employeeId || undefined,
+        teacherUid: ctx.user.id,
+        teacherName: identity.fullName,
+        teacherEmail: identity.email,
+        department,
+        classId,
+        className,
+        subjectId: subjectId || undefined,
+        subjectName,
+        weekLabel,
+        weekStartDate,
+        weekEndDate,
+        topic,
+        objectives,
+        activities,
+        resources: resources || undefined,
+        attachmentUrl,
+        attachmentName: attachmentUrl ? attachmentName || 'Lesson Plan File' : undefined,
+        status: 'submitted' as const,
+        submittedAt: nowIso,
+      };
+
+      await writeWorkflowItems(ctx.adminClient, `lesson_plans:${schoolId}`, [newPlan, ...existingPlans], ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'LESSON_PLAN_SUBMITTED',
+          entity: 'lesson_plans',
+          recordId: newPlan.id,
+          summary: `${identity.fullName} submitted ${weekLabel} lesson plan for ${className} (${subjectName}): ${topic}`,
+        },
+      });
+
+      return res.json({ ok: true, plan: newPlan });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit weekly lesson plan.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/lesson-plans/:planId/review', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const planId = String(req.params.planId || '').trim();
+    const status =
+      req.body?.status === 'approved'
+        ? 'approved'
+        : req.body?.status === 'needs_revision'
+          ? 'needs_revision'
+          : '';
+    const headmasterComment = String(req.body?.headmasterComment || '').trim().slice(0, 800);
+
+    if (!schoolId || !planId || !status) {
+      return res.status(400).json({ error: 'schoolId, planId, and status (approved or needs_revision) are required.' });
+    }
+
+    try {
+      const plans = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `lesson_plans:${schoolId}`);
+      const idx = plans.findIndex((p) => String(p.id || '') === planId);
+      if (idx === -1) return res.status(404).json({ error: 'Lesson plan not found.' });
+      const target = plans[idx];
+
+      const perm = await verifyDepartmentHeadOrAdmin({
+        adminClient: ctx.adminClient,
+        schoolId,
+        uid: ctx.user.id,
+        userEmail: String(ctx.user.email || ''),
+        isPlatformAdmin: ctx.isPlatformAdmin,
+        targetDepartment: normServerDept(String(target.department || 'General Studies')),
+      });
+      if (!perm.allowed) {
+        return res.status(403).json({
+          error: 'Only the Headmaster / School Administrator (or assigned Departmental Head) can review lesson plans.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const reviewedRole = perm.isAdmin ? 'Headmaster / Administrator' : 'Departmental Head';
+      const reviewedName = perm.displayName || String(ctx.user.user_metadata?.displayName || ctx.user.email || reviewedRole);
+      const updatedPlan = {
+        ...target,
+        status,
+        headmasterComment: headmasterComment || undefined,
+        reviewedByName: reviewedName,
+        reviewedByRole: reviewedRole,
+        reviewedAt: nowIso,
+      };
+      const nextPlans = [...plans];
+      nextPlans[idx] = updatedPlan;
+      await writeWorkflowItems(ctx.adminClient, `lesson_plans:${schoolId}`, nextPlans, ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'LESSON_PLAN_REVIEWED',
+          entity: 'lesson_plans',
+          recordId: planId,
+          summary: `${reviewedName} marked ${String(target.teacherName || 'Teacher')}'s ${String(target.weekLabel || '')} lesson plan as ${status}.`,
+        },
+      });
+
+      return res.json({ ok: true, plan: updatedPlan });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to review lesson plan.',
+      });
+    }
+  });
+
+  app.delete('/api/schools/:schoolId/lesson-plans/:planId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const planId = String(req.params.planId || '').trim();
+    if (!schoolId || !planId) {
+      return res.status(400).json({ error: 'schoolId and planId are required.' });
+    }
+
+    try {
+      const plans = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `lesson_plans:${schoolId}`);
+      const target = plans.find((p) => String(p.id || '') === planId);
+      if (!target) return res.status(404).json({ error: 'Lesson plan not found.' });
+
+      const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+      const isOwner = String(target.teacherUid || '') === ctx.user.id;
+      if (!isAdminUser && !isOwner) {
+        return res.status(403).json({ error: 'You can only remove your own lesson plans.' });
+      }
+      if (!isAdminUser && String(target.status || '') === 'approved') {
+        return res.status(409).json({ error: 'Approved lesson plans cannot be deleted by teachers.' });
+      }
+
+      const nextPlans = plans.filter((p) => String(p.id || '') !== planId);
+      await writeWorkflowItems(ctx.adminClient, `lesson_plans:${schoolId}`, nextPlans, ctx.user.email || '');
+      return res.json({ ok: true, deletedId: planId });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete lesson plan.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // 3. HEADMASTER / ADMIN STAFF QUERIES & STAFF RESPONSES
+  // =========================================================================
+  const ALLOWED_QUERY_CATEGORIES = new Set([
+    'Punctuality & Attendance',
+    'Lesson Plan',
+    'Conduct',
+    'Academic Performance',
+    'Administrative',
+    'General',
+  ]);
+
+  app.get('/api/schools/:schoolId/staff-queries', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed || ['Parent', 'Student'].includes(memberAccess.role || '')) {
+      return res.status(403).json({ error: 'Active school staff access is required.' });
+    }
+
+    try {
+      const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+      const allQueries = await readWorkflowItems<Record<string, unknown>>(
+        ctx.adminClient,
+        `staff_queries:${schoolId}`
+      );
+      if (isAdminUser) {
+        return res.json({ ok: true, queries: allQueries });
+      }
+
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      const { data: empRows } = await ctx.adminClient
+        .from('employees')
+        .select('id, email, data')
+        .eq('school_id', schoolId);
+      const matchedEmpIds = new Set<string>();
+      if (memberAccess.employeeId) matchedEmpIds.add(memberAccess.employeeId);
+      (empRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        if (callerEmail && String(r.email || d.email || '').trim().toLowerCase() === callerEmail) {
+          matchedEmpIds.add(String(r.id));
+        }
+      });
+
+      const mine = allQueries.filter((q) => {
+        if (matchedEmpIds.has(String(q.targetEmployeeId || ''))) return true;
+        if (callerEmail && String(q.targetEmployeeEmail || '').trim().toLowerCase() === callerEmail) return true;
+        return false;
+      });
+      return res.json({ ok: true, queries: mine });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load staff queries.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/staff-queries', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const targetEmployeeId = String(req.body?.targetEmployeeId || '').trim();
+    const subject = String(req.body?.subject || '').trim().slice(0, 180);
+    const rawCat = String(req.body?.category || 'General').trim();
+    const category = ALLOWED_QUERY_CATEGORIES.has(rawCat) ? rawCat : 'General';
+    const severity =
+      req.body?.severity === 'urgent'
+        ? 'urgent'
+        : req.body?.severity === 'warning'
+          ? 'warning'
+          : 'normal';
+    const message = String(req.body?.message || '').trim().slice(0, 2500);
+    const dueDate = String(req.body?.dueDate || '').trim().slice(0, 10);
+
+    if (!schoolId || !targetEmployeeId || !subject || !message) {
+      return res.status(400).json({ error: 'Staff recipient, subject, and query message are required.' });
+    }
+    if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      return res.status(400).json({ error: 'Response due date must be YYYY-MM-DD.' });
+    }
+
+    const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!isAdminUser) {
+      return res.status(403).json({
+        error: 'Only the Headmaster or School Administrator can issue a formal query to staff.',
+      });
+    }
+
+    try {
+      const [{ data: empRow }, { data: schRow }] = await Promise.all([
+        ctx.adminClient.from('employees').select('id, email, data').eq('school_id', schoolId).eq('id', targetEmployeeId).maybeSingle(),
+        ctx.adminClient.from('schools').select('data').eq('id', schoolId).maybeSingle(),
+      ]);
+      if (!empRow) return res.status(404).json({ error: 'Selected staff member was not found in this school.' });
+
+      const empData = (empRow.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
+      const schData = (schRow?.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      const issuedByName = String(
+        ctx.user.user_metadata?.displayName || schData.headteacherName || schData.proprietorName || ctx.user.email || 'Headmaster'
+      ).trim();
+
+      const newQuery = {
+        id: genId('qry'),
+        schoolId,
+        targetEmployeeId: String(empRow.id),
+        targetEmployeeName: String(empData.fullName || 'Staff Member'),
+        targetEmployeeRole: String(empData.roleTitle || empData.category || 'Staff'),
+        targetEmployeeEmail: String(empRow.email || empData.email || '').trim().toLowerCase() || undefined,
+        subject,
+        category,
+        severity,
+        message,
+        dueDate: dueDate || undefined,
+        status: 'open' as const,
+        issuedByUid: ctx.user.id,
+        issuedByName,
+        issuedByRole: 'Headmaster / Administrator',
+        issuedAt: nowIso,
+      };
+
+      const existing = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `staff_queries:${schoolId}`);
+      await writeWorkflowItems(ctx.adminClient, `staff_queries:${schoolId}`, [newQuery, ...existing], ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STAFF_QUERY_ISSUED',
+          entity: 'employees',
+          recordId: targetEmployeeId,
+          summary: `${issuedByName} issued a formal query to ${newQuery.targetEmployeeName}: "${subject}"`,
+        },
+      });
+
+      return res.json({ ok: true, query: newQuery });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send staff query.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/staff-queries/:queryId/respond', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const queryId = String(req.params.queryId || '').trim();
+    const staffResponse = String(req.body?.staffResponse || '').trim().slice(0, 3000);
+
+    if (!schoolId || !queryId || !staffResponse) {
+      return res.status(400).json({ error: 'Your written response is required.' });
+    }
+
+    const memberAccess = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!memberAccess.allowed) {
+      return res.status(403).json({ error: 'Active school membership is required.' });
+    }
+
+    try {
+      const queries = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `staff_queries:${schoolId}`);
+      const idx = queries.findIndex((q) => String(q.id || '') === queryId);
+      if (idx === -1) return res.status(404).json({ error: 'Query not found.' });
+      const target = queries[idx];
+
+      if (String(target.status || '') === 'closed') {
+        return res.status(409).json({ error: 'This query has already been closed and can no longer be edited.' });
+      }
+
+      const callerEmail = String(ctx.user.email || '').trim().toLowerCase();
+      const { data: empRows } = await ctx.adminClient
+        .from('employees')
+        .select('id, email, data')
+        .eq('school_id', schoolId);
+      const matchedEmpIds = new Set<string>();
+      if (memberAccess.employeeId) matchedEmpIds.add(memberAccess.employeeId);
+      let responderName = String(ctx.user.user_metadata?.displayName || callerEmail || 'Staff Member');
+      (empRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        const empEmail = String(r.email || d.email || '').trim().toLowerCase();
+        if (
+          (memberAccess.employeeId && String(r.id) === memberAccess.employeeId) ||
+          (callerEmail && empEmail === callerEmail)
+        ) {
+          matchedEmpIds.add(String(r.id));
+          if (d.fullName) responderName = String(d.fullName);
+        }
+      });
+
+      const isTargetStaff =
+        matchedEmpIds.has(String(target.targetEmployeeId || '')) ||
+        (callerEmail && String(target.targetEmployeeEmail || '').trim().toLowerCase() === callerEmail);
+      if (!isTargetStaff) {
+        return res.status(403).json({ error: 'Only the staff member who received this query may submit a response.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedQuery = {
+        ...target,
+        staffResponse,
+        respondedAt: nowIso,
+        respondedByName: responderName,
+        status: 'responded' as const,
+      };
+      const nextQueries = [...queries];
+      nextQueries[idx] = updatedQuery;
+      await writeWorkflowItems(ctx.adminClient, `staff_queries:${schoolId}`, nextQueries, ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STAFF_QUERY_RESPONDED',
+          entity: 'employees',
+          recordId: String(target.targetEmployeeId || ''),
+          summary: `${responderName} responded to Headmaster query: "${String(target.subject || '')}"`,
+        },
+      });
+
+      return res.json({ ok: true, query: updatedQuery });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit response to query.',
+      });
+    }
+  });
+
+  app.post('/api/schools/:schoolId/staff-queries/:queryId/close', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    const schoolId = String(req.params.schoolId || '').trim();
+    const queryId = String(req.params.queryId || '').trim();
+    const resolutionNote = String(req.body?.resolutionNote || '').trim().slice(0, 800);
+
+    const isAdminUser = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
+    if (!isAdminUser) {
+      return res.status(403).json({ error: 'Only the Headmaster or School Administrator can close a staff query.' });
+    }
+
+    try {
+      const queries = await readWorkflowItems<Record<string, unknown>>(ctx.adminClient, `staff_queries:${schoolId}`);
+      const idx = queries.findIndex((q) => String(q.id || '') === queryId);
+      if (idx === -1) return res.status(404).json({ error: 'Query not found.' });
+      const target = queries[idx];
+      const nowIso = new Date().toISOString();
+      const closedByName = String(ctx.user.user_metadata?.displayName || ctx.user.email || 'Headmaster').trim();
+
+      const updatedQuery = {
+        ...target,
+        status: 'closed' as const,
+        resolutionNote: resolutionNote || undefined,
+        closedAt: nowIso,
+        closedByName,
+      };
+      const nextQueries = [...queries];
+      nextQueries[idx] = updatedQuery;
+      await writeWorkflowItems(ctx.adminClient, `staff_queries:${schoolId}`, nextQueries, ctx.user.email || '');
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'STAFF_QUERY_CLOSED',
+          entity: 'employees',
+          recordId: String(target.targetEmployeeId || ''),
+          summary: `${closedByName} closed staff query "${String(target.subject || '')}" for ${String(target.targetEmployeeName || 'Staff')}.`,
+        },
+      });
+
+      return res.json({ ok: true, query: updatedQuery });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to close staff query.',
       });
     }
   });

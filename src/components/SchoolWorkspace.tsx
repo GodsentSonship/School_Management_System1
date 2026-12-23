@@ -14,6 +14,7 @@ import {
   Clock,
   CreditCard,
   FileSpreadsheet,
+  FileWarning,
   GraduationCap,
   HeartPulse,
   Home,
@@ -121,6 +122,7 @@ import { AccountantDashboard } from './dashboards/AccountantDashboard';
 import { AdminDashboardOverview, handleAdminCompleteActivation } from './dashboards/AdminDashboardOverview';
 import { HrDashboard } from './dashboards/HrDashboard';
 import { StaffPayslipsModule } from './modules/StaffPayslipsModule';
+import { HeadmasterDeskModule, StaffQueriesPanel } from './modules/HeadmasterWorkflowsModule';
 import { PopulateClassesSubjectsModal } from './academics/PopulateClassesSubjectsModal';
 
 type NavKey =
@@ -149,8 +151,13 @@ type NavKey =
   | 'teacher_materials'
   | 'teacher_dept_timetable'
   | 'teacher_dept_teachers'
+  | 'teacher_lesson_plans'
+  | 'teacher_student_edits'
+  | 'teacher_queries'
   | 'teacher_messages'
   | 'teacher_payslips'
+  | 'headmaster_desk'
+  | 'my_queries'
   | 'my_payslips'
   | 'parent_portal'
   | 'parent_dashboard'
@@ -1283,18 +1290,31 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'teacher_attendance', label: 'Class Attendance', section: 'ACADEMICS', icon: CalendarCheck },
     { key: 'teacher_marks', label: 'Marks & Assessments', section: 'ACADEMICS', icon: Award },
     { key: 'teacher_materials', label: 'Online Class & Tasks', section: 'ACADEMICS', icon: BookOpen },
+    { key: 'teacher_lesson_plans', label: 'Weekly Lesson Plans', section: 'ACADEMICS', icon: BookOpen },
+    {
+      key: 'teacher_student_edits',
+      label:
+        headedDepartments.length > 0 || effectiveRole === 'Departmental Head'
+          ? 'Student Edit Approvals'
+          : 'My Edit Requests',
+      section: 'STUDENTS',
+      icon: UserCheck,
+    },
     { key: 'teacher_dept_timetable', label: 'Department Timetable', section: 'ACADEMICS', icon: Calendar },
     { key: 'teacher_dept_teachers', label: 'Department Teachers', section: 'ACADEMICS', icon: UserCheck },
+    { key: 'teacher_queries', label: 'My Queries', section: 'OPERATIONS', icon: FileWarning },
     { key: 'teacher_messages', label: 'Parent Messages', section: 'OPERATIONS', icon: MessageSquareWarning, badge: openTeacherMessagesCount },
     { key: 'teacher_payslips', label: 'My Payslips', section: 'OPERATIONS', icon: Receipt },
     { key: 'teacher_portal', label: 'Teacher Portal', section: 'ACADEMICS', icon: Briefcase },
     { key: 'parent_portal', label: 'Parent Portal', section: 'ACADEMICS', icon: Users },
     { key: 'student_portal', label: 'Student Portal', section: 'ACADEMICS', icon: GraduationCap },
+    { key: 'headmaster_desk', label: 'Headmaster Desk', section: 'OPERATIONS', icon: FileWarning },
     { key: 'sms', label: 'Bulk SMS & Alerts', section: 'OPERATIONS', icon: MessageSquare },
     { key: 'chat_room', label: 'Staff Chat Room', section: 'OPERATIONS', icon: MessagesSquare },
     { key: 'parent_messages', label: 'Messages (Teacher / Admin)', section: 'OPERATIONS', icon: MessageSquareWarning },
     { key: 'complaints', label: 'Parent Complaints', section: 'OPERATIONS', icon: MessageSquareWarning, badge: openComplaintsCount },
     { key: 'hr_payroll', label: 'Staff & Payroll', section: 'OPERATIONS', icon: UserCheck },
+    { key: 'my_queries', label: 'My Queries', section: 'OPERATIONS', icon: FileWarning },
     { key: 'my_payslips', label: 'My Payslips', section: 'OPERATIONS', icon: Receipt },
     { key: 'library', label: 'Library', section: 'OPERATIONS', icon: BookOpen },
     { key: 'inventory', label: 'Inventory', section: 'OPERATIONS', icon: Package },
@@ -1335,9 +1355,12 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         'teacher_attendance',
         'teacher_marks',
         'teacher_materials',
+        'teacher_lesson_plans',
+        'teacher_student_edits',
         ...(headedDepartments.length > 0 || effectiveRole === 'Departmental Head'
           ? ['teacher_dept_timetable', 'teacher_dept_teachers']
           : []),
+        'teacher_queries',
         'teacher_messages',
         'teacher_payslips',
         'chat_room',
@@ -1346,37 +1369,43 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     }
     if (isHrRole) {
       return allNavItems.filter((n) =>
-        ['dashboard', 'hr_payroll', 'attendance', 'my_payslips', 'chat_room'].includes(n.key)
+        ['dashboard', 'hr_payroll', 'attendance', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isAccountantRole) {
       return allNavItems.filter((n) =>
-        ['dashboard', 'fees', 'accounting', 'students', 'my_payslips', 'chat_room'].includes(n.key)
+        ['dashboard', 'fees', 'accounting', 'students', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isExamOfficerRole) {
       return allNavItems.filter((n) =>
-        ['examinations', 'academics', 'elearning', 'my_payslips', 'chat_room'].includes(n.key)
+        ['examinations', 'academics', 'elearning', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key)
       );
     }
     if (isLibrarianRole) {
-      return allNavItems.filter((n) => ['library', 'my_payslips', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['library', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isStorekeeperRole) {
-      return allNavItems.filter((n) => ['inventory', 'my_payslips', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['inventory', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isTransportRole) {
-      return allNavItems.filter((n) => ['transport', 'my_payslips', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['transport', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isNonTeachingRole) {
-      return allNavItems.filter((n) => ['attendance', 'my_payslips', 'chat_room'].includes(n.key));
+      return allNavItems.filter((n) => ['attendance', 'my_queries', 'my_payslips', 'chat_room'].includes(n.key));
     }
     if (isAdminOrOwner) {
-      return adminHasAdmittedChild
-        ? allNavItems.filter((n) => n.key !== 'teacher_payslips')
-        : allNavItems.filter((n) => n.key !== 'parent_portal' && n.key !== 'teacher_payslips');
+      const hiddenForAdmin = new Set<NavKey>([
+        'teacher_payslips',
+        'teacher_lesson_plans',
+        'teacher_student_edits',
+        'teacher_queries',
+        'my_queries',
+        ...(adminHasAdmittedChild ? [] : (['parent_portal'] as NavKey[])),
+      ]);
+      return allNavItems.filter((n) => !hiddenForAdmin.has(n.key));
     }
-    return allNavItems.filter((n) => ['my_payslips', 'chat_room'].includes(n.key));
+    return allNavItems.filter((n) => ['my_queries', 'my_payslips', 'chat_room'].includes(n.key));
   }, [
     isParentRole,
     isStudentRole,
@@ -2624,6 +2653,24 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             />
           )}
 
+          {allowedNavSet.has('headmaster_desk') && activeNav === 'headmaster_desk' && isAdminOrOwner && (
+            <HeadmasterDeskModule
+              school={currentSchool}
+              classes={classes}
+              subjects={subjects}
+              employees={employees}
+              onStudentUpdated={(updatedStudent) =>
+                setStudents((prev) =>
+                  prev.map((s) => (s.id === updatedStudent.id ? { ...s, ...updatedStudent } : s))
+                )
+              }
+            />
+          )}
+
+          {allowedNavSet.has('my_queries') && activeNav === 'my_queries' && (
+            <StaffQueriesPanel school={currentSchool} mode="staff_self" />
+          )}
+
           {allowedNavSet.has('my_payslips') && activeNav === 'my_payslips' && (
             <StaffPayslipsModule
               school={currentSchool}
@@ -2638,6 +2685,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             activeNav === 'teacher_attendance' ||
             activeNav === 'teacher_marks' ||
             activeNav === 'teacher_materials' ||
+            activeNav === 'teacher_lesson_plans' ||
+            activeNav === 'teacher_student_edits' ||
+            activeNav === 'teacher_queries' ||
             activeNav === 'teacher_dept_timetable' ||
             activeNav === 'teacher_dept_teachers' ||
             activeNav === 'teacher_messages' ||
@@ -2695,6 +2745,29 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 onMaterialDeleted={(matId) =>
                   setLearningMaterials((prev) => prev.filter((m) => m.id !== matId))
                 }
+                onAttendanceSubmitted={(submittedRecords) => {
+                  if (!submittedRecords.length) return;
+                  const targetClassId = submittedRecords[0].classId;
+                  const targetDate = submittedRecords[0].date?.slice(0, 10);
+                  const targetSession = submittedRecords[0].session;
+                  setAttendance((prev) => {
+                    const remaining = prev.filter(
+                      (a) =>
+                        !(
+                          a.type === 'student' &&
+                          a.classId === targetClassId &&
+                          a.date?.slice(0, 10) === targetDate &&
+                          a.session === targetSession
+                        )
+                    );
+                    return [...remaining, ...submittedRecords];
+                  });
+                }}
+                onStudentUpdated={(updatedStudent) =>
+                  setStudents((prev) =>
+                    prev.map((s) => (s.id === updatedStudent.id ? { ...s, ...updatedStudent } : s))
+                  )
+                }
                 onSchoolUpdated={(updated) => setLiveSchool(updated)}
                 controlledTab={
                   isTeacherRole
@@ -2706,15 +2779,21 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                           ? 'marks'
                           : activeNav === 'teacher_materials'
                             ? 'timetable'
-                            : activeNav === 'teacher_dept_timetable'
-                              ? 'dept_timetable'
-                              : activeNav === 'teacher_dept_teachers'
-                                ? 'dept_teachers'
-                                : activeNav === 'teacher_messages'
-                                  ? 'messages'
-                                  : activeNav === 'teacher_payslips'
-                                    ? 'payslips'
-                                    : 'overview'
+                            : activeNav === 'teacher_lesson_plans'
+                              ? 'lesson_plans'
+                              : activeNav === 'teacher_student_edits'
+                                ? 'student_edits'
+                                : activeNav === 'teacher_queries'
+                                  ? 'queries'
+                                  : activeNav === 'teacher_dept_timetable'
+                                    ? 'dept_timetable'
+                                    : activeNav === 'teacher_dept_teachers'
+                                      ? 'dept_teachers'
+                                      : activeNav === 'teacher_messages'
+                                        ? 'messages'
+                                        : activeNav === 'teacher_payslips'
+                                          ? 'payslips'
+                                          : 'overview'
                     : undefined
                 }
                 onTabChange={
@@ -2724,6 +2803,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                         else if (nextTab === 'attendance') setActiveNav('teacher_attendance');
                         else if (nextTab === 'marks') setActiveNav('teacher_marks');
                         else if (nextTab === 'timetable') setActiveNav('teacher_materials');
+                        else if (nextTab === 'lesson_plans') setActiveNav('teacher_lesson_plans');
+                        else if (nextTab === 'student_edits') setActiveNav('teacher_student_edits');
+                        else if (nextTab === 'queries') setActiveNav('teacher_queries');
                         else if (nextTab === 'dept_timetable') setActiveNav('teacher_dept_timetable');
                         else if (nextTab === 'dept_teachers') setActiveNav('teacher_dept_teachers');
                         else if (nextTab === 'messages') setActiveNav('teacher_messages');

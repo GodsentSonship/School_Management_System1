@@ -14,6 +14,7 @@ import type {
   AssignmentSubmission,
   AttendanceRecord,
   BillingCycle,
+  ChatMessage,
   ClassRoom,
   ClassroomSlide,
   Employee,
@@ -38,6 +39,12 @@ import type {
   SchoolPaymentGatewayStatus,
   SchoolType,
   SmsLog,
+  StaffQuery,
+  StaffQueryCategory,
+  StaffQuerySeverity,
+  StudentEditableFieldKey,
+  StudentEditRequest,
+  WeeklyLessonPlan,
   SmsTopUpPackage,
   SmsTopUpRecord,
   StaffApplication,
@@ -4575,6 +4582,391 @@ export async function sendPayrollRunPayslipSms(params: {
     skippedCount: Number(payload.skippedCount || 0),
     failedCount: Number(payload.failedCount || 0),
   };
+}
+
+export async function submitLockedClassAttendance(
+  schoolId: string,
+  params: {
+    classId: string;
+    date: string;
+    session: 'Morning' | 'Afternoon' | 'Full Day';
+    records: Array<{
+      studentId: string;
+      status: AttendanceRecord['status'];
+      reason?: string;
+    }>;
+  }
+): Promise<{
+  submittedAt: string;
+  submittedByName: string;
+  count: number;
+  records: AttendanceRecord[];
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/attendance/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    submittedAt?: string;
+    submittedByName?: string;
+    count?: number;
+    records?: AttendanceRecord[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to submit attendance register (HTTP ${res.status}).`);
+  }
+  return {
+    submittedAt: String(payload.submittedAt || new Date().toISOString()),
+    submittedByName: String(payload.submittedByName || 'Teacher'),
+    count: Number(payload.count || 0),
+    records: Array.isArray(payload.records) ? payload.records : [],
+  };
+}
+
+export interface ChatDirectoryParticipant {
+  id: string;
+  name: string;
+  role: string;
+  email: string;
+  department: string;
+  isAdmin: boolean;
+}
+
+export async function fetchChatDirectory(schoolId: string): Promise<{
+  selfId: string;
+  participants: ChatDirectoryParticipant[];
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/chat/directory`
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    selfId?: string;
+    participants?: ChatDirectoryParticipant[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to load staff chat directory (HTTP ${res.status}).`);
+  }
+  return {
+    selfId: String(payload.selfId || ''),
+    participants: Array.isArray(payload.participants) ? payload.participants : [],
+  };
+}
+
+export async function fetchScopedChatMessages(schoolId: string): Promise<{
+  selfId: string;
+  messages: ChatMessage[];
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/chat/messages`
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    selfId?: string;
+    messages?: ChatMessage[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to load messages (HTTP ${res.status}).`);
+  }
+  return {
+    selfId: String(payload.selfId || ''),
+    messages: Array.isArray(payload.messages) ? payload.messages : [],
+  };
+}
+
+export async function sendScopedChatMessage(
+  schoolId: string,
+  params: {
+    channelType: 'group' | 'direct';
+    channelId?: string;
+    channelName?: string;
+    senderParticipantId?: string;
+    recipientParticipantId?: string;
+    text: string;
+  }
+): Promise<ChatMessage> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/chat/send`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    message?: ChatMessage;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.message) {
+    throw new Error(payload.error || `Unable to send message (HTTP ${res.status}).`);
+  }
+  return payload.message;
+}
+
+export async function deleteScopedChatMessage(
+  schoolId: string,
+  messageId: string
+): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/chat/messages/${encodeURIComponent(messageId)}`,
+    { method: 'DELETE' }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to delete message (HTTP ${res.status}).`);
+  }
+}
+
+export async function fetchStudentEditRequests(schoolId: string): Promise<StudentEditRequest[]> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/student-edit-requests`
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    requests?: StudentEditRequest[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to load student edit requests (HTTP ${res.status}).`);
+  }
+  return Array.isArray(payload.requests) ? payload.requests : [];
+}
+
+export async function submitStudentEditRequest(
+  schoolId: string,
+  params: {
+    studentId: string;
+    proposedChanges: Partial<Pick<Student, StudentEditableFieldKey>>;
+    reason: string;
+  }
+): Promise<StudentEditRequest> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/student-edit-requests`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    request?: StudentEditRequest;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.request) {
+    throw new Error(payload.error || `Unable to submit edit request (HTTP ${res.status}).`);
+  }
+  return payload.request;
+}
+
+export async function reviewStudentEditRequest(
+  schoolId: string,
+  requestId: string,
+  decision: 'approve' | 'reject',
+  reviewNote?: string
+): Promise<{ request: StudentEditRequest; updatedStudent?: Student }> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/student-edit-requests/${encodeURIComponent(requestId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ decision, reviewNote }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    request?: StudentEditRequest;
+    updatedStudent?: Student;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.request) {
+    throw new Error(payload.error || `Unable to review edit request (HTTP ${res.status}).`);
+  }
+  return { request: payload.request, updatedStudent: payload.updatedStudent };
+}
+
+export async function fetchWeeklyLessonPlans(schoolId: string): Promise<WeeklyLessonPlan[]> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/lesson-plans`
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    plans?: WeeklyLessonPlan[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to load weekly lesson plans (HTTP ${res.status}).`);
+  }
+  return Array.isArray(payload.plans) ? payload.plans : [];
+}
+
+export async function submitWeeklyLessonPlan(
+  schoolId: string,
+  params: {
+    planId?: string;
+    classId: string;
+    subjectId?: string;
+    subjectName?: string;
+    weekLabel: string;
+    weekStartDate: string;
+    weekEndDate?: string;
+    topic: string;
+    objectives: string;
+    activities: string;
+    resources?: string;
+    attachmentUrl?: string;
+    attachmentName?: string;
+  }
+): Promise<WeeklyLessonPlan> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/lesson-plans`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    plan?: WeeklyLessonPlan;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.plan) {
+    throw new Error(payload.error || `Unable to submit lesson plan (HTTP ${res.status}).`);
+  }
+  return payload.plan;
+}
+
+export async function reviewWeeklyLessonPlan(
+  schoolId: string,
+  planId: string,
+  status: 'approved' | 'needs_revision',
+  headmasterComment?: string
+): Promise<WeeklyLessonPlan> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/lesson-plans/${encodeURIComponent(planId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ status, headmasterComment }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    plan?: WeeklyLessonPlan;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.plan) {
+    throw new Error(payload.error || `Unable to review lesson plan (HTTP ${res.status}).`);
+  }
+  return payload.plan;
+}
+
+export async function deleteWeeklyLessonPlan(schoolId: string, planId: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/lesson-plans/${encodeURIComponent(planId)}`,
+    { method: 'DELETE' }
+  );
+  const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to delete lesson plan (HTTP ${res.status}).`);
+  }
+}
+
+export async function fetchStaffQueries(schoolId: string): Promise<StaffQuery[]> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/staff-queries`
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    queries?: StaffQuery[];
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || `Unable to load staff queries (HTTP ${res.status}).`);
+  }
+  return Array.isArray(payload.queries) ? payload.queries : [];
+}
+
+export async function issueStaffQuery(
+  schoolId: string,
+  params: {
+    targetEmployeeId: string;
+    subject: string;
+    category: StaffQueryCategory;
+    severity: StaffQuerySeverity;
+    message: string;
+    dueDate?: string;
+  }
+): Promise<StaffQuery> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/staff-queries`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    query?: StaffQuery;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.query) {
+    throw new Error(payload.error || `Unable to send staff query (HTTP ${res.status}).`);
+  }
+  return payload.query;
+}
+
+export async function respondToStaffQuery(
+  schoolId: string,
+  queryId: string,
+  staffResponse: string
+): Promise<StaffQuery> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/staff-queries/${encodeURIComponent(queryId)}/respond`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ staffResponse }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    query?: StaffQuery;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.query) {
+    throw new Error(payload.error || `Unable to submit response (HTTP ${res.status}).`);
+  }
+  return payload.query;
+}
+
+export async function closeStaffQuery(
+  schoolId: string,
+  queryId: string,
+  resolutionNote?: string
+): Promise<StaffQuery> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/staff-queries/${encodeURIComponent(queryId)}/close`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ resolutionNote }),
+    }
+  );
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    query?: StaffQuery;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok || !payload.query) {
+    throw new Error(payload.error || `Unable to close staff query (HTTP ${res.status}).`);
+  }
+  return payload.query;
 }
 
 export async function saveSchoolFeeConfig(

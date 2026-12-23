@@ -1,20 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Award,
   BookOpen,
   CalendarCheck,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   ExternalLink,
   Eye,
   FileDown,
+  FileWarning,
   GraduationCap,
   IdCard,
   Layers,
   LayoutGrid,
+  Lock,
   MessageSquare,
   MessageSquareWarning,
   Paperclip,
+  Pencil,
   PenTool,
   Plus,
   Receipt,
@@ -55,6 +60,7 @@ import {
   logAuditEvent,
   publishTeacherMaterial,
   replyTeacherMessage,
+  submitLockedClassAttendance,
   updateTenantRecord,
   uploadTeacherMaterialFile,
 } from '../../services/edugapService';
@@ -67,8 +73,14 @@ import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { ChatRoomModule } from './ChatRoomModule';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
 import { StudentIdCardModal } from '../modals/StudentIdCardModal';
+import { StudentEditRequestModal } from '../modals/StudentEditRequestModal';
 import { TeacherDashboardOverview } from '../dashboards/TeacherDashboardOverview';
 import { StaffPayslipsModule } from './StaffPayslipsModule';
+import {
+  StaffQueriesPanel,
+  StudentEditApprovalsPanel,
+  WeeklyLessonPlansPanel,
+} from './HeadmasterWorkflowsModule';
 import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
 import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
 import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
@@ -82,6 +94,9 @@ export type TeacherTab =
   | 'marks'
   | 'attendance'
   | 'timetable'
+  | 'lesson_plans'
+  | 'student_edits'
+  | 'queries'
   | 'dept_timetable'
   | 'dept_teachers'
   | 'messages'
@@ -139,6 +154,8 @@ interface TeacherPortalModuleProps {
   onMaterialCreated?: (material: LearningMaterial) => void;
   onMaterialUpdated?: (material: LearningMaterial) => void;
   onMaterialDeleted?: (materialId: string) => void;
+  onAttendanceSubmitted?: (records: AttendanceRecord[]) => void;
+  onStudentUpdated?: (student: Student) => void;
   onSchoolUpdated?: (school: School) => void;
   controlledTab?: TeacherTab;
   onTabChange?: (tab: TeacherTab) => void;
@@ -182,6 +199,8 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   onMaterialCreated,
   onMaterialUpdated,
   onMaterialDeleted,
+  onAttendanceSubmitted,
+  onStudentUpdated,
   onSchoolUpdated,
   controlledTab,
   onTabChange,
@@ -317,11 +336,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedExamId, setSelectedExamId] = useState(exams[0]?.id || '');
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
-  const [draftScores, setDraftScores] = useState<Record<string, Record<string, number>>>({});
+  const [draftScores, setDraftScores] = useState<Record<string, Record<string, number | string>>>({});
   const [draftComments, setDraftComments] = useState<Record<string, string>>({});
+  const [savingMarks, setSavingMarks] = useState(false);
+  const [marksError, setMarksError] = useState('');
+  const [marksSuccess, setMarksSuccess] = useState('');
   const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
-  const [attSession, setAttSession] = useState<'Morning' | 'Afternoon'>('Morning');
+  const [attSession, setAttSession] = useState<'Morning' | 'Afternoon' | 'Full Day'>('Morning');
+  const [draftAttendance, setDraftAttendance] = useState<Record<string, AttendanceRecord['status']>>({});
+  const [submittedLocalRecords, setSubmittedLocalRecords] = useState<AttendanceRecord[]>([]);
+  const [showSubmitAttModal, setShowSubmitAttModal] = useState(false);
+  const [submittingAttendance, setSubmittingAttendance] = useState(false);
+  const [attendanceError, setAttendanceError] = useState('');
   const [profileStudent, setProfileStudent] = useState<Student | null>(null);
+  const [editRequestStudent, setEditRequestStudent] = useState<Student | null>(null);
   const [reportPreviewStudent, setReportPreviewStudent] = useState<Student | null>(null);
   const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
 
@@ -397,20 +425,22 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
 
   const availableSubjectsForSelectedClass = useMemo(() => {
     if (!activeClassEntry) return [];
-    if (activeClassEntry.taughtSubjects.length > 0 && !activeClassEntry.isHomeroom) {
+    if (!activeClassEntry.isHomeroom) {
       return activeClassEntry.taughtSubjects;
     }
-    if (activeClassEntry.isHomeroom) {
-      // Class teachers can view/enter marks for their taught subjects + all class subjects
-      const taughtIds = new Set(activeClassEntry.taughtSubjects.map((s) => s.id));
-      const sorted = [
-        ...activeClassEntry.taughtSubjects,
-        ...subjects.filter((s) => !taughtIds.has(s.id)),
-      ];
-      return sorted;
-    }
-    return activeClassEntry.taughtSubjects;
-  }, [activeClassEntry, subjects]);
+    // Class teachers see their taught subjects plus subjects explicitly linked to THIS class (never unrelated school subjects)
+    const classId = activeClassEntry.classRoom.id;
+    const taughtIds = new Set(activeClassEntry.taughtSubjects.map((s) => s.id));
+    const timetableSubjectIds = new Set(
+      timetables.filter((slot) => slot.classId === classId).map((slot) => slot.subjectId)
+    );
+    const linkedClassSubjects = subjects.filter(
+      (s) =>
+        !taughtIds.has(s.id) &&
+        ((Array.isArray(s.classIds) && s.classIds.includes(classId)) || timetableSubjectIds.has(s.id))
+    );
+    return [...activeClassEntry.taughtSubjects, ...linkedClassSubjects];
+  }, [activeClassEntry, subjects, timetables]);
 
   useEffect(() => {
     if (
@@ -418,8 +448,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
       !availableSubjectsForSelectedClass.some((s) => s.id === selectedSubjectId)
     ) {
       setSelectedSubjectId(availableSubjectsForSelectedClass[0].id);
+    } else if (availableSubjectsForSelectedClass.length === 0 && selectedSubjectId) {
+      setSelectedSubjectId('');
     }
   }, [availableSubjectsForSelectedClass, selectedSubjectId]);
+
+  useEffect(() => {
+    setMarksError('');
+    setMarksSuccess('');
+  }, [selectedExamId, selectedClassId, selectedSubjectId]);
+
+  useEffect(() => {
+    setDraftAttendance({});
+    setAttendanceError('');
+  }, [selectedClassId, attDate, attSession]);
 
   const classStudents = useMemo(() => {
     if (!activeClassEntry) return [];
@@ -435,73 +477,206 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
 
   const activeExam = exams.find((e) => e.id === selectedExamId) || exams[0];
 
-  const handleSaveMarks = async () => {
-    if (!activeExam || activeExam.status === 'locked' || !activeClassEntry || !selectedSubjectId) return;
-    for (const stu of classStudents) {
-      const existingMark = marks.find(
-        (m) =>
-          m.examId === activeExam.id &&
-          m.studentId === stu.id &&
-          m.subjectId === selectedSubjectId
-      );
-      const stuDraft = draftScores[stu.id] || existingMark?.componentScores || {};
-      const total = school.assessmentComponents.reduce(
-        (sum, c) => sum + Number(stuDraft[c.id] || 0),
-        0
-      );
-      const clampedTotal = Math.min(100, Math.max(0, total));
-      const { grade, remark } = computeGrade(clampedTotal, school.gradingScale);
-      const teacherComment = (draftComments[stu.id] ?? existingMark?.teacherComment ?? '').trim();
-
-      if (existingMark) {
-        await updateTenantRecord(school.id, 'marks', existingMark.id, {
-          componentScores: stuDraft,
-          totalScore: clampedTotal,
-          grade,
-          remark,
-          teacherComment: teacherComment || undefined,
-          submittedBy: activeTeacher?.email || actorEmail,
-        });
-      } else {
-        await createTenantRecord(school.id, 'marks', {
-          examId: activeExam.id,
-          studentId: stu.id,
-          classId: activeClassEntry.classRoom.id,
-          subjectId: selectedSubjectId,
-          componentScores: stuDraft,
-          totalScore: clampedTotal,
-          grade,
-          remark,
-          teacherComment: teacherComment || undefined,
-          submittedBy: activeTeacher?.email || actorEmail,
-        });
-      }
+  const effectiveAssessmentComponents = useMemo(() => {
+    if (Array.isArray(school.assessmentComponents) && school.assessmentComponents.length > 0) {
+      return school.assessmentComponents;
     }
-    await logAuditEvent(
-      school.id,
-      actorUid,
-      actorEmail,
-      'TEACHER_MARKS_SUBMITTED',
-      'marks',
-      activeExam.id,
-      `Teacher ${activeTeacher?.fullName || actorEmail} saved marks & assessments for ${activeClassEntry.classRoom.name}`
+    return [
+      { id: 'ca', name: 'Class Work / CA', weight: 30 },
+      { id: 'exam', name: 'Examination', weight: 70 },
+    ];
+  }, [school.assessmentComponents]);
+
+  const effectiveGradingScale = useMemo(
+    () => (Array.isArray(school.gradingScale) ? school.gradingScale : []),
+    [school.gradingScale]
+  );
+
+  const mergedAttendance = useMemo(() => {
+    if (submittedLocalRecords.length === 0) return attendance;
+    const byId = new Map<string, AttendanceRecord>();
+    attendance.forEach((a) => byId.set(a.id, a));
+    submittedLocalRecords.forEach((a) => byId.set(a.id, a));
+    return Array.from(byId.values());
+  }, [attendance, submittedLocalRecords]);
+
+  const slotAttendanceRecords = useMemo(() => {
+    if (!activeClassEntry) return [] as AttendanceRecord[];
+    const classId = activeClassEntry.classRoom.id;
+    const classStudentIdSet = new Set(classStudents.map((s) => s.id));
+    return mergedAttendance.filter(
+      (a) =>
+        a.type === 'student' &&
+        a.date?.slice(0, 10) === attDate &&
+        a.session === attSession &&
+        (a.classId === classId || (!a.classId && classStudentIdSet.has(a.targetId)))
     );
-    setNotice(
-      `Saved ${subjects.find((s) => s.id === selectedSubjectId)?.name || 'subject'} marks & assessment comments for ${classStudents.length} students in ${activeClassEntry.classRoom.name}.`
-    );
+  }, [mergedAttendance, activeClassEntry, classStudents, attDate, attSession]);
+
+  const isAttendanceLocked = useMemo(
+    () => slotAttendanceRecords.some((a) => Boolean(a.locked || a.submitted)),
+    [slotAttendanceRecords]
+  );
+
+  const lockedAttendanceMeta = useMemo(
+    () => slotAttendanceRecords.find((a) => Boolean(a.locked || a.submitted)) || null,
+    [slotAttendanceRecords]
+  );
+
+  const handleSaveMarks = async () => {
+    if (!activeExam || activeExam.status === 'locked' || !activeClassEntry || !selectedSubjectId) {
+      return;
+    }
+    if (classStudents.length === 0) {
+      setMarksError('No active students are enrolled in this class yet.');
+      return;
+    }
+    setSavingMarks(true);
+    setMarksError('');
+    setMarksSuccess('');
+    try {
+      const targetSubjectName = subjects.find((s) => s.id === selectedSubjectId)?.name || 'subject';
+      for (const stu of classStudents) {
+        const existingMark = marks.find(
+          (m) =>
+            m.examId === activeExam.id &&
+            m.studentId === stu.id &&
+            m.subjectId === selectedSubjectId
+        );
+        const rawDraft = draftScores[stu.id] || {};
+        const normalizedScores: Record<string, number> = {};
+        effectiveAssessmentComponents.forEach((c) => {
+          const candidate =
+            rawDraft[c.id] !== undefined ? rawDraft[c.id] : existingMark?.componentScores?.[c.id];
+          const num = candidate === '' || candidate === undefined ? 0 : Number(candidate);
+          normalizedScores[c.id] = Number.isFinite(num)
+            ? Math.min(c.weight, Math.max(0, num))
+            : 0;
+        });
+
+        const total = effectiveAssessmentComponents.reduce(
+          (sum, c) => sum + Number(normalizedScores[c.id] || 0),
+          0
+        );
+        const clampedTotal = Math.min(100, Math.max(0, total));
+        const { grade, remark } = computeGrade(clampedTotal, effectiveGradingScale);
+        const teacherComment = (draftComments[stu.id] ?? existingMark?.teacherComment ?? '').trim();
+
+        if (existingMark) {
+          await updateTenantRecord(school.id, 'marks', existingMark.id, {
+            componentScores: normalizedScores,
+            totalScore: clampedTotal,
+            grade,
+            remark,
+            teacherComment: teacherComment || undefined,
+            submittedBy: activeTeacher?.email || actorEmail,
+          });
+        } else {
+          await createTenantRecord(school.id, 'marks', {
+            examId: activeExam.id,
+            studentId: stu.id,
+            classId: activeClassEntry.classRoom.id,
+            subjectId: selectedSubjectId,
+            componentScores: normalizedScores,
+            totalScore: clampedTotal,
+            grade,
+            remark,
+            teacherComment: teacherComment || undefined,
+            submittedBy: activeTeacher?.email || actorEmail,
+          });
+        }
+      }
+      await logAuditEvent(
+        school.id,
+        actorUid,
+        actorEmail,
+        'TEACHER_MARKS_SUBMITTED',
+        'marks',
+        activeExam.id,
+        `Teacher ${activeTeacher?.fullName || actorEmail} saved marks & assessments for ${activeClassEntry.classRoom.name}`
+      );
+      const okText = `Saved ${targetSubjectName} marks & assessment comments for ${classStudents.length} students in ${activeClassEntry.classRoom.name}.`;
+      setMarksSuccess(okText);
+      setNotice(okText);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to save marks right now. Please check your connection and try again.';
+      setMarksError(msg);
+      setNotice(msg);
+    } finally {
+      setSavingMarks(false);
+    }
   };
 
-  const handleMarkAttendance = async (stu: Student, status: AttendanceRecord['status']) => {
-    await createTenantRecord(school.id, 'attendance', {
-      type: 'student',
-      targetId: stu.id,
-      targetName: `${stu.firstName} ${stu.lastName}`,
-      classId: stu.classId,
-      date: attDate,
-      session: attSession,
-      status,
+  const handleMarkAttendanceDraft = (studentId: string, status: AttendanceRecord['status']) => {
+    if (isAttendanceLocked) return;
+    setAttendanceError('');
+    setDraftAttendance((prev) => ({ ...prev, [studentId]: status }));
+  };
+
+  const handleMarkAllPresent = () => {
+    if (isAttendanceLocked) return;
+    setAttendanceError('');
+    const next: Record<string, AttendanceRecord['status']> = {};
+    classStudents.forEach((stu) => {
+      next[stu.id] = 'present';
     });
-    setNotice(`Marked ${stu.firstName} ${stu.lastName} as ${status} (${attSession}).`);
+    setDraftAttendance(next);
+  };
+
+  const handleConfirmSubmitAttendance = async () => {
+    if (!activeClassEntry || isAttendanceLocked) return;
+    const recordsToSubmit: Array<{ studentId: string; status: AttendanceRecord['status'] }> = [];
+    classStudents.forEach((stu) => {
+      const existingUnlocked = slotAttendanceRecords.find((a) => a.targetId === stu.id);
+      const status = draftAttendance[stu.id] || existingUnlocked?.status;
+      if (status) {
+        recordsToSubmit.push({ studentId: stu.id, status });
+      }
+    });
+    if (recordsToSubmit.length === 0) {
+      setAttendanceError('Mark at least one student before submitting attendance.');
+      setShowSubmitAttModal(false);
+      return;
+    }
+
+    setSubmittingAttendance(true);
+    setAttendanceError('');
+    try {
+      const result = await submitLockedClassAttendance(school.id, {
+        classId: activeClassEntry.classRoom.id,
+        date: attDate,
+        session: attSession,
+        records: recordsToSubmit,
+      });
+      setSubmittedLocalRecords((prev) => {
+        const filtered = prev.filter(
+          (a) =>
+            !(
+              a.type === 'student' &&
+              a.classId === activeClassEntry.classRoom.id &&
+              a.date?.slice(0, 10) === attDate &&
+              a.session === attSession
+            )
+        );
+        return [...filtered, ...result.records];
+      });
+      onAttendanceSubmitted?.(result.records);
+      setDraftAttendance({});
+      setShowSubmitAttModal(false);
+      setNotice(
+        `Submitted and permanently locked ${attSession} attendance for ${activeClassEntry.classRoom.name} on ${attDate} (${result.count} student${result.count === 1 ? '' : 's'}).`
+      );
+    } catch (err) {
+      setAttendanceError(
+        err instanceof Error ? err.message : 'Unable to submit and lock attendance right now.'
+      );
+      setShowSubmitAttModal(false);
+    } finally {
+      setSubmittingAttendance(false);
+    }
   };
 
   const handleGenerateJitsiRoom = () => {
@@ -617,7 +792,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
 
   const handlePublishMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!matForm.title.trim() || !activeClassEntry) return;
+    if (!activeClassEntry) {
+      setMatError('Select a class before publishing.');
+      return;
+    }
+    if (!matForm.title.trim()) {
+      setMatError('Please enter a title before publishing.');
+      return;
+    }
+    const targetSubjectId =
+      selectedSubjectId || availableSubjectsForSelectedClass[0]?.id || assignedSubjects[0]?.id || '';
+    if (!targetSubjectId) {
+      setMatError('No subject is linked to this class yet. Ask your Departmental Head to assign subjects first.');
+      return;
+    }
     setMatError('');
     setPublishingMat(true);
     const isClassroom = matForm.type === 'Online Classroom';
@@ -632,7 +820,7 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
       const created = await publishTeacherMaterial({
         schoolId: school.id,
         title: matForm.title.trim(),
-        subjectId: selectedSubjectId || assignedSubjects[0]?.id || '',
+        subjectId: targetSubjectId,
         classId: activeClassEntry.classRoom.id,
         type: matForm.type,
         description: matForm.description.trim(),
@@ -892,6 +1080,16 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
               { key: 'marks', label: 'Assessments & Marks', icon: Award },
               { key: 'attendance', label: 'Class Attendance', icon: CalendarCheck },
               { key: 'timetable', label: 'Online Class & Assignments', icon: BookOpen },
+              { key: 'lesson_plans', label: 'Lesson Plans', icon: BookOpen },
+              {
+                key: 'student_edits',
+                label:
+                  headedDepartments.length > 0 || allowTeacherSwitch || memberRole === 'Departmental Head'
+                    ? 'Student Edit Approvals'
+                    : 'My Edit Requests',
+                icon: ClipboardCheck,
+              },
+              { key: 'queries', label: 'My Queries', icon: FileWarning },
               ...(headedDepartments.length > 0 || allowTeacherSwitch || memberRole === 'Departmental Head'
                 ? [
                     { key: 'dept_timetable', label: 'Department Timetable', icon: CalendarDays },
@@ -986,6 +1184,21 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           canManageAllDepartments={allowTeacherSwitch}
           onSchoolUpdated={onSchoolUpdated}
         />
+      ) : tab === 'lesson_plans' ? (
+        <WeeklyLessonPlansPanel
+          school={school}
+          classes={allowTeacherSwitch ? effectiveClassesForDepts : accessibleClasses.map((c) => c.classRoom)}
+          subjects={subjects}
+          mode={allowTeacherSwitch ? 'headmaster' : 'teacher'}
+        />
+      ) : tab === 'student_edits' ? (
+        <StudentEditApprovalsPanel
+          school={school}
+          canReview={allowTeacherSwitch || headedDepartments.length > 0 || memberRole === 'Departmental Head'}
+          onStudentUpdated={onStudentUpdated}
+        />
+      ) : tab === 'queries' ? (
+        <StaffQueriesPanel school={school} mode="staff_self" />
       ) : accessibleClasses.length === 0 ? (
         <div className="space-y-4">
           <Card className="p-6 sm:p-7 border-t-4 border-t-[#081B5E] dark:border-t-amber-400 bg-gradient-to-br from-white via-slate-50 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/30">
@@ -1038,6 +1251,24 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setTab('lesson_plans')}
+                className="text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/70"
+              >
+                <BookOpen className="h-4 w-4 text-[#081B5E] dark:text-amber-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Lesson Plans</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Submit weekly plans</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('queries')}
+                className="text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/70"
+              >
+                <FileWarning className="h-4 w-4 text-amber-600 dark:text-amber-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">My Queries</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Read &amp; respond to queries</div>
+              </button>
               <button
                 type="button"
                 onClick={() => setTab('payslips')}
@@ -1237,6 +1468,33 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                 })}
               </div>
 
+              {/* Assigned Subjects & Timetable Quick Summary for Selected Class */}
+              {activeClassEntry && (
+                <Card className="p-4 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      {activeClassEntry.classRoom.name} · Subjects ({availableSubjectsForSelectedClass.length})
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {availableSubjectsForSelectedClass.length > 0
+                        ? availableSubjectsForSelectedClass.map((s) => s.name).join(' · ')
+                        : 'No subjects linked to this class yet.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <Button size="sm" variant="outline" onClick={() => setTab('timetable')}>
+                      <CalendarDays className="h-3.5 w-3.5" /> My Timetable
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => setTab('attendance')}>
+                      <CalendarCheck className="h-3.5 w-3.5" /> Attendance
+                    </Button>
+                    <Button size="sm" onClick={() => setTab('marks')}>
+                      <Award className="h-3.5 w-3.5" /> Enter Marks
+                    </Button>
+                  </div>
+                </Card>
+              )}
+
               {/* Roster for Selected Class */}
               <Card className="overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
@@ -1344,6 +1602,9 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                                   </Button>
                                 </>
                               )}
+                              <Button size="sm" variant="outline" onClick={() => setEditRequestStudent(stu)}>
+                                <Pencil className="h-3.5 w-3.5" /> Request Edit
+                              </Button>
                               <Button size="sm" onClick={() => setProfileStudent(stu)}>
                                 View Profile
                               </Button>
@@ -1374,11 +1635,13 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   m.studentId === stu.id &&
                   m.subjectId === selectedSubjectId
               );
-              const currentScores = draftScores[stu.id] || existing?.componentScores || {};
-              return school.assessmentComponents.reduce(
-                (s, c) => s + Number(currentScores[c.id] || 0),
-                0
-              );
+              const rawDraft = draftScores[stu.id] || {};
+              return effectiveAssessmentComponents.reduce((s, c) => {
+                const candidate =
+                  rawDraft[c.id] !== undefined ? rawDraft[c.id] : existing?.componentScores?.[c.id];
+                const num = candidate === '' || candidate === undefined ? 0 : Number(candidate);
+                return s + (Number.isFinite(num) ? num : 0);
+              }, 0);
             });
             const classAvg =
               liveTotals.length > 0
@@ -1395,9 +1658,13 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Select className="w-48" value={activeExam?.id || ''} onChange={(e) => setSelectedExamId(e.target.value)}>
-                    {exams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>{ex.title} ({ex.status})</option>
-                    ))}
+                    {exams.length === 0 ? (
+                      <option value="">No exams available</option>
+                    ) : (
+                      exams.map((ex) => (
+                        <option key={ex.id} value={ex.id}>{ex.title} ({ex.status})</option>
+                      ))
+                    )}
                   </Select>
                   <Select className="w-40" value={activeClassEntry?.classRoom.id || ''} onChange={(e) => setSelectedClassId(e.target.value)}>
                     {accessibleClasses.map((entry) => (
@@ -1407,19 +1674,42 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                     ))}
                   </Select>
                   <Select className="w-48" value={selectedSubjectId} onChange={(e) => setSelectedSubjectId(e.target.value)}>
-                    {availableSubjectsForSelectedClass.map((sub) => (
-                      <option key={sub.id} value={sub.id}>{sub.code} · {sub.name}</option>
-                    ))}
+                    {availableSubjectsForSelectedClass.length === 0 ? (
+                      <option value="">No subjects assigned</option>
+                    ) : (
+                      availableSubjectsForSelectedClass.map((sub) => (
+                        <option key={sub.id} value={sub.id}>{sub.code} · {sub.name}</option>
+                      ))
+                    )}
                   </Select>
                 </div>
               </div>
 
+              {marksError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{marksError}</span>
+                </div>
+              )}
+              {marksSuccess && (
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{marksSuccess}</span>
+                </div>
+              )}
+
               {!activeExam ? (
-                <p className="text-xs text-slate-500">No examinations created yet. Create an exam session in Examinations first.</p>
+                <p className="text-xs text-slate-500">No examinations created yet. Ask the School Administrator or Examination Officer to create an exam session first.</p>
               ) : availableSubjectsForSelectedClass.length === 0 ? (
-                <p className="text-xs text-slate-500">No subjects assigned for this class yet.</p>
+                <p className="text-xs text-slate-500">No subjects are linked to {activeClassEntry?.classRoom.name} yet.</p>
               ) : (
                 <>
+                  {activeExam.status === 'locked' && (
+                    <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                      <Lock className="h-4 w-4 shrink-0" />
+                      <span>This examination session is locked. Scores are shown as read-only.</span>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
                     <div>
                       <span className="text-slate-500">Students Graded:</span>{' '}
@@ -1443,7 +1733,7 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                       <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
                         <tr>
                           <th className="px-3 py-2.5">Student</th>
-                          {school.assessmentComponents.map((c) => (
+                          {effectiveAssessmentComponents.map((c) => (
                             <th key={c.id} className="px-3 py-2.5 text-center">{c.name} ({c.weight})</th>
                           ))}
                           <th className="px-3 py-2.5 text-center">Total (100)</th>
@@ -1452,86 +1742,128 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {classStudents.map((stu) => {
-                          const existing = marks.find(
-                            (m) =>
-                              m.examId === activeExam.id &&
-                              m.studentId === stu.id &&
-                              m.subjectId === selectedSubjectId
-                          );
-                          const currentScores = draftScores[stu.id] || existing?.componentScores || {};
-                          const liveTotal = school.assessmentComponents.reduce(
-                            (s, c) => s + Number(currentScores[c.id] || 0),
-                            0
-                          );
-                          const { grade, remark } = computeGrade(liveTotal, school.gradingScale);
-                          const currentComment = draftComments[stu.id] ?? existing?.teacherComment ?? '';
-                          return (
-                            <tr key={stu.id}>
-                              <td className="px-3 py-2">
-                                <div className="flex items-center gap-2.5">
-                                  {stu.photoUrl ? (
-                                    <img
-                                      src={stu.photoUrl}
-                                      alt={`${stu.firstName} ${stu.lastName}`}
-                                      referrerPolicy="no-referrer"
-                                      className="h-7 w-7 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                                    />
-                                  ) : (
-                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-[10px] font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                      {getInitials(`${stu.firstName} ${stu.lastName}`)}
+                        {classStudents.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={effectiveAssessmentComponents.length + 4}
+                              className="px-4 py-6 text-center text-slate-500"
+                            >
+                              No active students enrolled in {activeClassEntry?.classRoom.name} yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          classStudents.map((stu) => {
+                            const existing = marks.find(
+                              (m) =>
+                                m.examId === activeExam.id &&
+                                m.studentId === stu.id &&
+                                m.subjectId === selectedSubjectId
+                            );
+                            const rawDraft = draftScores[stu.id] || {};
+                            const liveTotal = effectiveAssessmentComponents.reduce((s, c) => {
+                              const candidate =
+                                rawDraft[c.id] !== undefined
+                                  ? rawDraft[c.id]
+                                  : existing?.componentScores?.[c.id];
+                              const num =
+                                candidate === '' || candidate === undefined ? 0 : Number(candidate);
+                              return s + (Number.isFinite(num) ? num : 0);
+                            }, 0);
+                            const { grade, remark } = computeGrade(liveTotal, effectiveGradingScale);
+                            const currentComment = draftComments[stu.id] ?? existing?.teacherComment ?? '';
+                            return (
+                              <tr key={stu.id}>
+                                <td className="px-3 py-2">
+                                  <div className="flex items-center gap-2.5">
+                                    {stu.photoUrl ? (
+                                      <img
+                                        src={stu.photoUrl}
+                                        alt={`${stu.firstName} ${stu.lastName}`}
+                                        referrerPolicy="no-referrer"
+                                        className="h-7 w-7 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                      />
+                                    ) : (
+                                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-[10px] font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                        {getInitials(`${stu.firstName} ${stu.lastName}`)}
+                                      </div>
+                                    )}
+                                    <div>
+                                      <div className="font-semibold">{stu.firstName} {stu.lastName}</div>
+                                      <div className="font-mono text-[10px] text-slate-500">{stu.studentIdCode}</div>
                                     </div>
-                                  )}
-                                  <div>
-                                    <div className="font-semibold">{stu.firstName} {stu.lastName}</div>
-                                    <div className="font-mono text-[10px] text-slate-500">{stu.studentIdCode}</div>
                                   </div>
-                                </div>
-                              </td>
-                              {school.assessmentComponents.map((c) => (
-                                <td key={c.id} className="px-2 py-2 text-center">
+                                </td>
+                                {effectiveAssessmentComponents.map((c) => {
+                                  const displayVal =
+                                    rawDraft[c.id] !== undefined
+                                      ? rawDraft[c.id]
+                                      : existing?.componentScores?.[c.id] !== undefined
+                                        ? existing.componentScores[c.id]
+                                        : '';
+                                  return (
+                                    <td key={c.id} className="px-2 py-2 text-center">
+                                      <Input
+                                        type="number"
+                                        min={0}
+                                        max={c.weight}
+                                        step="any"
+                                        placeholder="0"
+                                        disabled={activeExam.status === 'locked' || savingMarks}
+                                        className="w-16 h-8 text-center mx-auto tabular-nums"
+                                        value={displayVal}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          const nextVal =
+                                            raw === ''
+                                              ? ''
+                                              : Math.min(c.weight, Math.max(0, Number(raw)));
+                                          setDraftScores((prev) => ({
+                                            ...prev,
+                                            [stu.id]: {
+                                              ...(prev[stu.id] || {}),
+                                              [c.id]: nextVal,
+                                            },
+                                          }));
+                                        }}
+                                      />
+                                    </td>
+                                  );
+                                })}
+                                <td className="px-3 py-2 text-center font-mono font-bold tabular-nums">{liveTotal.toFixed(1)}</td>
+                                <td className="px-3 py-2 font-medium whitespace-nowrap">{grade} · {remark}</td>
+                                <td className="px-2 py-2 min-w-[200px]">
                                   <Input
-                                    type="number"
-                                    min={0}
-                                    max={c.weight}
-                                    disabled={activeExam.status === 'locked'}
-                                    className="w-16 h-8 text-center mx-auto tabular-nums"
-                                    value={currentScores[c.id] ?? 0}
-                                    onChange={(e) => {
-                                      const val = Math.min(c.weight, Math.max(0, Number(e.target.value)));
-                                      setDraftScores({
-                                        ...draftScores,
-                                        [stu.id]: { ...currentScores, [c.id]: val },
-                                      });
-                                    }}
+                                    disabled={activeExam.status === 'locked' || savingMarks}
+                                    className="h-8 text-xs"
+                                    placeholder="e.g. Strong class participation"
+                                    value={currentComment}
+                                    onChange={(e) =>
+                                      setDraftComments((prev) => ({
+                                        ...prev,
+                                        [stu.id]: e.target.value,
+                                      }))
+                                    }
                                   />
                                 </td>
-                              ))}
-                              <td className="px-3 py-2 text-center font-mono font-bold tabular-nums">{liveTotal.toFixed(1)}</td>
-                              <td className="px-3 py-2 font-medium whitespace-nowrap">{grade} · {remark}</td>
-                              <td className="px-2 py-2 min-w-[200px]">
-                                <Input
-                                  disabled={activeExam.status === 'locked'}
-                                  className="h-8 text-xs"
-                                  placeholder="e.g. Strong class participation"
-                                  value={currentComment}
-                                  onChange={(e) =>
-                                    setDraftComments({
-                                      ...draftComments,
-                                      [stu.id]: e.target.value,
-                                    })
-                                  }
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })}
+                              </tr>
+                            );
+                          })
+                        )}
                       </tbody>
                     </table>
                   </div>
                   <div className="flex justify-end">
-                    <Button disabled={activeExam.status === 'locked'} onClick={handleSaveMarks}>
-                      <Save className="h-3.5 w-3.5" /> Save Assessments &amp; Marks
+                    <Button
+                      disabled={
+                        activeExam.status === 'locked' ||
+                        savingMarks ||
+                        classStudents.length === 0 ||
+                        !selectedSubjectId
+                      }
+                      onClick={() => void handleSaveMarks()}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {savingMarks ? 'Saving Marks...' : 'Save Assessments & Marks'}
                     </Button>
                   </div>
                 </>
@@ -1540,75 +1872,210 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
             );
           })()}
 
-          {tab === 'attendance' && (
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-base font-semibold">
-                  Class Attendance Register · {activeClassEntry?.classRoom.name}
-                </h3>
-                <div className="flex flex-wrap gap-2">
-                  <Input type="date" className="w-40" value={attDate} onChange={(e) => setAttDate(e.target.value)} />
-                  <Select className="w-40" value={activeClassEntry?.classRoom.id || ''} onChange={(e) => setSelectedClassId(e.target.value)}>
-                    {accessibleClasses.map((entry) => (
-                      <option key={entry.classRoom.id} value={entry.classRoom.id}>{entry.classRoom.name}</option>
-                    ))}
-                  </Select>
-                  <Select className="w-32" value={attSession} onChange={(e) => setAttSession(e.target.value as 'Morning' | 'Afternoon')}>
-                    <option value="Morning">Morning</option>
-                    <option value="Afternoon">Afternoon</option>
-                  </Select>
-                </div>
-              </div>
+          {tab === 'attendance' && (() => {
+            const canSubmitAttendance = allowTeacherSwitch || Boolean(activeClassEntry?.isHomeroom);
+            const statusCounts = { present: 0, late: 0, absent: 0, excused: 0, unmarked: 0 };
+            classStudents.forEach((stu) => {
+              const saved = slotAttendanceRecords.find((a) => a.targetId === stu.id);
+              const effectiveStatus = isAttendanceLocked
+                ? saved?.status
+                : draftAttendance[stu.id] || saved?.status;
+              if (effectiveStatus === 'present') statusCounts.present++;
+              else if (effectiveStatus === 'late') statusCounts.late++;
+              else if (effectiveStatus === 'absent') statusCounts.absent++;
+              else if (effectiveStatus === 'excused') statusCounts.excused++;
+              else statusCounts.unmarked++;
+            });
+            const totalMarked = classStudents.length - statusCounts.unmarked;
 
-              <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                {classStudents.map((stu) => {
-                  const rec = attendance.find(
-                    (a) =>
-                      a.type === 'student' &&
-                      a.targetId === stu.id &&
-                      a.date === attDate &&
-                      a.session === attSession
-                  );
-                  return (
-                    <div key={stu.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                      <div className="flex items-center gap-3">
-                        {stu.photoUrl ? (
-                          <img
-                            src={stu.photoUrl}
-                            alt={`${stu.firstName} ${stu.lastName}`}
-                            referrerPolicy="no-referrer"
-                            className="h-9 w-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                          />
-                        ) : (
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                            {getInitials(`${stu.firstName} ${stu.lastName}`)}
-                          </div>
-                        )}
-                        <div>
-                          <div className="font-medium">{stu.firstName} {stu.lastName}</div>
-                          <div className="text-xs font-mono text-slate-500">
-                            {stu.studentIdCode} · Status: {rec?.status || 'Not marked'}
-                          </div>
+            return (
+              <Card className="p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold">
+                      Class Attendance Register · {activeClassEntry?.classRoom.name}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Mark each student, then click Submit &amp; Lock Attendance. Once submitted, it cannot be changed.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Input type="date" className="w-40" value={attDate} onChange={(e) => setAttDate(e.target.value)} />
+                    <Select className="w-40" value={activeClassEntry?.classRoom.id || ''} onChange={(e) => setSelectedClassId(e.target.value)}>
+                      {accessibleClasses.map((entry) => (
+                        <option key={entry.classRoom.id} value={entry.classRoom.id}>{entry.classRoom.name}</option>
+                      ))}
+                    </Select>
+                    <Select
+                      className="w-36"
+                      value={attSession}
+                      onChange={(e) => setAttSession(e.target.value as 'Morning' | 'Afternoon' | 'Full Day')}
+                    >
+                      <option value="Morning">Morning</option>
+                      <option value="Afternoon">Afternoon</option>
+                      <option value="Full Day">Full Day</option>
+                    </Select>
+                  </div>
+                </div>
+
+                {attendanceError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{attendanceError}</span>
+                  </div>
+                )}
+
+                {isAttendanceLocked ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    <div className="flex items-start gap-2.5">
+                      <Lock className="h-4 w-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
+                      <div>
+                        <div className="font-bold">Submitted &amp; Permanently Locked</div>
+                        <div className="text-emerald-800 dark:text-emerald-300 mt-0.5">
+                          Submitted by <strong>{lockedAttendanceMeta?.submittedByName || 'Class Teacher'}</strong>
+                          {lockedAttendanceMeta?.submittedAt
+                            ? ` on ${new Date(lockedAttendanceMeta.submittedAt).toLocaleString()}`
+                            : ''}
+                          . This register cannot be edited or corrected again.
                         </div>
                       </div>
-                      <div className="flex gap-1.5">
-                        {(['present', 'late', 'absent', 'excused'] as const).map((st) => (
-                          <Button
-                            key={st}
-                            size="sm"
-                            variant={rec?.status === st ? 'primary' : 'outline'}
-                            onClick={() => handleMarkAttendance(stu, st)}
-                          >
-                            {st}
-                          </Button>
-                        ))}
-                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            </Card>
-          )}
+                  </div>
+                ) : !canSubmitAttendance ? (
+                  <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                    <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>Only the assigned Class Teacher for {activeClassEntry?.classRoom.name} or a School Administrator can mark and submit attendance.</span>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span>
+                      Marked:{' '}
+                      <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                        {totalMarked} / {classStudents.length}
+                      </strong>
+                    </span>
+                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                      Present: {statusCounts.present}
+                    </span>
+                    <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                      Late: {statusCounts.late}
+                    </span>
+                    <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                      Absent: {statusCounts.absent}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                      Excused: {statusCounts.excused}
+                    </span>
+                  </div>
+                  {!isAttendanceLocked && canSubmitAttendance && classStudents.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant="outline" onClick={handleMarkAllPresent}>
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Mark All Present
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={totalMarked === 0 || submittingAttendance}
+                        onClick={() => setShowSubmitAttModal(true)}
+                      >
+                        <Lock className="h-3.5 w-3.5" /> Submit &amp; Lock Attendance
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {classStudents.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
+                    No active students enrolled in {activeClassEntry?.classRoom.name} yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {classStudents.map((stu) => {
+                      const rec = slotAttendanceRecords.find((a) => a.targetId === stu.id);
+                      const currentStatus = isAttendanceLocked
+                        ? rec?.status
+                        : draftAttendance[stu.id] || rec?.status;
+                      const badgeTone =
+                        currentStatus === 'present'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : currentStatus === 'late'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                            : currentStatus === 'absent'
+                              ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                              : currentStatus === 'excused'
+                                ? 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300'
+                                : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400';
+
+                      return (
+                        <div key={stu.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                          <div className="flex items-center gap-3">
+                            {stu.photoUrl ? (
+                              <img
+                                src={stu.photoUrl}
+                                alt={`${stu.firstName} ${stu.lastName}`}
+                                referrerPolicy="no-referrer"
+                                className="h-9 w-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-xs font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {getInitials(`${stu.firstName} ${stu.lastName}`)}
+                              </div>
+                            )}
+                            <div>
+                              <div className="font-medium">{stu.firstName} {stu.lastName}</div>
+                              <div className="text-xs font-mono text-slate-500">
+                                {stu.studentIdCode} ·{' '}
+                                {currentStatus ? `Status: ${currentStatus}` : 'Not marked yet'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {isAttendanceLocked || !canSubmitAttendance ? (
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold capitalize ${badgeTone}`}
+                            >
+                              {isAttendanceLocked && <Lock className="h-3 w-3" />}
+                              <span>{currentStatus || 'Not recorded'}</span>
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {(['present', 'late', 'absent', 'excused'] as const).map((st) => (
+                                <Button
+                                  key={st}
+                                  size="sm"
+                                  className="capitalize"
+                                  variant={currentStatus === st ? 'primary' : 'outline'}
+                                  onClick={() => handleMarkAttendanceDraft(stu.id, st)}
+                                >
+                                  {st}
+                                </Button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!isAttendanceLocked && canSubmitAttendance && classStudents.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+                    <p className="text-xs text-slate-500">
+                      Draft changes are only saved when you submit and lock the attendance register.
+                    </p>
+                    <Button
+                      disabled={totalMarked === 0 || submittingAttendance}
+                      onClick={() => setShowSubmitAttModal(true)}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      {submittingAttendance ? 'Submitting...' : 'Submit & Lock Attendance'}
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            );
+          })()}
 
           {tab === 'timetable' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
@@ -2321,6 +2788,9 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                     <Button size="sm" variant="outline" onClick={() => setIdCardStudent(profileStudent)}>
                       <IdCard className="h-3.5 w-3.5" /> Printable ID Card (Front &amp; Back)
                     </Button>
+                    <Button size="sm" variant="outline" onClick={() => setEditRequestStudent(profileStudent)}>
+                      <Pencil className="h-3.5 w-3.5" /> Request Edit
+                    </Button>
                     {latestExam && (
                       <>
                         <Button
@@ -2652,6 +3122,84 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           </Modal>
         );
       })()}
+
+      {/* Permanent Attendance Submission Confirmation Modal */}
+      <Modal
+        open={showSubmitAttModal}
+        onClose={() => !submittingAttendance && setShowSubmitAttModal(false)}
+        title="Confirm & Lock Attendance Register"
+        subtitle={
+          activeClassEntry
+            ? `${activeClassEntry.classRoom.name} · ${attDate} · ${attSession}`
+            : ''
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200 space-y-1.5">
+            <div className="flex items-center gap-2 font-bold">
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>Important: Permanent Submission</span>
+            </div>
+            <p className="leading-relaxed">
+              Once you submit attendance for <strong>{activeClassEntry?.classRoom.name}</strong> on{' '}
+              <strong>{attDate} ({attSession})</strong>, it will be permanently locked and{' '}
+              <strong>cannot be edited or corrected again</strong>.
+            </p>
+          </div>
+
+          {(() => {
+            const unmarked = classStudents.filter((stu) => {
+              const saved = slotAttendanceRecords.find((a) => a.targetId === stu.id);
+              return !(draftAttendance[stu.id] || saved?.status);
+            });
+            return (
+              <p className="text-slate-600 dark:text-slate-300">
+                Marked students: <strong>{classStudents.length - unmarked.length}</strong> of{' '}
+                <strong>{classStudents.length}</strong>.
+                {unmarked.length > 0 && (
+                  <span className="block mt-1 text-rose-700 dark:text-rose-400 font-medium">
+                    Warning: {unmarked.length} student{unmarked.length === 1 ? ' is' : 's are'} still unmarked and will not be included.
+                  </span>
+                )}
+              </p>
+            );
+          })()}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              disabled={submittingAttendance}
+              onClick={() => setShowSubmitAttModal(false)}
+            >
+              Go Back &amp; Review
+            </Button>
+            <Button
+              disabled={submittingAttendance}
+              onClick={() => void handleConfirmSubmitAttendance()}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              {submittingAttendance ? 'Submitting...' : 'Yes, Submit & Lock'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <StudentEditRequestModal
+        open={Boolean(editRequestStudent)}
+        schoolId={school.id}
+        student={editRequestStudent}
+        className={
+          editRequestStudent
+            ? classes.find((c) => c.id === editRequestStudent.classId)?.name ||
+              activeClassEntry?.classRoom.name ||
+              'Class'
+            : ''
+        }
+        onClose={() => setEditRequestStudent(null)}
+        onSubmitted={(req) =>
+          setNotice(`Edit request for ${req.studentName} sent for HOD/Administrator approval.`)
+        }
+      />
     </div>
   );
 };

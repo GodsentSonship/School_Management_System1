@@ -1,7 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Hash, MessageSquare, Send, Trash2, User, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Hash, Lock, MessageSquare, RefreshCw, Send, Trash2, User, Users } from 'lucide-react';
 import type { ChatMessage, Employee, School } from '../../types/edugap';
-import { createTenantRecord, deleteTenantRecord } from '../../services/edugapService';
+import {
+  deleteScopedChatMessage,
+  fetchChatDirectory,
+  fetchScopedChatMessages,
+  sendScopedChatMessage,
+  type ChatDirectoryParticipant,
+} from '../../services/edugapService';
 import { getInitials } from '../../lib/utils';
 import { Button, Card, Input, Select } from '../ui/Primitives';
 
@@ -13,13 +19,6 @@ interface ChatRoomModuleProps {
   actorEmail: string;
   fixedSenderEmployee?: Employee | null;
   lockIdentity?: boolean;
-}
-
-interface ChatParticipant {
-  id: string;
-  name: string;
-  role: string;
-  email?: string;
 }
 
 const GROUP_CHANNELS = [
@@ -40,6 +39,16 @@ const GROUP_CHANNELS = [
   },
 ];
 
+function isMessageInDmThread(msg: ChatMessage, participantA: string, participantB: string): boolean {
+  if (!participantA || !participantB) return false;
+  if (msg.channelType !== 'direct' && !String(msg.channelId || '').startsWith('dm:')) return false;
+  const canonical = `dm:${[participantA, participantB].sort().join('__')}`;
+  if (msg.channelId === canonical) return true;
+  const s = msg.senderParticipantId || '';
+  const r = msg.recipientParticipantId || '';
+  return (s === participantA && r === participantB) || (s === participantB && r === participantA);
+}
+
 export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
   school,
   employees,
@@ -49,54 +58,131 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
   fixedSenderEmployee,
   lockIdentity = false,
 }) => {
-  const participants = useMemo<ChatParticipant[]>(() => {
+  const [directoryParticipants, setDirectoryParticipants] = useState<ChatDirectoryParticipant[]>([]);
+  const [serverSelfId, setServerSelfId] = useState('');
+  const [serverMessages, setServerMessages] = useState<ChatMessage[] | null>(null);
+  const [loadingChat, setLoadingChat] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const loadDirectoryAndMessages = useCallback(
+    async (silent = false) => {
+      if (!school.id) return;
+      if (!silent) setLoadingChat(true);
+      else setRefreshing(true);
+      try {
+        const [dirRes, msgRes] = await Promise.all([
+          fetchChatDirectory(school.id),
+          fetchScopedChatMessages(school.id),
+        ]);
+        setDirectoryParticipants(dirRes.participants);
+        if (dirRes.selfId || msgRes.selfId) {
+          setServerSelfId(msgRes.selfId || dirRes.selfId);
+        }
+        setServerMessages(msgRes.messages);
+        setChatError('');
+      } catch (err) {
+        if (!silent) {
+          setChatError(err instanceof Error ? err.message : 'Unable to load school messages right now.');
+        }
+      } finally {
+        setLoadingChat(false);
+        setRefreshing(false);
+      }
+    },
+    [school.id]
+  );
+
+  useEffect(() => {
+    void loadDirectoryAndMessages(false);
+    const timer = window.setInterval(() => {
+      void loadDirectoryAndMessages(true);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [loadDirectoryAndMessages]);
+
+  // Combine server directory with fallback local list so UI renders immediately while fetching
+  const participants = useMemo<ChatDirectoryParticipant[]>(() => {
+    if (directoryParticipants.length > 0) return directoryParticipants;
     const adminId = `admin:${school.ownerUid}`;
-    const list: ChatParticipant[] = [
+    const list: ChatDirectoryParticipant[] = [
       {
         id: adminId,
         name: school.headteacherName || school.proprietorName || 'School Administrator',
         role: 'School Administrator',
-        email: school.email,
+        email: school.email || '',
+        department: 'Administration',
+        isAdmin: true,
       },
     ];
     employees.forEach((emp) => {
+      if (emp.roleTitle === 'Non-Teaching Staff' || (emp.category === 'Non-Teaching' && !emp.email)) {
+        return;
+      }
       list.push({
         id: emp.id,
         name: emp.fullName,
         role: emp.roleTitle || emp.category,
-        email: emp.email,
+        email: emp.email || '',
+        department: emp.department || '',
+        isAdmin: false,
       });
     });
     return list;
-  }, [school.ownerUid, school.headteacherName, school.proprietorName, school.email, employees]);
+  }, [directoryParticipants, school.ownerUid, school.headteacherName, school.proprietorName, school.email, employees]);
+
+  const effectiveMessages = useMemo<ChatMessage[]>(() => {
+    if (serverMessages !== null) return serverMessages;
+    return messages;
+  }, [serverMessages, messages]);
 
   const matchedSelf = useMemo(() => {
-    if (fixedSenderEmployee) return participants.find((p) => p.id === fixedSenderEmployee.id);
-    const byEmail = employees.find(
-      (e) => e.email && e.email.trim().toLowerCase() === actorEmail.trim().toLowerCase()
-    );
-    if (byEmail) return participants.find((p) => p.id === byEmail.id);
+    if (fixedSenderEmployee) {
+      const byFixed = participants.find((p) => p.id === fixedSenderEmployee.id);
+      if (byFixed) return byFixed;
+    }
+    if (serverSelfId) {
+      const byServer = participants.find((p) => p.id === serverSelfId);
+      if (byServer) return byServer;
+    }
+    const emailLower = actorEmail.trim().toLowerCase();
+    if (emailLower) {
+      const byEmail = participants.find((p) => p.email && p.email.trim().toLowerCase() === emailLower);
+      if (byEmail) return byEmail;
+    }
     return participants[0];
-  }, [fixedSenderEmployee, employees, actorEmail, participants]);
+  }, [fixedSenderEmployee, serverSelfId, actorEmail, participants]);
 
   const [senderParticipantId, setSenderParticipantId] = useState(
-    matchedSelf?.id || `admin:${school.ownerUid}`
+    matchedSelf?.id || serverSelfId || `admin:${school.ownerUid}`
   );
 
   useEffect(() => {
+    if (lockIdentity) {
+      if (matchedSelf?.id) setSenderParticipantId(matchedSelf.id);
+      else if (serverSelfId) setSenderParticipantId(serverSelfId);
+      return;
+    }
     if (fixedSenderEmployee) {
       setSenderParticipantId(fixedSenderEmployee.id);
-    } else if (matchedSelf) {
+    } else if (matchedSelf && !participants.some((p) => p.id === senderParticipantId)) {
+      setSenderParticipantId(matchedSelf.id);
+    } else if (matchedSelf && senderParticipantId === `admin:${school.ownerUid}` && matchedSelf.id !== senderParticipantId) {
       setSenderParticipantId(matchedSelf.id);
     }
-  }, [fixedSenderEmployee, matchedSelf]);
+  }, [lockIdentity, fixedSenderEmployee, matchedSelf, serverSelfId, participants, senderParticipantId, school.ownerUid]);
 
   const currentSender =
-    participants.find((p) => p.id === senderParticipantId) ||
-    matchedSelf || {
-      id: `user:${actorUid}`,
-      name: actorEmail.split('@')[0] || 'Staff Member',
-      role: 'Staff',
+    (lockIdentity
+      ? matchedSelf
+      : participants.find((p) => p.id === senderParticipantId) || matchedSelf) || {
+      id: serverSelfId || `member:${actorUid}`,
+      name: fixedSenderEmployee?.fullName || actorEmail.split('@')[0] || 'Staff Member',
+      role: fixedSenderEmployee?.roleTitle || 'Staff',
+      email: actorEmail,
+      department: fixedSenderEmployee?.department || '',
+      isAdmin: false,
     };
 
   const [chatMode, setChatMode] = useState<'group' | 'direct'>('group');
@@ -112,18 +198,17 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
   );
 
   useEffect(() => {
-    if (!selectedRecipientId && otherParticipants.length > 0) {
-      setSelectedRecipientId(otherParticipants[0].id);
-    } else if (
-      selectedRecipientId &&
-      !otherParticipants.some((p) => p.id === selectedRecipientId) &&
-      otherParticipants.length > 0
-    ) {
+    if (otherParticipants.length === 0) {
+      if (selectedRecipientId) setSelectedRecipientId('');
+      return;
+    }
+    if (!selectedRecipientId || !otherParticipants.some((p) => p.id === selectedRecipientId)) {
       setSelectedRecipientId(otherParticipants[0].id);
     }
   }, [otherParticipants, selectedRecipientId]);
 
-  const activeRecipient = otherParticipants.find((p) => p.id === selectedRecipientId) || otherParticipants[0];
+  const activeRecipient =
+    otherParticipants.find((p) => p.id === selectedRecipientId) || otherParticipants[0];
   const activeGroup = GROUP_CHANNELS.find((g) => g.id === selectedGroupId) || GROUP_CHANNELS[0];
 
   const activeChannelId = useMemo(() => {
@@ -134,16 +219,25 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
 
   const channelMessages = useMemo(() => {
     if (!activeChannelId) return [];
-    return messages
-      .filter((m) => m.channelId === activeChannelId)
-      .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
-  }, [messages, activeChannelId]);
+    const list =
+      chatMode === 'group'
+        ? effectiveMessages.filter((m) => m.channelId === activeGroup.id)
+        : activeRecipient
+          ? effectiveMessages.filter((m) => isMessageInDmThread(m, currentSender.id, activeRecipient.id))
+          : [];
+    return [...list].sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+  }, [effectiveMessages, activeChannelId, chatMode, activeGroup.id, activeRecipient, currentSender.id]);
 
   const filteredDirectory = useMemo(() => {
     const q = searchPeople.trim().toLowerCase();
     if (!q) return otherParticipants;
     return otherParticipants.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.role.toLowerCase().includes(q)
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.role.toLowerCase().includes(q) ||
+        (p.department && p.department.toLowerCase().includes(q))
     );
   }, [otherParticipants, searchPeople]);
 
@@ -155,32 +249,49 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = draftText.trim();
-    if (!text || !activeChannelId) return;
+    if (!text) return;
+    if (chatMode === 'direct' && !activeRecipient) {
+      setChatError('Select a staff member or administrator before sending a direct message.');
+      return;
+    }
+
     setSending(true);
+    setChatError('');
     try {
-      await createTenantRecord(school.id, 'chatMessages', {
+      const sent = await sendScopedChatMessage(school.id, {
         channelType: chatMode,
-        channelId: activeChannelId,
+        channelId: chatMode === 'group' ? activeGroup.id : activeChannelId,
         channelName:
           chatMode === 'group'
             ? activeGroup.name
             : `${currentSender.name} ↔ ${activeRecipient?.name || 'Staff'}`,
-        senderUid: actorUid,
-        senderParticipantId: currentSender.id,
-        senderName: currentSender.name,
-        senderRole: currentSender.role,
-        ...(chatMode === 'direct' && activeRecipient
-          ? {
-              recipientParticipantId: activeRecipient.id,
-              recipientName: activeRecipient.name,
-              recipientRole: activeRecipient.role,
-            }
-          : {}),
+        senderParticipantId: !lockIdentity ? currentSender.id : undefined,
+        recipientParticipantId: chatMode === 'direct' ? activeRecipient?.id : undefined,
         text,
       });
+      setServerMessages((prev) => {
+        const base = prev ?? messages;
+        if (base.some((m) => m.id === sent.id)) return base;
+        return [...base, sent];
+      });
       setDraftText('');
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to send message right now.');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msgId: string) => {
+    setDeletingId(msgId);
+    setChatError('');
+    try {
+      await deleteScopedChatMessage(school.id, msgId);
+      setServerMessages((prev) => (prev ?? messages).filter((m) => m.id !== msgId));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to delete message.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -190,11 +301,22 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
         <div>
           <h2 className="font-display text-xl font-bold">School Communication Chat Room</h2>
           <p className="text-xs text-slate-500">
-            Select a specific teacher, staff member, or administrator for direct messaging, or communicate in a group channel.
+            Message a teacher, staff member, or School Administrator privately, or post in a group channel.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={refreshing || loadingChat}
+            onClick={() => void loadDirectoryAndMessages(true)}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+
           {!lockIdentity && !fixedSenderEmployee && participants.length > 1 && (
             <div className="flex items-center gap-2">
               <span className="text-xs text-slate-500 whitespace-nowrap">Chatting as:</span>
@@ -241,6 +363,13 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
         </div>
       </div>
 
+      {chatError && (
+        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{chatError}</span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left Sidebar: Group Channels & People Selector */}
         <Card className="lg:col-span-4 p-4 space-y-5 flex flex-col">
@@ -249,7 +378,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
             <div className="space-y-1.5">
               {GROUP_CHANNELS.map((grp) => {
                 const active = chatMode === 'group' && selectedGroupId === grp.id;
-                const count = messages.filter((m) => m.channelId === grp.id).length;
+                const count = effectiveMessages.filter((m) => m.channelId === grp.id).length;
                 return (
                   <button
                     key={grp.id}
@@ -279,25 +408,33 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
 
           <div className="border-t border-slate-200 pt-4 dark:border-slate-800 space-y-2.5 flex-1 flex flex-col min-h-0">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-slate-500">Select Person (Direct Message)</p>
+              <p className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                <Lock className="h-3 w-3" />
+                <span>Private Direct Messages</span>
+              </p>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">{otherParticipants.length}</span>
             </div>
             <Input
-              placeholder="Find teacher or admin..."
+              placeholder="Find teacher, HOD, or admin..."
               className="h-8 text-xs"
               value={searchPeople}
               onChange={(e) => setSearchPeople(e.target.value)}
             />
             <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-              {filteredDirectory.length === 0 ? (
+              {loadingChat && directoryParticipants.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3">Loading school staff directory...</p>
+              ) : filteredDirectory.length === 0 ? (
                 <p className="text-xs text-slate-500 py-3">
-                  No other staff or teachers registered yet. Add teachers in HR &amp; Payroll to message them individually.
+                  {otherParticipants.length === 0
+                    ? 'No other teaching staff or administrators are available yet.'
+                    : 'No staff member matches your search.'}
                 </p>
               ) : (
                 filteredDirectory.map((person) => {
-                  const dmId = `dm:${[currentSender.id, person.id].sort().join('__')}`;
                   const active = chatMode === 'direct' && activeRecipient?.id === person.id;
-                  const msgCount = messages.filter((m) => m.channelId === dmId).length;
+                  const msgCount = effectiveMessages.filter((m) =>
+                    isMessageInDmThread(m, currentSender.id, person.id)
+                  ).length;
                   return (
                     <button
                       key={person.id}
@@ -318,7 +455,10 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold truncate">{person.name}</div>
-                          <div className="text-[11px] text-slate-500 truncate">{person.role}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {person.role}
+                            {person.department ? ` · ${person.department}` : ''}
+                          </div>
                         </div>
                       </div>
                       {msgCount > 0 && (
@@ -341,7 +481,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                 {chatMode === 'group' ? (
                   <Users className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
                 ) : (
-                  <User className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
+                  <Lock className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
                 )}
                 <h3 className="text-sm font-bold truncate">
                   {chatMode === 'group'
@@ -355,7 +495,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                 {chatMode === 'group'
                   ? activeGroup.desc
                   : activeRecipient
-                    ? `Private 1-on-1 message thread between ${currentSender.name} and ${activeRecipient.name}`
+                    ? `Private 1-on-1 message visible only to you and ${activeRecipient.name}`
                     : 'Choose a teacher, staff member, or School Administrator to message directly'}
               </p>
             </div>
@@ -377,7 +517,11 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
 
           {/* Message Feed */}
           <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-slate-50/50 dark:bg-slate-950/30">
-            {channelMessages.length === 0 ? (
+            {loadingChat && channelMessages.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-500 py-12">
+                Loading conversation...
+              </div>
+            ) : channelMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center py-12 space-y-2">
                 <MessageSquare className="h-8 w-8 text-slate-300 dark:text-slate-700" />
                 <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -387,13 +531,14 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                   {chatMode === 'group'
                     ? `Start the conversation in ${activeGroup.name}.`
                     : activeRecipient
-                      ? `Send a direct message to ${activeRecipient.name}.`
+                      ? `Send a private direct message to ${activeRecipient.name}.`
                       : 'Select a recipient from the left directory or switch to Group Chat.'}
                 </p>
               </div>
             ) : (
               channelMessages.map((msg) => {
-                const isMine = msg.senderParticipantId === currentSender.id;
+                const isMine =
+                  msg.senderParticipantId === currentSender.id || msg.senderUid === actorUid;
                 const timeLabel = msg.createdAt
                   ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                   : '';
@@ -413,15 +558,17 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                         <span className="font-mono tabular-nums">{timeLabel}</span>
                       </div>
                       <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.text}</p>
-                      {(isMine || msg.senderUid === actorUid) && (
+                      {(isMine || !lockIdentity) && (
                         <div className="flex justify-end pt-0.5">
                           <button
                             type="button"
-                            onClick={() => deleteTenantRecord(school.id, 'chatMessages', msg.id)}
-                            className="inline-flex items-center gap-1 text-[10px] opacity-70 hover:opacity-100 cursor-pointer"
+                            disabled={deletingId === msg.id}
+                            onClick={() => void handleDeleteMessage(msg.id)}
+                            className="inline-flex items-center gap-1 text-[10px] opacity-70 hover:opacity-100 cursor-pointer disabled:opacity-40"
                             title="Delete message"
                           >
-                            <Trash2 className="h-3 w-3" /> Remove
+                            <Trash2 className="h-3 w-3" />{' '}
+                            {deletingId === msg.id ? 'Removing...' : 'Remove'}
                           </button>
                         </div>
                       )}
@@ -443,7 +590,7 @@ export const ChatRoomModule: React.FC<ChatRoomModuleProps> = ({
                 chatMode === 'group'
                   ? `Message ${activeGroup.name} as ${currentSender.name}...`
                   : activeRecipient
-                    ? `Send direct message to ${activeRecipient.name}...`
+                    ? `Send private direct message to ${activeRecipient.name}...`
                     : 'Select a recipient first...'
               }
               disabled={!activeChannelId || sending}
