@@ -9,6 +9,7 @@ import {
   setActiveSchoolManifest,
 } from './hooks/usePWAInstall';
 import { getSchoolExpiryIso, isSchoolPlanExpired } from './lib/subscription';
+import { computeLogoVersion } from './lib/schoolIconGenerator';
 import {
   checkOwnerInitAllowed,
   claimPortalInvite,
@@ -1250,13 +1251,18 @@ export default function App() {
           .replace(/^-+|-+$/g, '')
           .slice(0, 56);
         if (slug) {
+          const expectedLogoVersion = computeLogoVersion(activeSchool.logoUrl || '');
+          const hasCurrentIcons = Boolean(
+            activeSchool.pwaIcons?.icon192Path &&
+              (!expectedLogoVersion || activeSchool.pwaIcons.version === expectedLogoVersion)
+          );
           return setActiveSchoolManifest({
             slug,
             schoolName: activeSchool.name,
             primaryColor: activeSchool.primaryColor,
             logoUrl: activeSchool.logoUrl,
-            logoVersion: activeSchool.pwaIcons?.version,
-            hasCustomPwaIcons: Boolean(activeSchool.pwaIcons?.icon192Path),
+            logoVersion: hasCurrentIcons ? activeSchool.pwaIcons?.version : expectedLogoVersion,
+            hasCustomPwaIcons: hasCurrentIcons,
           });
         }
       }
@@ -1823,6 +1829,9 @@ export default function App() {
             }
           }}
           onSwitchSchool={(sch) => setActiveSchool(sch)}
+          onSchoolUpdated={(updated) =>
+            setActiveSchool((prev) => (prev && prev.id === updated.id ? updated : prev))
+          }
           onRegisterNewSchool={() => setView('onboarding')}
           onSignOut={handleSignOut}
         />

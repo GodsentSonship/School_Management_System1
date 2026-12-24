@@ -174,12 +174,23 @@ export function setActiveSchoolManifest(params: {
     }
   }
 
-  document.title = `${params.schoolName} — EDUGAP`;
-  if (themeMeta) themeMeta.setAttribute('content', safeColor);
-  if (appleTitleMeta) {
-    const compact = params.schoolName.replace(/[^A-Za-z0-9\s]/g, '').trim();
-    appleTitleMeta.setAttribute('content', (compact.length <= 12 && compact.length >= 2 ? compact : compact.split(/\s+/)[0] || 'EDUGAP').slice(0, 12));
+  const fullSchoolName = String(params.schoolName || '').trim() || 'EDUGAP School';
+  const appNameMetaExisting = document.querySelector<HTMLMetaElement>('meta[name="application-name"]');
+  const createdAppNameMeta = !appNameMetaExisting;
+  const appNameMeta = appNameMetaExisting || document.createElement('meta');
+  const prevAppName = appNameMeta.getAttribute('content') || '';
+  if (createdAppNameMeta) {
+    appNameMeta.setAttribute('name', 'application-name');
+    document.head.appendChild(appNameMeta);
   }
+  const ogTitleMeta = document.querySelector<HTMLMetaElement>('meta[property="og:title"]');
+  const prevOgTitle = ogTitleMeta?.getAttribute('content') || '';
+
+  document.title = fullSchoolName;
+  if (themeMeta) themeMeta.setAttribute('content', safeColor);
+  if (appleTitleMeta) appleTitleMeta.setAttribute('content', fullSchoolName);
+  appNameMeta.setAttribute('content', fullSchoolName);
+  if (ogTitleMeta) ogTitleMeta.setAttribute('content', fullSchoolName);
 
   return () => {
     cancelled = true;
@@ -189,6 +200,12 @@ export function setActiveSchoolManifest(params: {
     document.title = prevTitle;
     if (themeMeta) themeMeta.setAttribute('content', prevThemeColor);
     if (appleTitleMeta) appleTitleMeta.setAttribute('content', prevAppleTitle);
+    if (createdAppNameMeta) {
+      appNameMeta.remove();
+    } else {
+      appNameMeta.setAttribute('content', prevAppName);
+    }
+    if (ogTitleMeta) ogTitleMeta.setAttribute('content', prevOgTitle);
     if (appleIconLink) appleIconLink.setAttribute('href', prevAppleIconHref);
     if (faviconLink) {
       faviconLink.setAttribute('href', prevFaviconHref);

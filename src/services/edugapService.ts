@@ -5877,19 +5877,24 @@ export async function updateSchoolMetaViaAdminApi(schoolId: string, updates: Rec
   }
 }
 
-export async function syncSchoolPwaIcons(schoolId: string, logoUrl: string): Promise<boolean> {
-  if (!schoolId || !logoUrl) return false;
+export async function syncSchoolPwaIcons(
+  schoolId: string,
+  logoUrl: string
+): Promise<{ ok: boolean; pwaIcons?: School['pwaIcons'] }> {
+  if (!schoolId || !logoUrl) return { ok: false };
   try {
     const { generateSchoolPwaIconSet } = await import('../lib/schoolIconGenerator');
     const iconSet = await generateSchoolPwaIconSet(logoUrl);
-    if (!iconSet) return false;
+    if (!iconSet) return { ok: false };
     const res = await authenticatedFetch(`/api/schools/${encodeURIComponent(schoolId)}/pwa-icons`, {
       method: 'POST',
       body: JSON.stringify(iconSet),
     });
-    return res.ok;
+    if (!res.ok) return { ok: false };
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pwaIcons?: School['pwaIcons'] };
+    return { ok: Boolean(data.ok ?? true), pwaIcons: data.pwaIcons };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 

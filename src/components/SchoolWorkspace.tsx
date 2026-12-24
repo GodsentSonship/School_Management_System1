@@ -215,6 +215,7 @@ interface SchoolWorkspaceProps {
   showAdminActivationBanner?: boolean;
   onToggleDark: () => void;
   onSwitchSchool: (school: School) => void;
+  onSchoolUpdated?: (school: School) => void;
   onRegisterNewSchool: () => void;
   onSignOut: () => void;
 }
@@ -286,6 +287,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   showAdminActivationBanner = false,
   onToggleDark,
   onSwitchSchool,
+  onSchoolUpdated,
   onRegisterNewSchool,
   onSignOut,
 }) => {
@@ -463,8 +465,19 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     const syncKey = `${currentSchool.id}:${expectedVersion}`;
     if (pwaIconSyncAttemptedRef.current.has(syncKey)) return;
     pwaIconSyncAttemptedRef.current.add(syncKey);
-    void syncSchoolPwaIcons(currentSchool.id, currentSchool.logoUrl);
-  }, [isAdminOrOwner, currentSchool.id, currentSchool.logoUrl, currentSchool.pwaIcons?.version]);
+    let cancelled = false;
+    void syncSchoolPwaIcons(currentSchool.id, currentSchool.logoUrl).then((res) => {
+      if (cancelled || !res.ok || !res.pwaIcons) return;
+      const nextPwaIcons = res.pwaIcons;
+      setLiveSchool((prev) =>
+        prev && prev.id === currentSchool.id ? { ...prev, pwaIcons: nextPwaIcons } : prev
+      );
+      onSchoolUpdated?.({ ...currentSchool, pwaIcons: nextPwaIcons });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminOrOwner, currentSchool.id, currentSchool.logoUrl, currentSchool.pwaIcons?.version, onSchoolUpdated]);
 
   useEffect(() => {
     if (!isAdminOrOwner || isLiveSchoolLocked || !currentSchool.id || !currentSchool.smsSenderId) return;
@@ -2619,7 +2632,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 actorUid={actorUid}
                 actorEmail={actorEmail}
                 isSchoolAdmin={isAdminOrOwner}
-                onSchoolUpdated={(updated) => setLiveSchool(updated)}
+                onSchoolUpdated={(updated) => {
+                  setLiveSchool(updated);
+                  onSchoolUpdated?.(updated);
+                }}
                 onMaterialCreated={(mat) =>
                   setLearningMaterials((prev) => [mat, ...prev.filter((m) => m.id !== mat.id)])
                 }

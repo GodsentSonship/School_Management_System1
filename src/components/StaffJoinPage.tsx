@@ -68,7 +68,7 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
 
   useEffect(() => {
     if (!meta) return;
-    const slug = String(meta.schoolName || meta.schoolCode || '')
+    const slug = String(meta.portalSlug || meta.schoolName || meta.schoolCode || '')
       .toLowerCase()
       .normalize('NFKD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -82,8 +82,11 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
     return setActiveSchoolManifest({
       slug,
       schoolName: meta.schoolName,
+      primaryColor: meta.primaryColor,
       joinToken: token,
       logoUrl: meta.logoUrl,
+      logoVersion: meta.logoVersion,
+      hasCustomPwaIcons: meta.hasCustomPwaIcons,
     });
   }, [meta, token, isStandalone]);
 

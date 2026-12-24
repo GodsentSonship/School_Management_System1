@@ -2813,7 +2813,13 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                           preserveTransparency: true,
                         });
                         await updateSchoolProfile(school.id, { logoUrl });
-                        void syncSchoolPwaIcons(school.id, logoUrl);
+                        const baseUpdated: School = { ...school, logoUrl, pwaIcons: undefined };
+                        onSchoolUpdated?.(baseUpdated);
+                        void syncSchoolPwaIcons(school.id, logoUrl).then((res) => {
+                          if (res.ok && res.pwaIcons) {
+                            onSchoolUpdated?.({ ...baseUpdated, pwaIcons: res.pwaIcons });
+                          }
+                        });
                         await logAuditEvent(school.id, actorUid, actorEmail, 'LOGO_UPDATED', 'schools', school.id, 'Updated official school logo');
                         setNotice('Official school logo updated across portals, installed apps, and PDF documents.');
                         e.target.value = '';
@@ -2826,6 +2832,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                       variant="outline"
                       onClick={async () => {
                         await updateSchoolProfile(school.id, { logoUrl: '' });
+                        onSchoolUpdated?.({ ...school, logoUrl: '', pwaIcons: undefined });
                         void clearSchoolPwaIcons(school.id);
                         setNotice('School logo removed.');
                       }}

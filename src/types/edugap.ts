@@ -1299,7 +1299,10 @@ export interface PublicInviteMeta {
   schoolName: string;
   schoolCode: string;
   portalSlug?: string;
+  primaryColor?: string;
   logoUrl?: string;
+  logoVersion?: string;
+  hasCustomPwaIcons?: boolean;
   role: string;
   inviteType: 'direct' | 'staff_join_link';
   status: 'pending' | 'claimed' | 'revoked';
