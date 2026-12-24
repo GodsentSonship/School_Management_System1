@@ -33,10 +33,12 @@ import {
   Printer,
   Receipt,
   Search,
+  Settings,
   TrendingDown,
   TrendingUp,
   User,
   UserCheck,
+  Utensils,
 } from 'lucide-react';
 import type {
   AcademicYear,
@@ -71,8 +73,10 @@ export type ParentPortalTab =
   | 'academics'
   | 'assignments'
   | 'books'
+  | 'menu'
   | 'financials'
-  | 'messages';
+  | 'messages'
+  | 'settings';
 
 interface ParentDashboardOverviewProps {
   school: School;
@@ -146,6 +150,16 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
     invoice?: Invoice;
     student?: Student;
   } | null>(null);
+  const readStorageKey = `edugap_parent_notifs_read_v1:${school.id}`;
+  const [readNoticeIds, setReadNoticeIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(readStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
   const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
@@ -335,6 +349,32 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
       .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime())
       .slice(0, 8);
   }, [notifications, wardContext?.wardWelfare, complaints]);
+
+  const unreadNoticesCount = useMemo(() => {
+    const readSet = new Set(readNoticeIds);
+    return noticeItems.filter((n) => !readSet.has(n.id)).length;
+  }, [noticeItems, readNoticeIds]);
+
+  const handleMarkAllNoticesRead = () => {
+    const allIds = Array.from(new Set([...readNoticeIds, ...noticeItems.map((n) => n.id)]));
+    setReadNoticeIds(allIds);
+    try {
+      window.localStorage.setItem(readStorageKey, JSON.stringify(allIds));
+    } catch {
+      // ignore storage quota
+    }
+  };
+
+  const upcomingExams = useMemo(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return [...exams]
+      .filter((ex) => {
+        if (!ex.startDate) return ex.status !== 'locked';
+        return ex.startDate.slice(0, 10) >= todayIso || (ex.endDate && ex.endDate.slice(0, 10) >= todayIso);
+      })
+      .sort((a, b) => (a.startDate || '9999').localeCompare(b.startDate || '9999'))
+      .slice(0, 4);
+  }, [exams]);
 
   // Financial Reports Table Rows
   const financialRows = useMemo(() => {
@@ -967,14 +1007,100 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
             )}
           </Card>
 
-          {/* Notice Board Card matching mockup */}
+          {/* Upcoming Exams & Weekly Menu Quick Row */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <Card className="lg:col-span-7 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-white/10">
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-[#0b3a75] dark:text-sky-400" />
+                  <h3 className="text-sm font-bold text-slate-950 dark:text-white">Upcoming Exams</h3>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => onNavigateTab('academics')}>
+                  View Reports
+                </Button>
+              </div>
+              {upcomingExams.length === 0 ? (
+                <p className="py-5 text-center text-xs text-slate-500">
+                  No scheduled exams yet. Exam dates will appear here once announced by the school.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {upcomingExams.map((ex) => {
+                    const startMs = ex.startDate ? new Date(`${ex.startDate.slice(0, 10)}T00:00:00`).getTime() : NaN;
+                    const diffDays = Number.isFinite(startMs)
+                      ? Math.ceil((startMs - new Date().setHours(0, 0, 0, 0)) / 86_400_000)
+                      : null;
+                    return (
+                      <div key={ex.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">
+                            {ex.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {ex.startDate ? formatDate(ex.startDate) : 'Date TBA'}
+                            {ex.endDate ? ` – ${formatDate(ex.endDate)}` : ''}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] font-bold text-[#0b3a75] dark:text-amber-400">
+                          {diffDays === null
+                            ? ex.status
+                            : diffDays <= 0
+                              ? 'In progress'
+                              : `In ${diffDays}d`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+
+            <Card className="lg:col-span-5 p-5 flex flex-col justify-between gap-3 bg-gradient-to-br from-amber-50/70 to-white dark:from-amber-950/25 dark:to-[#190f18]">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400">
+                  <Utensils className="h-4 w-4" />
+                  <span>Canteen &amp; Daily Menu</span>
+                </div>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  {school.weeklyFeedingMenu?.title || 'Weekly Feeding Menu'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {school.weeklyFeedingMenu?.days?.some((d) => d.breakfast || d.lunch)
+                    ? school.weeklyFeedingMenu?.effectiveWeek || 'View Monday–Friday breakfast, snack & lunch plans.'
+                    : 'Check this week’s planned school meals and dietary notes.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => onNavigateTab('menu')}>
+                  <Utensils className="h-3.5 w-3.5" /> View Weekly Menu
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => onNavigateTab('settings')}>
+                  <Settings className="h-3.5 w-3.5" /> Settings &amp; Help
+                </Button>
+              </div>
+            </Card>
+          </div>
+
+          {/* Notice Board Card with Mark All Read */}
           <Card className="p-5 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-white/10">
               <div className="flex items-center gap-2">
                 <Bell className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <h3 className="text-sm font-bold text-slate-950 dark:text-white">Notice Board</h3>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Recent School Notifications
+                </h3>
+                {unreadNoticesCount > 0 && (
+                  <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                    {unreadNoticesCount} new
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {unreadNoticesCount > 0 && (
+                  <Button size="sm" variant="outline" onClick={handleMarkAllNoticesRead}>
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark all read
+                  </Button>
+                )}
                 {getHomeroomTeacherForClass(activeStudent.classId) && (
                   <Button
                     size="sm"
@@ -1002,30 +1128,43 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
 
             {noticeItems.length === 0 ? (
               <p className="py-4 text-center text-xs text-slate-500">
-                No school notices, welfare updates, or admin replies posted yet.
+                No notifications yet. School announcements, welfare updates, and replies will appear here.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto pr-1">
-                {noticeItems.map((item) => (
-                  <div key={item.id} className="py-3 space-y-1 text-xs">
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                      <Calendar className="h-3 w-3 shrink-0" />
-                      <span>{item.date ? formatDate(item.date) : 'Recent'}</span>
+                {noticeItems.map((item) => {
+                  const isUnread = !readNoticeIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`py-3 space-y-1 text-xs ${isUnread ? 'bg-sky-50/50 -mx-2 px-2 rounded-lg dark:bg-sky-950/20' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                        <span className="flex items-center gap-1.5">
+                          <Calendar className="h-3 w-3 shrink-0" />
+                          <span>{item.date ? formatDate(item.date) : 'Recent'}</span>
+                        </span>
+                        {isUnread && (
+                          <span className="font-sans text-[10px] font-bold text-sky-700 dark:text-sky-400">
+                            Unread
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.kind === 'welfare' ? (
+                          <HeartPulse className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        ) : item.kind === 'reply' ? (
+                          <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        ) : (
+                          <Megaphone className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                        )}
+                        <span className={`font-semibold ${item.authorColor}`}>{item.author}</span>
+                        <span className="font-semibold text-slate-900 dark:text-white">· {item.title}</span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed pl-5">{item.body}</p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {item.kind === 'welfare' ? (
-                        <HeartPulse className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                      ) : item.kind === 'reply' ? (
-                        <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      ) : (
-                        <Megaphone className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      )}
-                      <span className={`font-semibold ${item.authorColor}`}>{item.author}</span>
-                      <span className="font-semibold text-slate-900 dark:text-white">· {item.title}</span>
-                    </div>
-                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed pl-5">{item.body}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>

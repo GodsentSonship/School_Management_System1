@@ -350,6 +350,23 @@ export interface School {
     updatedAt?: string;
   };
   academicDepartments?: AcademicDepartmentConfig[];
+  weeklyFeedingMenu?: {
+    title?: string;
+    effectiveWeek?: string;
+    dailyCostLabel?: string;
+    mealNote?: string;
+    days: Array<{
+      day: 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday';
+      breakfast: string;
+      snack?: string;
+      lunch: string;
+      notes?: string;
+    }>;
+    updatedAt?: string;
+    updatedBy?: string;
+  };
+  parentWhatsAppUrl?: string;
+  parentSupportPhone?: string;
   createdAt: string;
   updatedAt: string;
 }

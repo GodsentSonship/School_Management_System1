@@ -36,7 +36,9 @@ import {
   Paperclip,
   PenTool,
   Phone,
+  Search,
   Send,
+  Settings,
   ShieldCheck,
   Trash2,
   TrendingUp,
@@ -110,6 +112,7 @@ import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
 import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
 import { ParentDashboardOverview, type ParentPortalTab } from '../dashboards/ParentDashboardOverview';
 import { StudentDashboardOverview, type StudentPortalTab } from '../dashboards/StudentDashboardOverview';
+import { ParentSettingsTab, ParentWeeklyMenuTab } from '../parent/ParentPortalExtras';
 
 export type { ParentPortalTab, StudentPortalTab };
 
@@ -145,6 +148,7 @@ interface ParentStudentPortalModuleProps {
   onInvoiceUpserted?: (invoice: Invoice) => void;
   onPaymentUpserted?: (payment: PaymentRecord) => void;
   onMaterialUpdated?: (material: LearningMaterial) => void;
+  onSignOut?: () => void;
 }
 
 const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
@@ -201,6 +205,7 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
   onInvoiceUpserted,
   onPaymentUpserted,
   onMaterialUpdated,
+  onSignOut,
 }) => {
   const isStrictScoped = memberRole === 'Parent' || memberRole === 'Student';
 
@@ -240,6 +245,9 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
   >('all');
   const [showAllClassBooks, setShowAllClassBooks] = useState(false);
   const [finSearch, setFinSearch] = useState('');
+  const [feeItemSearch, setFeeItemSearch] = useState('');
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [messageFolder, setMessageFolder] = useState<'all' | 'inbox' | 'sent'>('all');
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizResult, setQuizResult] = useState<Record<string, string>>({});
 
@@ -1005,8 +1013,10 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
       { key: 'academics', label: 'Academic Reports', icon: GraduationCap },
       { key: 'assignments', label: 'Assignments & Online Class', icon: ClipboardList },
       { key: 'books', label: 'Book List', icon: BookOpen },
+      { key: 'menu', label: 'Weekly Menu', icon: Utensils },
       { key: 'financials', label: 'Financials', icon: CreditCard },
       { key: 'messages', label: 'Messages', icon: MessageSquareWarning },
+      { key: 'settings', label: 'Settings & Help', icon: Settings },
     ];
 
     const startMessageTo = (target: string, category?: ParentComplaint['category']) => {
@@ -1459,7 +1469,7 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
                   Academic Reports · {student.firstName} {student.lastName}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Published examination report cards, cumulative grading breakdown, and term progression
+                  Only terms whose report cards have been released by the school are listed below.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1508,7 +1518,7 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
                         })
                       }
                     >
-                      <FileDown className="h-3.5 w-3.5" /> Download PDF
+                      <FileDown className="h-3.5 w-3.5" /> Download Report Card PDF
                     </Button>
                   </>
                 )}
@@ -1553,49 +1563,105 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
                     </ResponsiveContainer>
                   </div>
                 )}
+
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Reopening Date</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {school.reopeningDate ? formatDate(school.reopeningDate) : 'TBA'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Official Signatories</span>
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Class Teacher · Headteacher · Director
+                    </span>
+                  </div>
+                </div>
               </Card>
 
               <Card className="lg:col-span-7 p-6 space-y-4">
-                <h3 className="text-sm font-bold">
-                  Subject Scores Breakdown ({publishedExam?.title || 'Term Exam'})
-                </h3>
-                {stuMarks.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-slate-500">
-                    No published marks recorded for this examination yet.
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2 pr-3">Subject</th>
-                          <th className="py-2 pr-3 text-right">Score</th>
-                          <th className="py-2 pr-3 text-center">Grade</th>
-                          <th className="py-2">Remark &amp; Teacher Comment</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {stuMarks.map((m) => (
-                          <tr key={m.id}>
-                            <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">
-                              {subjectMap.get(m.subjectId)?.name || m.subjectId}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right font-mono font-bold tabular-nums">
-                              {Number(m.totalScore || 0).toFixed(1)}%
-                            </td>
-                            <td className="py-2.5 pr-3 text-center font-mono font-bold text-[#0b3a75] dark:text-sky-400">
-                              {m.grade}
-                            </td>
-                            <td className="py-2.5 text-slate-600 dark:text-slate-300">
-                              <span className="font-medium">{m.remark}</span>
-                              {m.teacherComment ? ` — ${m.teacherComment}` : ''}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold">
+                    Report Card View ({publishedExam?.title || 'Term Exam'})
+                  </h3>
+                  <div className="relative">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Input
+                      className="h-8 w-44 pl-8 text-xs"
+                      placeholder="Search subjects..."
+                      value={subjectSearch}
+                      onChange={(e) => setSubjectSearch(e.target.value)}
+                    />
                   </div>
-                )}
+                </div>
+                {(() => {
+                  const qSubj = subjectSearch.trim().toLowerCase();
+                  const filteredStuMarks = qSubj
+                    ? stuMarks.filter((m) => {
+                        const sName = (subjectMap.get(m.subjectId)?.name || m.subjectId).toLowerCase();
+                        return sName.includes(qSubj);
+                      })
+                    : stuMarks;
+                  const comps =
+                    Array.isArray(school.assessmentComponents) && school.assessmentComponents.length > 0
+                      ? school.assessmentComponents
+                      : [
+                          { id: 'ca', name: 'Class', weight: 30 },
+                          { id: 'exam', name: 'Exam', weight: 70 },
+                        ];
+                  return filteredStuMarks.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-slate-500">
+                      {qSubj
+                        ? `No subjects matching "${subjectSearch}".`
+                        : 'No published marks recorded for this examination yet.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            <th className="py-2 pr-3">Subject</th>
+                            {comps.map((c) => (
+                              <th key={c.id} className="py-2 pr-3 text-right whitespace-nowrap">
+                                {c.name.split(' ')[0]} ({c.weight})
+                              </th>
+                            ))}
+                            <th className="py-2 pr-3 text-right">Total</th>
+                            <th className="py-2 pr-3 text-center">Grade</th>
+                            <th className="py-2">Remark &amp; Comment</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredStuMarks.map((m) => (
+                            <tr key={m.id}>
+                              <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">
+                                {subjectMap.get(m.subjectId)?.name || m.subjectId}
+                              </td>
+                              {comps.map((c) => (
+                                <td key={c.id} className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                  {m.componentScores?.[c.id] !== undefined
+                                    ? Number(m.componentScores[c.id]).toFixed(1)
+                                    : '—'}
+                                </td>
+                              ))}
+                              <td className="py-2.5 pr-3 text-right font-mono font-bold tabular-nums">
+                                {Number(m.totalScore || 0).toFixed(1)}%
+                              </td>
+                              <td className="py-2.5 pr-3 text-center font-mono font-bold text-[#0b3a75] dark:text-sky-400">
+                                {m.grade}
+                              </td>
+                              <td className="py-2.5 text-slate-600 dark:text-slate-300">
+                                <span className="font-medium">{m.remark}</span>
+                                {m.teacherComment ? ` — ${m.teacherComment}` : ''}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
               </Card>
             </div>
           </div>
@@ -2284,12 +2350,35 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/25 dark:text-emerald-200">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    Online payments settle directly to <strong>{school.name}</strong>. You may pay less than the full balance now and settle the rest later. Only approve card or Mobile Money prompts that you started yourself.
+                  </span>
+                </div>
+              </div>
+
               {wardFeeBill.items.length === 0 && wardFeeBill.grossPayableTotal <= 0 ? (
                 <p className="py-4 text-center text-xs text-slate-500">
                   No fee structure items have been published for {clsName} yet.
                 </p>
               ) : (
                 <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Itemized Fee Breakdown ({wardFeeBill.items.length} item{wardFeeBill.items.length === 1 ? '' : 's'})
+                    </span>
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <Input
+                        className="h-8 w-44 pl-8 text-xs"
+                        placeholder="Search fees..."
+                        value={feeItemSearch}
+                        onChange={(e) => setFeeItemSearch(e.target.value)}
+                      />
+                    </div>
+                  </div>
                   <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -2305,7 +2394,16 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {wardFeeBill.items.map((item) => (
+                        {wardFeeBill.items
+                          .filter((item) => {
+                            const q = feeItemSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              item.name.toLowerCase().includes(q) ||
+                              item.category.toLowerCase().includes(q)
+                            );
+                          })
+                          .map((item) => (
                           <tr key={item.id}>
                             <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-white">
                               {item.name}
@@ -2998,56 +3096,103 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
             </Card>
 
             <Card className="lg:col-span-6 p-6 space-y-4">
-              <h3 className="text-base font-semibold">Sent Messages &amp; Official Replies</h3>
-              {myComplaints.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  No messages sent yet. Your messages to teachers or the School Administrator and their replies appear here.
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[460px] overflow-y-auto">
-                  {myComplaints.map((c) => {
-                    const recipientLabel =
-                      c.recipientType === 'teacher' && c.targetTeacherName
-                        ? `To: ${c.targetTeacherName} (${c.targetTeacherRole || 'Teacher'})`
-                        : 'To: School Administrator';
-                    const replyHeader =
-                      c.replyByRole === 'Teacher'
-                        ? `${c.replyByName || c.targetTeacherName || 'Teacher'} (Teacher) Reply:`
-                        : 'School Administrator Reply:';
-                    return (
-                    <div key={c.id} className="py-3 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900 dark:text-white">{c.subject}</span>
-                        <span
-                          className={`font-semibold capitalize ${
-                            c.status === 'resolved'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : c.status === 'in_review'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-red-600 dark:text-red-400'
-                          }`}
-                        >
-                          {c.status.replace('_', ' ')}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        <strong className="text-[#0b3a75] dark:text-sky-400">{recipientLabel}</strong> · {c.category} · Ward: {c.studentName} · {formatDate(c.createdAt)}
-                      </div>
-                      <p className="text-slate-600 dark:text-slate-300">{c.message}</p>
-                      {c.adminReply && (
-                        <div className="mt-1.5 rounded-lg bg-emerald-50/80 px-3 py-2 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-200">
-                          <strong>{replyHeader}</strong> {c.adminReply}
-                        </div>
-                      )}
-                    </div>
-                    );
-                  })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-semibold">Inbox &amp; Sent Messages</h3>
+                <div className="flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800 text-[11px] font-semibold">
+                  {[
+                    { key: 'all', label: `All (${myComplaints.length})` },
+                    {
+                      key: 'inbox',
+                      label: `Inbox (${myComplaints.filter((c) => Boolean(c.adminReply)).length})`,
+                    },
+                    { key: 'sent', label: `Sent (${myComplaints.length})` },
+                  ].map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setMessageFolder(f.key as typeof messageFolder)}
+                      className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                        messageFolder === f.key
+                          ? 'bg-[#0b3a75] text-white dark:bg-amber-600'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
+              {(() => {
+                const visibleMsgs =
+                  messageFolder === 'inbox'
+                    ? myComplaints.filter((c) => Boolean(c.adminReply))
+                    : myComplaints;
+                return visibleMsgs.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    {messageFolder === 'inbox'
+                      ? 'No replies from the school yet. When a teacher or administrator replies, it will appear here.'
+                      : 'No messages sent yet. Your messages to teachers or the School Administrator and their replies appear here.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[460px] overflow-y-auto">
+                    {visibleMsgs.map((c) => {
+                      const recipientLabel =
+                        c.recipientType === 'teacher' && c.targetTeacherName
+                          ? `To: ${c.targetTeacherName} (${c.targetTeacherRole || 'Teacher'})`
+                          : 'To: School Administrator';
+                      const replyHeader =
+                        c.replyByRole === 'Teacher'
+                          ? `${c.replyByName || c.targetTeacherName || 'Teacher'} (Teacher) Reply:`
+                          : 'School Administrator Reply:';
+                      return (
+                      <div key={c.id} className="py-3 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">{c.subject}</span>
+                          <span
+                            className={`font-semibold capitalize ${
+                              c.status === 'resolved'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : c.status === 'in_review'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {c.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          <strong className="text-[#0b3a75] dark:text-sky-400">{recipientLabel}</strong> · {c.category} · Ward: {c.studentName} · {formatDate(c.createdAt)}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-300">{c.message}</p>
+                        {c.adminReply && (
+                          <div className="mt-1.5 rounded-lg bg-emerald-50/80 px-3 py-2 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-200">
+                            <strong>{replyHeader}</strong> {c.adminReply}
+                          </div>
+                        )}
+                      </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </Card>
           </div>
           );
         })()}
+
+        {/* 9. WEEKLY CANTEEN / FEEDING MENU */}
+        {activeTab === 'menu' && <ParentWeeklyMenuTab school={school} />}
+
+        {/* 10. SETTINGS, PASSWORD, INSTALL & HELP */}
+        {activeTab === 'settings' && (
+          <ParentSettingsTab
+            school={school}
+            actorEmail={actorEmail}
+            scopedStudents={scopedStudents}
+            onSignOut={onSignOut}
+            onNavigateTab={setActiveTab}
+          />
+        )}
 
         {reportModalTarget && modalExam && (
           <ReportCardPreviewModal

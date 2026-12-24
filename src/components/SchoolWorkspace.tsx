@@ -41,6 +41,7 @@ import {
   UserCheck,
   UserCog,
   Users,
+  Utensils,
   X,
 } from 'lucide-react';
 import type {
@@ -123,6 +124,7 @@ import { AdminDashboardOverview, handleAdminCompleteActivation } from './dashboa
 import { HrDashboard } from './dashboards/HrDashboard';
 import { StaffPayslipsModule } from './modules/StaffPayslipsModule';
 import { HeadmasterDeskModule, StaffQueriesPanel } from './modules/HeadmasterWorkflowsModule';
+import { ParentMobileBottomBar } from './parent/ParentPortalExtras';
 import { PopulateClassesSubjectsModal } from './academics/PopulateClassesSubjectsModal';
 
 type NavKey =
@@ -166,8 +168,10 @@ type NavKey =
   | 'parent_academics'
   | 'parent_assignments'
   | 'parent_books'
+  | 'parent_menu'
   | 'parent_financials'
   | 'parent_messages'
+  | 'parent_settings'
   | 'student_portal'
   | 'student_dashboard'
   | 'student_learning'
@@ -1286,6 +1290,8 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'parent_academics', label: 'Academic Reports', section: 'ACADEMICS', icon: GraduationCap },
     { key: 'parent_assignments', label: 'Assignments & Online Class', section: 'ACADEMICS', icon: ClipboardList },
     { key: 'parent_books', label: 'Required Book List', section: 'ACADEMICS', icon: BookMarked },
+    { key: 'parent_menu', label: 'Weekly Menu', section: 'OPERATIONS', icon: Utensils },
+    { key: 'parent_settings', label: 'Settings & Help', section: 'ADMIN', icon: Settings },
     { key: 'teacher_classes', label: 'Classes & Students', section: 'ACADEMICS', icon: Users },
     { key: 'teacher_attendance', label: 'Class Attendance', section: 'ACADEMICS', icon: CalendarCheck },
     { key: 'teacher_marks', label: 'Marks & Assessments', section: 'ACADEMICS', icon: Award },
@@ -1336,8 +1342,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           'parent_academics',
           'parent_assignments',
           'parent_books',
+          'parent_menu',
           'parent_financials',
           'parent_messages',
+          'parent_settings',
         ].includes(n.key)
       );
     }
@@ -1401,6 +1409,8 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         'teacher_student_edits',
         'teacher_queries',
         'my_queries',
+        'parent_menu',
+        'parent_settings',
         ...(adminHasAdmittedChild ? [] : (['parent_portal'] as NavKey[])),
       ]);
       return allNavItems.filter((n) => !hiddenForAdmin.has(n.key));
@@ -2825,8 +2835,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             activeNav === 'parent_academics' ||
             activeNav === 'parent_assignments' ||
             activeNav === 'parent_books' ||
+            activeNav === 'parent_menu' ||
             activeNav === 'parent_financials' ||
             activeNav === 'parent_messages' ||
+            activeNav === 'parent_settings' ||
             activeNav === 'student_portal' ||
             activeNav === 'student_dashboard' ||
             activeNav === 'student_learning' ||
@@ -2920,6 +2932,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                     return exists ? prev.map((m) => (m.id === mat.id ? mat : m)) : [mat, ...prev];
                   })
                 }
+                onSignOut={onSignOut}
                 controlledTab={
                   isParentRole
                     ? activeNav === 'parent_wards'
@@ -2932,11 +2945,15 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                             ? 'assignments'
                             : activeNav === 'parent_books'
                               ? 'books'
-                              : activeNav === 'parent_financials'
-                                ? 'financials'
-                                : activeNav === 'parent_messages'
-                                  ? 'messages'
-                                  : 'overview'
+                              : activeNav === 'parent_menu'
+                                ? 'menu'
+                                : activeNav === 'parent_financials'
+                                  ? 'financials'
+                                  : activeNav === 'parent_messages'
+                                    ? 'messages'
+                                    : activeNav === 'parent_settings'
+                                      ? 'settings'
+                                      : 'overview'
                     : undefined
                 }
                 onTabChange={
@@ -2947,8 +2964,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                         else if (nextTab === 'academics') setActiveNav('parent_academics');
                         else if (nextTab === 'assignments') setActiveNav('parent_assignments');
                         else if (nextTab === 'books') setActiveNav('parent_books');
+                        else if (nextTab === 'menu') setActiveNav('parent_menu');
                         else if (nextTab === 'financials') setActiveNav('parent_financials');
                         else if (nextTab === 'messages') setActiveNav('parent_messages');
+                        else if (nextTab === 'settings') setActiveNav('parent_settings');
                         else setActiveNav('parent_dashboard');
                       }
                     : undefined
@@ -2977,11 +2996,50 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               />
             )}
           </div>
-          <footer className="mt-8 pt-4 border-t border-slate-200/80 dark:border-white/10 text-[11px] text-slate-500 dark:text-rose-200/45">
+          <footer className={`mt-8 pt-4 border-t border-slate-200/80 dark:border-white/10 text-[11px] text-slate-500 dark:text-rose-200/45 ${isParentRole ? 'pb-20 lg:pb-0' : ''}`}>
             © {new Date().getFullYear()} {currentSchool.name}. All rights reserved.
           </footer>
         </main>
       </div>
+
+      {isParentRole && (
+        <ParentMobileBottomBar
+          activeTab={
+            activeNav === 'parent_wards'
+              ? 'wards'
+              : activeNav === 'parent_teachers'
+                ? 'teachers'
+                : activeNav === 'parent_academics'
+                  ? 'academics'
+                  : activeNav === 'parent_assignments'
+                    ? 'assignments'
+                    : activeNav === 'parent_books'
+                      ? 'books'
+                      : activeNav === 'parent_menu'
+                        ? 'menu'
+                        : activeNav === 'parent_financials'
+                          ? 'financials'
+                          : activeNav === 'parent_messages'
+                            ? 'messages'
+                            : activeNav === 'parent_settings'
+                              ? 'settings'
+                              : 'overview'
+          }
+          unreadRepliesCount={complaints.filter((c) => Boolean(c.adminReply) && c.status !== 'open').length}
+          onSelect={(nextTab) => {
+            if (nextTab === 'wards') setActiveNav('parent_wards');
+            else if (nextTab === 'teachers') setActiveNav('parent_teachers');
+            else if (nextTab === 'academics') setActiveNav('parent_academics');
+            else if (nextTab === 'assignments') setActiveNav('parent_assignments');
+            else if (nextTab === 'books') setActiveNav('parent_books');
+            else if (nextTab === 'menu') setActiveNav('parent_menu');
+            else if (nextTab === 'financials') setActiveNav('parent_financials');
+            else if (nextTab === 'messages') setActiveNav('parent_messages');
+            else if (nextTab === 'settings') setActiveNav('parent_settings');
+            else setActiveNav('parent_dashboard');
+          }}
+        />
+      )}
 
       <SmsTopUpModal
         open={topUpOpen}
