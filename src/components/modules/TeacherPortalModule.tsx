@@ -67,6 +67,7 @@ import {
 import { downloadReportCardPdf } from '../../lib/pdfService';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, getInitials } from '../../lib/utils';
+import { resolveSchoolWhatsAppHref, WhatsAppButton } from '../../lib/whatsapp';
 import { convertPdfToSlidePages } from '../../lib/pdfCanvasRenderer';
 import { convertPptxToSlideImageFiles } from '../../lib/officeDocumentRenderer';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
@@ -1068,6 +1069,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                 <Button size="sm" variant="outline" onClick={() => setTab('attendance')}>
                   <CalendarCheck className="h-3.5 w-3.5" /> Take Attendance
                 </Button>
+                {(() => {
+                  const schoolWa = resolveSchoolWhatsAppHref(
+                    school,
+                    `Hello ${school.name}, I am ${activeTeacher?.fullName || actorEmail} from the Teacher Portal.`
+                  );
+                  return schoolWa ? (
+                    <WhatsAppButton
+                      href={schoolWa}
+                      label="School WhatsApp"
+                      size="sm"
+                      title={`Send a WhatsApp message to ${school.name}`}
+                    />
+                  ) : null;
+                })()}
               </div>
             </div>
           </Card>
@@ -1224,6 +1239,20 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   </p>
                 </div>
               </div>
+              {(() => {
+                const schoolWa = resolveSchoolWhatsAppHref(
+                  school,
+                  `Hello ${school.name}, I am ${activeTeacher?.fullName || actorEmail} from the Teacher Portal.`
+                );
+                return schoolWa ? (
+                  <WhatsAppButton
+                    href={schoolWa}
+                    label="Message School"
+                    size="sm"
+                    title={`Send a WhatsApp message to ${school.name}`}
+                  />
+                ) : null;
+              })()}
             </div>
 
             <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

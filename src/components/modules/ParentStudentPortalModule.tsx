@@ -104,6 +104,7 @@ import {
 } from '../../lib/feeScheduleUtils';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, formatMoney, getInitials, readAndCompressImageFile } from '../../lib/utils';
+import { resolveSchoolWhatsAppHref, WhatsAppButton } from '../../lib/whatsapp';
 import { Button, Card, Input, Select, Textarea } from '../ui/Primitives';
 import { ReceiptPreviewModal } from '../modals/ReceiptPreviewModal';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
@@ -3335,6 +3336,20 @@ export const ParentStudentPortalModule: React.FC<ParentStudentPortalModuleProps>
               <Button size="sm" variant="outline" onClick={() => setIdCardStudent(student)}>
                 <IdCard className="h-3.5 w-3.5" /> Printable ID Card
               </Button>
+              {(() => {
+                const schoolWa = resolveSchoolWhatsAppHref(
+                  school,
+                  `Hello ${school.name}, I am student ${student.firstName} ${student.lastName} (${student.studentIdCode}).`
+                );
+                return schoolWa ? (
+                  <WhatsAppButton
+                    href={schoolWa}
+                    label="School WhatsApp"
+                    size="sm"
+                    title={`Send a WhatsApp message to ${school.name}`}
+                  />
+                ) : null;
+              })()}
               {publishedExam && (
                 <>
                   <Button

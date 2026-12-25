@@ -92,7 +92,7 @@ import { formatDate, formatMoney, getInitials, readAndCompressImageFile } from '
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 import { ReportCardThemeEditor } from '../ReportCardThemeEditor';
-import { AdminFeedingMenuEditorCard } from '../parent/ParentPortalExtras';
+import { AdminFeedingMenuEditorCard, SchoolWhatsAppEditorCard } from '../parent/ParentPortalExtras';
 import { PayslipSheet } from '../PayslipSheet';
 import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
 import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
@@ -4043,6 +4043,12 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
               actorEmail={actorEmail}
               onSaved={setNotice}
               onSchoolUpdated={onSchoolUpdated}
+            />
+
+            <SchoolWhatsAppEditorCard
+              school={school}
+              onSchoolUpdated={onSchoolUpdated}
+              onSaved={setNotice}
             />
 
             <AdminFeedingMenuEditorCard

@@ -15020,7 +15020,7 @@ export function registerSupabaseRoutes(
       pricingRules?: Record<string, unknown>;
       announcements?: unknown;
       defaultTrialDays?: number;
-      section?: 'packages' | 'announcements' | 'privacy';
+      section?: 'packages' | 'announcements' | 'privacy' | 'contact';
     };
     const requiredPerm: ServerPlatformPermissionKey =
       body.section === 'announcements'
@@ -15029,7 +15029,11 @@ export function registerSupabaseRoutes(
           ? 'manage_privacy'
           : 'manage_packages';
 
-    if (!hasPlatformPermission(ctx, requiredPerm)) {
+    if (body.section === 'contact') {
+      if (!ctx.isPlatformAdmin && !hasPlatformPermission(ctx, 'manage_packages')) {
+        return res.status(403).json({ error: 'Only the Platform Owner can update owner contact settings.' });
+      }
+    } else if (!hasPlatformPermission(ctx, requiredPerm)) {
       return res.status(403).json({ error: `Permission required: ${requiredPerm}.` });
     }
 
@@ -15042,6 +15046,18 @@ export function registerSupabaseRoutes(
       const prev = (existing || {}) as Record<string, unknown>;
       const prevRules = (prev.pricing_rules && typeof prev.pricing_rules === 'object' ? prev.pricing_rules : {}) as Record<string, unknown>;
 
+      const rawOwnerWaPhone =
+        body.pricingRules && typeof body.pricingRules.ownerWhatsAppPhone === 'string'
+          ? body.pricingRules.ownerWhatsAppPhone.trim().slice(0, 40)
+          : '';
+      const rawOwnerWaUrl =
+        body.pricingRules && typeof body.pricingRules.ownerWhatsAppUrl === 'string'
+          ? body.pricingRules.ownerWhatsAppUrl.trim().slice(0, 300)
+          : '';
+      if (rawOwnerWaUrl && !/^https?:\/\/([a-z0-9-]+\.)?whatsapp\.com\/|^https?:\/\/wa\.me\//i.test(rawOwnerWaUrl)) {
+        return res.status(400).json({ error: 'Owner WhatsApp link must be a valid https://wa.me/ or https://chat.whatsapp.com/ URL.' });
+      }
+
       const nextPayload: Record<string, unknown> = {
         id: 'global',
         plans: body.section === 'packages' && body.plans !== undefined ? body.plans : (prev.plans ?? []),
@@ -15053,9 +15069,15 @@ export function registerSupabaseRoutes(
                 privacyPolicyText: body.pricingRules.privacyPolicyText,
                 privacyPolicyUpdatedAt: body.pricingRules.privacyPolicyUpdatedAt,
               }
-            : body.section === 'packages' && body.pricingRules
-              ? { ...prevRules, ...body.pricingRules }
-              : prevRules,
+            : body.section === 'contact' && body.pricingRules
+              ? {
+                  ...prevRules,
+                  ownerWhatsAppPhone: rawOwnerWaPhone,
+                  ownerWhatsAppUrl: rawOwnerWaUrl,
+                }
+              : body.section === 'packages' && body.pricingRules
+                ? { ...prevRules, ...body.pricingRules }
+                : prevRules,
         announcements:
           body.section === 'announcements' && body.announcements !== undefined
             ? body.announcements

@@ -1819,6 +1819,7 @@ export default function App() {
           actorEmail={user.email || ''}
           darkMode={darkMode}
           showAdminActivationBanner={activateAdminMode}
+          ownerPricingRules={pricingRules}
           onToggleDark={() => {
             const next = !darkMode;
             setDarkMode(next);

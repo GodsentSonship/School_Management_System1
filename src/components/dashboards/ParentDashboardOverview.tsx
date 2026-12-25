@@ -63,6 +63,7 @@ import { downloadInvoicePdf, downloadReceiptPdf, downloadReportCardPdf } from '.
 import { computeStudentFeeBillSummary } from '../../lib/feeScheduleUtils';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, formatMoney, getInitials } from '../../lib/utils';
+import { resolveSchoolWhatsAppHref, WhatsAppButton } from '../../lib/whatsapp';
 import { Button, Card, Input, Select } from '../ui/Primitives';
 import { ReceiptPreviewModal } from '../modals/ReceiptPreviewModal';
 
@@ -1123,6 +1124,20 @@ export const ParentDashboardOverview: React.FC<ParentDashboardOverviewProps> = (
                 >
                   <MessagesSquare className="h-3.5 w-3.5" /> Message Admin
                 </Button>
+                {(() => {
+                  const schoolWa = resolveSchoolWhatsAppHref(
+                    school,
+                    `Hello ${school.name}, I am the parent/guardian of ${activeStudent.firstName} ${activeStudent.lastName}.`
+                  );
+                  return schoolWa ? (
+                    <WhatsAppButton
+                      href={schoolWa}
+                      label="School WhatsApp"
+                      size="sm"
+                      title={`Send a WhatsApp message to ${school.name}`}
+                    />
+                  ) : null;
+                })()}
               </div>
             </div>
 

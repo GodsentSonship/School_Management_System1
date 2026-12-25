@@ -72,6 +72,7 @@ import type {
   SmsLog,
   Student,
   StudentMark,
+  PlatformPricingRules,
   Subject,
   Term,
   TimetableSlot,
@@ -96,6 +97,11 @@ import {
 import { computeLogoVersion } from '../lib/schoolIconGenerator';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, getInitials } from '../lib/utils';
+import {
+  resolveOwnerWhatsAppHref,
+  resolveSchoolWhatsAppHref,
+  WhatsAppButton,
+} from '../lib/whatsapp';
 import {
   getClassDepartment,
   getHeadedDepartmentsForEmployee,
@@ -213,6 +219,7 @@ interface SchoolWorkspaceProps {
   actorEmail: string;
   darkMode: boolean;
   showAdminActivationBanner?: boolean;
+  ownerPricingRules?: PlatformPricingRules;
   onToggleDark: () => void;
   onSwitchSchool: (school: School) => void;
   onSchoolUpdated?: (school: School) => void;
@@ -285,6 +292,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   actorEmail,
   darkMode,
   showAdminActivationBanner = false,
+  ownerPricingRules,
   onToggleDark,
   onSwitchSchool,
   onSchoolUpdated,
@@ -2224,6 +2232,45 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               )}
             </div>
 
+            {(() => {
+              const headerSchoolWa =
+                isStudentRole || isTeacherRole || isParentRole
+                  ? resolveSchoolWhatsAppHref(
+                      currentSchool,
+                      `Hello ${currentSchool.name}, I am reaching out from the school portal.`
+                    )
+                  : '';
+              const headerOwnerWa = isAdminOrOwner
+                ? resolveOwnerWhatsAppHref(
+                    ownerPricingRules,
+                    `Hello EDUGAP System Owner, I am the administrator for ${currentSchool.name} (${currentSchool.schoolCode}). I need assistance.`
+                  )
+                : '';
+              if (headerSchoolWa) {
+                return (
+                  <WhatsAppButton
+                    href={headerSchoolWa}
+                    label="School WhatsApp"
+                    size="xs"
+                    className="hidden sm:inline-flex"
+                    title={`Send a WhatsApp message to ${currentSchool.name}`}
+                  />
+                );
+              }
+              if (headerOwnerWa) {
+                return (
+                  <WhatsAppButton
+                    href={headerOwnerWa}
+                    label="Owner WhatsApp"
+                    size="xs"
+                    className="hidden md:inline-flex"
+                    title="Contact EDUGAP System Owner on WhatsApp"
+                  />
+                );
+              }
+              return null;
+            })()}
+
             <button
               type="button"
               onClick={onToggleDark}
@@ -2490,6 +2537,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               }}
               onOpenTopUp={() => setTopUpOpen(true)}
               onNavigate={(nav) => setActiveNav(nav as NavKey)}
+              ownerPricingRules={ownerPricingRules}
             />
           )}
 

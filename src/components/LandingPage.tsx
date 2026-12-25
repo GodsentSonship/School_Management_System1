@@ -54,6 +54,7 @@ import { Button, Card, Input, Select, Textarea } from './ui/Primitives';
 import { LocationCascadeFields, SearchableSelect } from './ui/SearchableSelect';
 import { loadCountries, type CountryOption } from '../data/locations';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
+import { resolveOwnerWhatsAppHref, WhatsAppButton, WhatsAppIcon } from '../lib/whatsapp';
 
 interface LandingPageProps {
   plans: SubscriptionPlanConfig[];
@@ -99,6 +100,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const ownerWhatsAppHref = resolveOwnerWhatsAppHref(
+    pricingRules,
+    'Hello EDUGAP System Owner, I would like to learn more about EDUGAP for my school.'
+  );
   const [applyPolicyRead, setApplyPolicyRead] = useState(false);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [calcStudents, setCalcStudents] = useState(200);
@@ -1017,6 +1022,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               About EDUGAP
             </a>
+
+            {ownerWhatsAppHref && (
+              <WhatsAppButton
+                href={ownerWhatsAppHref}
+                label="WhatsApp Owner"
+                size="lg"
+                className="shadow-lg shadow-emerald-950/30"
+              />
+            )}
           </div>
 
           <a
@@ -1625,6 +1639,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <Button size="sm" variant="outline" onClick={() => openInquiryWithPlan('STANDARD')}>
                   Request Setup / Quote
                 </Button>
+                {ownerWhatsAppHref ? (
+                  <WhatsAppButton
+                    href={ownerWhatsAppHref}
+                    label="WhatsApp System Owner"
+                    size="sm"
+                  />
+                ) : (
+                  <Button
+                    size="sm"
+                    onClick={() => openInquiryWithPlan('STANDARD')}
+                    className="bg-[#16a34a] text-white hover:bg-[#15803d]"
+                  >
+                    <WhatsAppIcon className="h-3.5 w-3.5" /> Contact Owner
+                  </Button>
+                )}
               </div>
             </Card>
           </div>
@@ -1696,14 +1725,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               <Phone className="h-4 w-4" />
             </a>
-            <button
-              type="button"
-              onClick={() => openInquiryWithPlan('STANDARD')}
-              aria-label="Request WhatsApp or Setup Support"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 cursor-pointer"
-            >
-              <MessageCircle className="h-4 w-4" />
-            </button>
+            {ownerWhatsAppHref ? (
+              <a
+                href={ownerWhatsAppHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Contact System Owner on WhatsApp"
+                title="Contact System Owner on WhatsApp"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#16a34a] text-white shadow-sm transition-colors hover:bg-[#15803d]"
+              >
+                <WhatsAppIcon className="h-5 w-5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openInquiryWithPlan('STANDARD')}
+                aria-label="Request WhatsApp or Setup Support"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 cursor-pointer"
+              >
+                <MessageCircle className="h-4 w-4" />
+              </button>
+            )}
             <a
               href="mailto:godsentbuz@gmail.com"
               aria-label="Email G'GAP Business Enterprise"

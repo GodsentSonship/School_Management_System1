@@ -48,11 +48,13 @@ import type {
   Invoice,
   ParentComplaint,
   PaymentRecord,
+  PlatformPricingRules,
   School,
   SmsLog,
   Student,
   Term,
 } from '../../types/edugap';
+import { resolveOwnerWhatsAppHref, WhatsAppButton, WhatsAppIcon } from '../../lib/whatsapp';
 import { updateSchoolProfile } from '../../services/edugapService';
 import {
   resolveExpenseFeePool,
@@ -102,6 +104,7 @@ interface AdminDashboardOverviewProps {
   onCompleteActivation: () => Promise<void>;
   onOpenTopUp: () => void;
   onNavigate: (nav: string) => void;
+  ownerPricingRules?: PlatformPricingRules;
 }
 
 interface AdminLedgerRow {
@@ -144,7 +147,12 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   onCompleteActivation,
   onOpenTopUp,
   onNavigate,
+  ownerPricingRules,
 }) => {
+  const ownerWhatsAppHref = resolveOwnerWhatsAppHref(
+    ownerPricingRules,
+    `Hello EDUGAP System Owner, I am the administrator for ${school.name} (${school.schoolCode}). I need assistance.`
+  );
   const [cashflowTab, setCashflowTab] = useState<CashflowPoolTab>('all');
   const [ledgerIdQuery, setLedgerIdQuery] = useState('');
   const [ledgerDateQuery, setLedgerDateQuery] = useState('');
@@ -477,6 +485,16 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           >
             <UserPlus className="h-3.5 w-3.5" /> New Admission
           </button>
+
+          {isAdminOrOwner && ownerWhatsAppHref && (
+            <WhatsAppButton
+              href={ownerWhatsAppHref}
+              label="WhatsApp Owner"
+              size="sm"
+              className="rounded-xl shadow-sm"
+              title="Contact EDUGAP System Owner via WhatsApp"
+            />
+          )}
         </div>
       </div>
 
@@ -1134,6 +1152,19 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                 </span>
               </button>
             ))}
+            {isAdminOrOwner && ownerWhatsAppHref && (
+              <a
+                href={ownerWhatsAppHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-center hover:bg-emerald-100 hover:border-emerald-400 dark:border-emerald-800 dark:bg-emerald-950/35 dark:hover:bg-emerald-900/40 transition-colors"
+              >
+                <WhatsAppIcon className="h-5 w-5 text-[#16a34a] dark:text-emerald-400" />
+                <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 whitespace-nowrap">
+                  WhatsApp Owner
+                </span>
+              </a>
+            )}
           </div>
         </Card>
       </div>

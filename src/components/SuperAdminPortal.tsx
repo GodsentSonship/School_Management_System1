@@ -2,20 +2,29 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
+  BadgeDollarSign,
   Building2,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Copy,
+  Crown,
   Database,
   Eye,
   FileCheck2,
   FileText,
+  Globe,
+  GraduationCap,
+  Headphones,
   KeyRound,
   Lock,
   Megaphone,
+  MessageCircle,
   MessageSquare,
   PauseCircle,
   Pencil,
+  Phone,
   Plus,
   RefreshCw,
   Send,
@@ -24,9 +33,11 @@ import {
   Smartphone,
   Ticket,
   Trash2,
+  TrendingUp,
   Upload,
   UserPlus,
   Users,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -79,6 +90,7 @@ import { hasClientPlatformPerm } from '../lib/platformRbac';
 import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull, supabase } from '../lib/supabase';
 import { isSchoolPlanExpired } from '../lib/subscription';
 import { formatMoney } from '../lib/utils';
+import { buildWhatsAppHref, isValidWhatsAppInput, WhatsAppButton, WhatsAppIcon } from '../lib/whatsapp';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 import { PlatformTeamManager } from './superadmin/PlatformTeamManager';
 
@@ -126,6 +138,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'tickets'
     | 'announcements'
     | 'privacy'
+    | 'contact'
     | 'activities'
     | 'team'
     | 'gateways'
@@ -191,6 +204,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     pricingRules.privacyPolicyText || DEFAULT_PRIVACY_POLICY_TEXT
   );
   const [savingPrivacyPolicy, setSavingPrivacyPolicy] = useState(false);
+  const [ownerWaPhone, setOwnerWaPhone] = useState(pricingRules.ownerWhatsAppPhone || '');
+  const [ownerWaUrl, setOwnerWaUrl] = useState(pricingRules.ownerWhatsAppUrl || '');
+  const [savingOwnerContact, setSavingOwnerContact] = useState(false);
+  const [ownerContactError, setOwnerContactError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
 
   // Custom school price override modal
@@ -379,6 +396,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setEditablePlans(plans);
     setEditablePricing(pricingRules);
     setTrialDays(defaultTrialDays);
+    setOwnerWaPhone(pricingRules.ownerWhatsAppPhone || '');
+    setOwnerWaUrl(pricingRules.ownerWhatsAppUrl || '');
   }, [plans, pricingRules, defaultTrialDays]);
 
   const handleToggleSchoolStatus = async (school: School, nextStatus: SubscriptionStatus) => {
@@ -1021,6 +1040,44 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
   };
 
+  const handleSaveOwnerContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOwnerContactError('');
+    const trimmedPhone = ownerWaPhone.trim();
+    const trimmedUrl = ownerWaUrl.trim();
+    if (trimmedPhone && !buildWhatsAppHref(trimmedPhone)) {
+      setOwnerContactError('Please enter a valid WhatsApp phone number including country code (e.g. +233 24 000 0000 or 024 000 0000).');
+      return;
+    }
+    if (trimmedUrl && !isValidWhatsAppInput(trimmedUrl)) {
+      setOwnerContactError('WhatsApp link must be a valid https://wa.me/... or https://chat.whatsapp.com/... URL.');
+      return;
+    }
+    setSavingOwnerContact(true);
+    try {
+      const nextPricing: PlatformPricingRules = {
+        ...editablePricing,
+        ownerWhatsAppPhone: trimmedPhone,
+        ownerWhatsAppUrl: trimmedUrl,
+      };
+      setEditablePricing(nextPricing);
+      await savePlatformConfigViaApi({
+        section: 'contact',
+        pricingRules: nextPricing,
+      });
+      await onRefreshConfig();
+      setStatusMessage(
+        trimmedPhone || trimmedUrl
+          ? 'Owner WhatsApp button saved and live on the Main Website and every School Administrator dashboard.'
+          : 'Owner WhatsApp button cleared.'
+      );
+    } catch (err) {
+      setOwnerContactError(err instanceof Error ? err.message : 'Unable to save owner WhatsApp contact.');
+    } finally {
+      setSavingOwnerContact(false);
+    }
+  };
+
   const filteredSchools = schools.filter(
     (s) =>
       s.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -1064,39 +1121,130 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     return sum + quote.finalTotal * multiplier;
   }, 0);
 
-  const allowedTabs: { key: typeof tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  const ownerPreviewHref =
+    buildWhatsAppHref(ownerWaUrl, 'Hello EDUGAP Team, I need support.') ||
+    buildWhatsAppHref(ownerWaPhone, 'Hello EDUGAP Team, I need support.');
+
+  const allowedTabs: {
+    key: typeof tab;
+    label: string;
+    count?: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accentClass: string;
+    activeClass: string;
+  }[] = [
     ...(can('manage_applications')
-      ? [{ key: 'applications' as const, label: `School Registration Requests (${pendingAppsCount}/${applications.length})`, icon: FileCheck2 }]
+      ? [{
+          key: 'applications' as const,
+          label: 'Requests',
+          count: pendingAppsCount > 0 ? `${pendingAppsCount}` : undefined,
+          icon: FileCheck2,
+          accentClass: 'text-amber-600 dark:text-amber-400',
+          activeClass: 'bg-amber-600 text-white shadow-sm',
+        }]
       : []),
     ...(can('view_schools') || can('manage_schools') || can('delete_schools')
-      ? [{ key: 'schools' as const, label: `School Tenants (${schools.length})`, icon: Building2 }]
+      ? [{
+          key: 'schools' as const,
+          label: 'Schools',
+          count: `${schools.length}`,
+          icon: Building2,
+          accentClass: 'text-emerald-600 dark:text-emerald-400',
+          activeClass: 'bg-emerald-700 text-white shadow-sm',
+        }]
       : []),
     ...(can('manage_leads') || can('manage_users')
-      ? [{ key: 'leads' as const, label: `Users & Patronage (${users.length + leads.length})`, icon: Users }]
+      ? [{
+          key: 'leads' as const,
+          label: 'Users & Leads',
+          count: `${users.length + leads.length}`,
+          icon: Users,
+          accentClass: 'text-blue-600 dark:text-blue-400',
+          activeClass: 'bg-blue-700 text-white shadow-sm',
+        }]
       : []),
     ...(can('manage_packages')
-      ? [{ key: 'packages' as const, label: 'Pricing & Packages', icon: Shield }]
+      ? [{
+          key: 'packages' as const,
+          label: 'Pricing',
+          icon: BadgeDollarSign,
+          accentClass: 'text-violet-600 dark:text-violet-400',
+          activeClass: 'bg-violet-700 text-white shadow-sm',
+        }]
       : []),
     ...(can('manage_tickets')
-      ? [{ key: 'tickets' as const, label: `Support (${tickets.length})`, icon: Ticket }]
+      ? [{
+          key: 'tickets' as const,
+          label: 'Support',
+          count: tickets.length > 0 ? `${tickets.length}` : undefined,
+          icon: Ticket,
+          accentClass: 'text-rose-600 dark:text-rose-400',
+          activeClass: 'bg-rose-600 text-white shadow-sm',
+        }]
       : []),
     ...(can('manage_announcements')
-      ? [{ key: 'announcements' as const, label: 'Announcements', icon: Megaphone }]
+      ? [{
+          key: 'announcements' as const,
+          label: 'Notices',
+          icon: Megaphone,
+          accentClass: 'text-orange-600 dark:text-orange-400',
+          activeClass: 'bg-orange-600 text-white shadow-sm',
+        }]
+      : []),
+    ...(isPlatformOwner || can('manage_packages')
+      ? [{
+          key: 'contact' as const,
+          label: 'WhatsApp',
+          icon: MessageCircle,
+          accentClass: 'text-green-600 dark:text-green-400',
+          activeClass: 'bg-[#16a34a] text-white shadow-sm',
+        }]
       : []),
     ...(can('manage_privacy')
-      ? [{ key: 'privacy' as const, label: 'Privacy Policy', icon: FileText }]
+      ? [{
+          key: 'privacy' as const,
+          label: 'Privacy',
+          icon: FileText,
+          accentClass: 'text-slate-600 dark:text-slate-400',
+          activeClass: 'bg-slate-800 text-white shadow-sm dark:bg-slate-600',
+        }]
       : []),
     ...(can('view_activities')
-      ? [{ key: 'activities' as const, label: `Activities (${activities.length})`, icon: Activity }]
+      ? [{
+          key: 'activities' as const,
+          label: 'Activity',
+          count: activities.length > 0 ? `${activities.length}` : undefined,
+          icon: Activity,
+          accentClass: 'text-sky-600 dark:text-sky-400',
+          activeClass: 'bg-sky-700 text-white shadow-sm',
+        }]
       : []),
     ...(isPlatformOwner
-      ? [{ key: 'team' as const, label: 'Team & Access', icon: ShieldCheck }]
+      ? [{
+          key: 'team' as const,
+          label: 'Team',
+          icon: ShieldCheck,
+          accentClass: 'text-indigo-600 dark:text-indigo-400',
+          activeClass: 'bg-indigo-700 text-white shadow-sm',
+        }]
       : []),
     ...(isPlatformOwner
-      ? [{ key: 'gateways' as const, label: 'Gateways', icon: CheckCircle2 }]
+      ? [{
+          key: 'gateways' as const,
+          label: 'Gateways',
+          icon: Wallet,
+          accentClass: 'text-teal-600 dark:text-teal-400',
+          activeClass: 'bg-teal-700 text-white shadow-sm',
+        }]
       : []),
     ...(isPlatformOwner
-      ? [{ key: 'migration' as const, label: 'Data Migration', icon: Database }]
+      ? [{
+          key: 'migration' as const,
+          label: 'Migration',
+          icon: Database,
+          accentClass: 'text-cyan-700 dark:text-cyan-400',
+          activeClass: 'bg-cyan-700 text-white shadow-sm',
+        }]
       : []),
   ];
 
@@ -1107,26 +1255,158 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlatformOwner, platformPermissions.join(','), tab]);
 
+  const quickActions: {
+    tabKey: typeof tab;
+    title: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tileBg: string;
+    iconBg: string;
+    hoverBorder: string;
+  }[] = [
+    ...(can('manage_applications')
+      ? [{
+          tabKey: 'applications' as const,
+          title: 'New School Requests',
+          subtitle: pendingAppsCount > 0 ? `${pendingAppsCount} waiting review` : 'All caught up',
+          icon: FileCheck2,
+          tileBg: 'bg-amber-50/70 dark:bg-amber-950/25',
+          iconBg: 'bg-amber-500 text-white',
+          hoverBorder: 'hover:border-amber-400 dark:hover:border-amber-600',
+        }]
+      : []),
+    ...(can('view_schools') || can('manage_schools')
+      ? [{
+          tabKey: 'schools' as const,
+          title: 'Manage Schools',
+          subtitle: `${activeCount} live · ${suspendedCount} paused`,
+          icon: Building2,
+          tileBg: 'bg-emerald-50/70 dark:bg-emerald-950/25',
+          iconBg: 'bg-emerald-600 text-white',
+          hoverBorder: 'hover:border-emerald-400 dark:hover:border-emerald-600',
+        }]
+      : []),
+    ...(can('manage_leads') || can('manage_users')
+      ? [{
+          tabKey: 'leads' as const,
+          title: 'Users & Inquiries',
+          subtitle: `${users.length} accounts · ${leads.length} leads`,
+          icon: Users,
+          tileBg: 'bg-blue-50/70 dark:bg-blue-950/25',
+          iconBg: 'bg-blue-600 text-white',
+          hoverBorder: 'hover:border-blue-400 dark:hover:border-blue-600',
+        }]
+      : []),
+    ...(can('manage_tickets')
+      ? [{
+          tabKey: 'tickets' as const,
+          title: 'Support Desk',
+          subtitle: `${tickets.length} ticket${tickets.length === 1 ? '' : 's'} logged`,
+          icon: Headphones,
+          tileBg: 'bg-rose-50/70 dark:bg-rose-950/25',
+          iconBg: 'bg-rose-600 text-white',
+          hoverBorder: 'hover:border-rose-400 dark:hover:border-rose-600',
+        }]
+      : []),
+    ...(isPlatformOwner || can('manage_packages')
+      ? [{
+          tabKey: 'contact' as const,
+          title: 'Owner WhatsApp',
+          subtitle: ownerPreviewHref ? 'Button is live' : 'Tap to set number',
+          icon: MessageCircle,
+          tileBg: 'bg-green-50/80 dark:bg-green-950/25',
+          iconBg: 'bg-[#16a34a] text-white',
+          hoverBorder: 'hover:border-green-400 dark:hover:border-green-600',
+        }]
+      : []),
+    ...(can('manage_packages')
+      ? [{
+          tabKey: 'packages' as const,
+          title: 'Plans & Pricing',
+          subtitle: `${editablePlans.length} active plans`,
+          icon: BadgeDollarSign,
+          tileBg: 'bg-violet-50/70 dark:bg-violet-950/25',
+          iconBg: 'bg-violet-600 text-white',
+          hoverBorder: 'hover:border-violet-400 dark:hover:border-violet-600',
+        }]
+      : []),
+    ...(isPlatformOwner
+      ? [{
+          tabKey: 'gateways' as const,
+          title: 'SMS & Payments',
+          subtitle: 'Arkesel, Paystack, MoMo',
+          icon: Wallet,
+          tileBg: 'bg-teal-50/70 dark:bg-teal-950/25',
+          iconBg: 'bg-teal-600 text-white',
+          hoverBorder: 'hover:border-teal-400 dark:hover:border-teal-600',
+        }]
+      : []),
+    ...(isPlatformOwner
+      ? [{
+          tabKey: 'team' as const,
+          title: 'Team & Access',
+          subtitle: 'Staff roles & permissions',
+          icon: ShieldCheck,
+          tileBg: 'bg-indigo-50/70 dark:bg-indigo-950/25',
+          iconBg: 'bg-indigo-600 text-white',
+          hoverBorder: 'hover:border-indigo-400 dark:hover:border-indigo-600',
+        }]
+      : []),
+  ];
+
   return (
     <div className="mx-auto max-w-7xl px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-400">
-            G’GAP BUSINESS ENTERPRISE · {isPlatformOwner ? 'Central Control Plane' : platformRole}
-          </p>
-          <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-            {isPlatformOwner ? 'Platform Super Administrator Console' : `EDUGAP Platform Console — ${platformRole}`}
-          </h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={loadData}>
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </Button>
-          {isPlatformOwner && (
-            <Button size="sm" onClick={onRegisterNewSchool}>
-              <Plus className="h-3.5 w-3.5" /> Register School Tenant
+      {/* Colorful System Owner Header */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#0f2350] via-[#133b6e] to-[#065f46] p-5 sm:p-7 text-white shadow-lg">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="flex items-start gap-4 min-w-0">
+            <div className="flex h-12 w-12 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-[#0f2350] shadow-md">
+              <Crown className="h-6 w-6 sm:h-7 sm:w-7" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-emerald-200">
+                <span>G’GAP Business Enterprise</span>
+                <span aria-hidden="true">·</span>
+                <span>{isPlatformOwner ? 'System Owner Home' : platformRole}</span>
+              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                {isPlatformOwner ? 'System Owner Control Center' : `Platform Console — ${platformRole}`}
+              </h1>
+              <p className="text-xs sm:text-sm text-blue-100/90 max-w-2xl">
+                Approve new schools, monitor students and staff, manage payments &amp; SMS, and keep every school running smoothly.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={loadData}
+              className="border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
-          )}
+            {(isPlatformOwner || can('manage_packages')) && (
+              <Button
+                size="sm"
+                onClick={() => setTab('contact')}
+                className="bg-[#16a34a] text-white hover:bg-[#15803d] border border-green-300/30"
+              >
+                <WhatsAppIcon className="h-3.5 w-3.5" />
+                {ownerPreviewHref ? 'WhatsApp Live' : 'Set WhatsApp'}
+              </Button>
+            )}
+            {isPlatformOwner && (
+              <Button
+                size="sm"
+                onClick={onRegisterNewSchool}
+                className="bg-amber-400 text-[#0f2350] hover:bg-amber-300 font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add New School
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1232,59 +1512,151 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </Card>
       )}
 
-      {/* Platform KPIs */}
+      {/* Color-Coded Summary KPIs */}
       {can('view_overview') && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <Card className="p-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">Registered Schools</p>
-            <p className="mt-1 font-display text-2xl font-bold tabular-nums">{schools.length}</p>
-            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              Active: {activeCount} · Suspended: {suspendedCount}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <button
+            type="button"
+            onClick={() => can('view_schools') || can('manage_schools') ? setTab('schools') : undefined}
+            className="text-left rounded-xl border border-emerald-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-emerald-400 transition-all cursor-pointer dark:border-emerald-900/70 dark:bg-slate-900"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Registered Schools</p>
+                <p className="mt-1 font-display text-3xl font-bold text-slate-950 dark:text-white tabular-nums">{schools.length}</p>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                <Building2 className="h-5 w-5" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+              {activeCount} active · {suspendedCount} paused/expired
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">Pending School Requests</p>
-            <p className="mt-1 font-display text-2xl font-bold text-amber-600 tabular-nums">{pendingAppsCount}</p>
-            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              Approved: {approvedAppsCount} · Rejected: {rejectedAppsCount}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => can('manage_applications') ? setTab('applications') : undefined}
+            className="text-left rounded-xl border border-amber-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-amber-400 transition-all cursor-pointer dark:border-amber-900/70 dark:bg-slate-900"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Waiting Approval</p>
+                <p className="mt-1 font-display text-3xl font-bold text-amber-600 dark:text-amber-400 tabular-nums">{pendingAppsCount}</p>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                <Clock className="h-5 w-5" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+              {approvedAppsCount} approved · {rejectedAppsCount} declined
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">Platform Users &amp; Staff</p>
-            <p className="mt-1 font-display text-2xl font-bold tabular-nums">{users.length}</p>
-            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              Admins: {aggregates.totalAdmins} · Staff: {aggregates.totalStaff}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => can('manage_users') || can('manage_leads') ? setTab('leads') : undefined}
+            className="text-left rounded-xl border border-blue-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-blue-400 transition-all cursor-pointer dark:border-blue-900/70 dark:bg-slate-900"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">People Using System</p>
+                <p className="mt-1 font-display text-3xl font-bold text-slate-950 dark:text-white tabular-nums">{users.length}</p>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                <Users className="h-5 w-5" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+              {aggregates.totalAdmins} admins · {aggregates.totalStaff} staff · {aggregates.totalParents} parents
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">Students, Parents &amp; ARR</p>
-            <p className="mt-1 font-display text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-              {formatMoney(estimatedArr, 'GHS')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => can('manage_packages') ? setTab('packages') : undefined}
+            className="text-left rounded-xl border border-violet-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-violet-400 transition-all cursor-pointer dark:border-violet-900/70 dark:bg-slate-900"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-violet-700 dark:text-violet-400">Yearly Plan Value</p>
+                <p className="mt-1 font-display text-2xl font-bold text-violet-700 dark:text-violet-300 tabular-nums">
+                  {formatMoney(estimatedArr, 'GHS')}
+                </p>
+              </div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                <TrendingUp className="h-5 w-5" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 tabular-nums flex items-center gap-1">
+              <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+              <span>{aggregates.totalStudents} students enrolled</span>
             </p>
-            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              Students: {aggregates.totalStudents} · Parents: {aggregates.totalParents}
-            </p>
-          </Card>
+          </button>
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900 w-full sm:w-fit max-w-full">
-        {allowedTabs.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => setTab(item.key)}
-            className={`flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              tab === item.key
-                ? 'bg-white text-emerald-950 shadow-sm dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-            }`}
-          >
-            <item.icon className="h-3.5 w-3.5" />
-            <span>{item.label}</span>
-          </button>
-        ))}
+      {/* Quick Tasks — Easy Visual Shortcuts */}
+      {quickActions.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Quick Tasks</h2>
+            <span className="text-xs text-slate-500 dark:text-slate-400">Tap any card to open</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {quickActions.map((qa) => {
+              const isSelected = tab === qa.tabKey;
+              return (
+                <button
+                  key={qa.tabKey}
+                  type="button"
+                  onClick={() => setTab(qa.tabKey)}
+                  className={`group flex items-center gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer ${qa.tileBg} ${qa.hoverBorder} ${
+                    isSelected
+                      ? 'border-slate-900 ring-1 ring-slate-900/10 dark:border-white dark:ring-white/20'
+                      : 'border-slate-200/80 dark:border-slate-800'
+                  }`}
+                >
+                  <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg shadow-sm ${qa.iconBg}`}>
+                    <qa.icon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{qa.title}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{qa.subtitle}</div>
+                  </div>
+                  <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform shrink-0 hidden sm:block" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Color-Coded Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 w-full">
+        {allowedTabs.map((item) => {
+          const isActive = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                isActive
+                  ? item.activeClass
+                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <item.icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-white' : item.accentClass}`} />
+              <span>{item.label}</span>
+              {item.count !== undefined && (
+                <span className={`font-mono text-[11px] tabular-nums ${isActive ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'}`}>
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {tab === 'applications' && can('manage_applications') && (
@@ -2172,6 +2544,128 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 ))}
               </div>
             )}
+          </Card>
+        </div>
+      )}
+
+      {tab === 'contact' && (isPlatformOwner || can('manage_packages')) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card className="lg:col-span-7 p-6 space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16a34a] text-white shadow-sm">
+                <WhatsAppIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
+                  System Owner WhatsApp Contact
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                  Add your WhatsApp number or WhatsApp Business / Channel link. A green WhatsApp button will appear on the <strong>Main Website</strong> and inside every <strong>School Administrator&apos;s Dashboard</strong> so visitors and school admins can message you in one tap.
+                </p>
+              </div>
+            </div>
+
+            {ownerContactError && (
+              <div className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+                {ownerContactError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveOwnerContact} className="space-y-4">
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  <Phone className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Owner WhatsApp Number</span>
+                </label>
+                <Input
+                  placeholder="e.g. +233 24 123 4567 or 024 123 4567"
+                  value={ownerWaPhone}
+                  onChange={(e) => setOwnerWaPhone(e.target.value)}
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Ghana local numbers starting with 0 are automatically converted to +233 for WhatsApp.
+                </p>
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  <Globe className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>WhatsApp Link / Group / Channel (Optional)</span>
+                </label>
+                <Input
+                  type="url"
+                  placeholder="e.g. https://wa.me/233241234567 or https://chat.whatsapp.com/..."
+                  value={ownerWaUrl}
+                  onChange={(e) => setOwnerWaUrl(e.target.value)}
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  If filled, this link takes priority over the phone number above.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setOwnerWaPhone('');
+                    setOwnerWaUrl('');
+                    setOwnerContactError('');
+                  }}
+                >
+                  Clear Fields
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={savingOwnerContact}
+                  className="bg-[#16a34a] text-white hover:bg-[#15803d]"
+                >
+                  <WhatsAppIcon className="h-4 w-4" />
+                  {savingOwnerContact ? 'Saving...' : 'Save Owner WhatsApp'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="lg:col-span-5 p-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+              <Eye className="h-4 w-4 text-emerald-600" />
+              <span>Live Button Preview</span>
+            </h3>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-5 text-center space-y-3 dark:border-emerald-900 dark:bg-emerald-950/25">
+              {ownerPreviewHref ? (
+                <>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">
+                    Tap the button below to test that your WhatsApp opens properly:
+                  </p>
+                  <WhatsAppButton
+                    href={ownerPreviewHref}
+                    label="WhatsApp System Owner"
+                    size="md"
+                  />
+                  <p className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300 break-all">
+                    {ownerPreviewHref}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Enter a phone number or WhatsApp link on the left to preview your live button.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <p className="font-semibold text-slate-900 dark:text-white">Where this button appears:</p>
+              <div className="flex items-start gap-2">
+                <Globe className="h-3.5 w-3.5 text-blue-600 shrink-0 mt-0.5" />
+                <span><strong>Main Website:</strong> Visitors can message you from the home page, About section, and bottom banner.</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <Building2 className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                <span><strong>School Admin Dashboard:</strong> Every school administrator sees a direct WhatsApp button with their school name &amp; code pre-filled.</span>
+              </div>
+            </div>
           </Card>
         </div>
       )}

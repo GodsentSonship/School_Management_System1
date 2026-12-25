@@ -109,6 +109,8 @@ export interface PlatformPricingRules {
   privacyPolicyTitle?: string;
   privacyPolicyText?: string;
   privacyPolicyUpdatedAt?: string;
+  ownerWhatsAppPhone?: string;
+  ownerWhatsAppUrl?: string;
 }
 
 export interface SmsTopUpRecord {
@@ -367,6 +369,8 @@ export interface School {
   };
   parentWhatsAppUrl?: string;
   parentSupportPhone?: string;
+  schoolWhatsAppPhone?: string;
+  schoolWhatsAppUrl?: string;
   createdAt: string;
   updatedAt: string;
 }

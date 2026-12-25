@@ -533,6 +533,8 @@ export async function getPlatformConfig(): Promise<{
           privacyPolicyTitle: rawRules.privacyPolicyTitle?.trim() || DEFAULT_PRIVACY_POLICY_TITLE,
           privacyPolicyText: rawRules.privacyPolicyText?.trim() || DEFAULT_PRIVACY_POLICY_TEXT,
           privacyPolicyUpdatedAt: rawRules.privacyPolicyUpdatedAt || DEFAULT_PLATFORM_PRICING_RULES.privacyPolicyUpdatedAt,
+          ownerWhatsAppPhone: typeof rawRules.ownerWhatsAppPhone === 'string' ? rawRules.ownerWhatsAppPhone.trim() : '',
+          ownerWhatsAppUrl: typeof rawRules.ownerWhatsAppUrl === 'string' ? rawRules.ownerWhatsAppUrl.trim() : '',
           smsTopUpPackages: rawTopUpPkgs,
           moduleMonthlyPricesGhs: {
             ...DEFAULT_PLATFORM_PRICING_RULES.moduleMonthlyPricesGhs,
@@ -5841,7 +5843,7 @@ export async function updatePlatformTicketStatusViaApi(ticketId: string, status:
 }
 
 export async function savePlatformConfigViaApi(payload: {
-  section: 'packages' | 'announcements' | 'privacy';
+  section: 'packages' | 'announcements' | 'privacy' | 'contact';
   plans?: SubscriptionPlanConfig[];
   pricingRules?: PlatformPricingRules;
   announcements?: { id: string; title: string; body: string; createdAt: string }[];
