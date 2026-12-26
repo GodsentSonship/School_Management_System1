@@ -2080,6 +2080,362 @@ export function registerSupabaseRoutes(
     }
   });
 
+  // SMS OTP Password Reset helpers (isolated scope from signup OTP)
+  const getResetOtpScopeId = (cleanEmail: string, phoneKey9: string) =>
+    `sms_pw_reset:${crypto.createHash('sha256').update(`${cleanEmail}|${phoneKey9}`).digest('hex').slice(0, 32)}`;
+
+  const hashResetOtpCode = (cleanEmail: string, phoneKey9: string, otp: string) => {
+    const secret =
+      (process.env.GATEWAY_ENCRYPTION_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
+      crypto.randomBytes(32).toString('hex');
+    return crypto
+      .createHmac('sha256', `edugap:sms_pw_reset:v1:${secret}`)
+      .update(`${cleanEmail}|${phoneKey9}|${otp}`)
+      .digest('hex');
+  };
+
+  // Send 6-digit SMS OTP for password reset (strictly matches a registered phone on the account)
+  app.post('/api/auth/password-reset/sms/send', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`sms_pw_reset_send:${ip}`, 8, 60000)) {
+      return res.status(429).json({ error: 'Too many password reset requests. Please wait a minute and try again.' });
+    }
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+    const body = (req.body || {}) as { email?: string; phone?: string };
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const normalizedPhone = normalizeSmsPhone(String(body.phone || '').trim());
+    const phoneKey9 = normalizedPhone.slice(-9);
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid account email address.' });
+    }
+    if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
+      return res.status(400).json({ error: 'Please enter a valid registered phone number (e.g. 0556804408 or +233556804408).' });
+    }
+
+    const genericSuccess = {
+      ok: true,
+      phoneMasked: maskPhoneForUi(normalizedPhone),
+      expiresInSeconds: 600,
+      cooldownSeconds: 60,
+      message: 'If an account matches that email and registered phone number, a 6-digit reset code has been sent via SMS.',
+    };
+
+    try {
+      const scopeId = getResetOtpScopeId(cleanEmail, phoneKey9);
+      const now = Date.now();
+      const existing = await readScopeSecrets<{
+        sentAt?: string;
+        windowStart?: string;
+        sendCount?: string;
+      }>(adminClient, scopeId);
+
+      const lastSentAt = Number(existing.sentAt || 0);
+      if (lastSentAt && now - lastSentAt < 60_000) {
+        const waitSecs = Math.max(1, Math.ceil((60_000 - (now - lastSentAt)) / 1000));
+        return res.status(429).json({
+          error: `Please wait ${waitSecs} seconds before requesting another SMS reset code.`,
+        });
+      }
+
+      const windowStart = Number(existing.windowStart || 0);
+      const inSameHour = windowStart > 0 && now - windowStart < 60 * 60 * 1000;
+      const sendCount = inSameHour ? Number(existing.sendCount || 0) : 0;
+      if (sendCount >= 5) {
+        return res.status(429).json({
+          error: 'Hourly SMS reset limit reached. Please try again later or use Email Verification.',
+        });
+      }
+
+      const { data: prof } = await adminClient
+        .from('users_profile')
+        .select('uid, email, school_id, role')
+        .ilike('email', cleanEmail)
+        .maybeSingle();
+
+      if (!prof?.uid) {
+        return res.json(genericSuccess);
+      }
+
+      // Gather all authoritative phone numbers linked to this account
+      const candidateRawPhones: string[] = [];
+      try {
+        const authRes = await adminClient.auth.admin.getUserById(String(prof.uid));
+        const au = authRes.data?.user;
+        if (au?.phone) candidateRawPhones.push(String(au.phone));
+        const meta = (au?.user_metadata && typeof au.user_metadata === 'object' ? au.user_metadata : {}) as Record<string, unknown>;
+        if (typeof meta.phone === 'string') candidateRawPhones.push(meta.phone);
+      } catch {
+        // Ignore auth lookup errors and rely on DB records
+      }
+
+      const { data: memberRows } = await adminClient
+        .from('school_members')
+        .select('school_id, phone, linked_student_ids')
+        .eq('uid', prof.uid);
+      const schoolIds = new Set<string>();
+      const linkedStudentIds: string[] = [];
+      if (prof.school_id) schoolIds.add(String(prof.school_id));
+      for (const m of memberRows || []) {
+        if (m.school_id) schoolIds.add(String(m.school_id));
+        if (m.phone) candidateRawPhones.push(String(m.phone));
+        if (Array.isArray(m.linked_student_ids)) {
+          for (const sid of m.linked_student_ids) {
+            if (sid) linkedStudentIds.push(String(sid));
+          }
+        }
+      }
+
+      if (schoolIds.size > 0) {
+        const schoolIdList = Array.from(schoolIds);
+        const { data: empRows } = await adminClient
+          .from('employees')
+          .select('data')
+          .in('school_id', schoolIdList)
+          .ilike('email', cleanEmail);
+        for (const emp of empRows || []) {
+          const ed = (emp.data && typeof emp.data === 'object' ? emp.data : {}) as Record<string, unknown>;
+          if (typeof ed.phone === 'string') candidateRawPhones.push(ed.phone);
+          if (typeof ed.contactPhone === 'string') candidateRawPhones.push(ed.contactPhone);
+        }
+
+        const { data: schRows } = await adminClient
+          .from('schools')
+          .select('phone, data')
+          .in('id', schoolIdList);
+        for (const sch of schRows || []) {
+          const sd = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+          const adminEmailMatch =
+            String(sd.adminEmail || '').trim().toLowerCase() === cleanEmail ||
+            String(sd.email || '').trim().toLowerCase() === cleanEmail ||
+            String(sd.ownerEmail || '').trim().toLowerCase() === cleanEmail;
+          if (adminEmailMatch) {
+            if (typeof sch.phone === 'string') candidateRawPhones.push(sch.phone);
+            if (typeof sd.phone === 'string') candidateRawPhones.push(sd.phone);
+            if (typeof sd.adminPhone === 'string') candidateRawPhones.push(sd.adminPhone);
+          }
+        }
+      }
+
+      if (linkedStudentIds.length > 0) {
+        const { data: stuRows } = await adminClient
+          .from('students')
+          .select('data')
+          .in('id', linkedStudentIds.slice(0, 20));
+        for (const stu of stuRows || []) {
+          const sd = (stu.data && typeof stu.data === 'object' ? stu.data : {}) as Record<string, unknown>;
+          if (typeof sd.guardianPhone === 'string') candidateRawPhones.push(sd.guardianPhone);
+          if (typeof sd.fatherPhone === 'string') candidateRawPhones.push(sd.fatherPhone);
+          if (typeof sd.motherPhone === 'string') candidateRawPhones.push(sd.motherPhone);
+          if (typeof sd.emergencyContactPhone === 'string') candidateRawPhones.push(sd.emergencyContactPhone);
+          if (Array.isArray(sd.extraGuardians)) {
+            for (const g of sd.extraGuardians as Array<{ phone?: string }>) {
+              if (g?.phone) candidateRawPhones.push(String(g.phone));
+            }
+          }
+        }
+      }
+
+      if (cleanEmail === getPlatformOwnerEmail()) {
+        const { data: cfg } = await adminClient
+          .from('platform_config')
+          .select('pricing_rules')
+          .eq('id', 'global')
+          .maybeSingle();
+        const rules = (cfg?.pricing_rules && typeof cfg.pricing_rules === 'object' ? cfg.pricing_rules : {}) as Record<string, unknown>;
+        if (typeof rules.ownerPhone === 'string') candidateRawPhones.push(rules.ownerPhone);
+        if (typeof rules.ownerWhatsAppPhone === 'string') candidateRawPhones.push(rules.ownerWhatsAppPhone);
+      }
+
+      const candidateKeys = new Set(
+        candidateRawPhones
+          .map((p) => normalizeSmsPhone(p).slice(-9))
+          .filter((k) => k.length >= 9)
+      );
+
+      if (!candidateKeys.has(phoneKey9)) {
+        // Non-enumerating response: never disclose whether email/phone matched
+        return res.json(genericSuccess);
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const otpHash = hashResetOtpCode(cleanEmail, phoneKey9, otp);
+      const expiresAt = now + 10 * 60 * 1000;
+
+      await writeScopeSecrets(
+        adminClient,
+        scopeId,
+        {
+          otpHash,
+          uid: String(prof.uid),
+          email: cleanEmail,
+          phoneKey9,
+          expiresAt: String(expiresAt),
+          sentAt: String(now),
+          windowStart: String(inSameHour ? windowStart : now),
+          sendCount: String(sendCount + 1),
+          attempts: '0',
+        },
+        [],
+        'sms-pw-reset-system'
+      );
+
+      const smsRes = await sendServerSms({
+        adminClient,
+        recipient: normalizedPhone,
+        message: `EDUGAP Password Reset Code: ${otp}. Enter this 6-digit code to reset your password. Expires in 10 minutes. If you did not request this, ignore this message.`,
+      });
+
+      if (smsRes.status !== 'delivered') {
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(502).json({
+          error: smsRes.detail || 'Could not deliver SMS reset code via Arkesel. Try Email Verification instead.',
+        });
+      }
+
+      return res.json({
+        ...genericSuccess,
+        sandbox: Boolean(smsRes.sandbox),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send SMS password reset code right now.',
+      });
+    }
+  });
+
+  // Verify 6-digit SMS OTP and update user password securely on the server
+  app.post('/api/auth/password-reset/sms/verify', async (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`sms_pw_reset_verify:${ip}`, 15, 60000)) {
+      return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute and try again.' });
+    }
+    const adminRes = getSupabaseAdminClient();
+    if (!adminRes.ok || !adminRes.client) {
+      return res.status(412).json({ error: adminRes.error || 'Supabase server not configured.' });
+    }
+    const adminClient = adminRes.client;
+    const body = (req.body || {}) as {
+      email?: string;
+      phone?: string;
+      otp?: string;
+      newPassword?: string;
+    };
+
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const normalizedPhone = normalizeSmsPhone(String(body.phone || '').trim());
+    const phoneKey9 = normalizedPhone.slice(-9);
+    const otp = String(body.otp || '').replace(/\D/g, '');
+    const newPassword = String(body.newPassword || '');
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid account email address.' });
+    }
+    if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
+      return res.status(400).json({ error: 'Please enter your registered phone number.' });
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Enter the 6-digit verification code sent to your phone.' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+    if (newPassword.length > 128) {
+      return res.status(400).json({ error: 'Password is too long.' });
+    }
+
+    try {
+      const scopeId = getResetOtpScopeId(cleanEmail, phoneKey9);
+      const record = await readScopeSecrets<{
+        otpHash?: string;
+        uid?: string;
+        email?: string;
+        phoneKey9?: string;
+        expiresAt?: string;
+        attempts?: string;
+      }>(adminClient, scopeId);
+
+      if (!record.otpHash || !record.uid) {
+        return res.status(400).json({ error: 'Invalid or expired reset code. Request a new SMS code.' });
+      }
+
+      const expiresAt = Number(record.expiresAt || 0);
+      if (!expiresAt || Date.now() > expiresAt) {
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(400).json({ error: 'Verification code expired. Please request a new SMS reset code.' });
+      }
+
+      if (record.email !== cleanEmail || record.phoneKey9 !== phoneKey9) {
+        return res.status(400).json({ error: 'Email or phone number does not match the active reset code.' });
+      }
+
+      const attempts = Number(record.attempts || 0);
+      if (attempts >= 5) {
+        await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+        return res.status(429).json({
+          error: 'Too many incorrect code attempts. Please request a new SMS reset code.',
+        });
+      }
+
+      const expectedHash = hashResetOtpCode(cleanEmail, phoneKey9, otp);
+      if (!safeSecretEqual(expectedHash, record.otpHash)) {
+        const nextAttempts = attempts + 1;
+        if (nextAttempts >= 5) {
+          await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+          return res.status(429).json({
+            error: 'Too many incorrect code attempts. Please request a new SMS reset code.',
+          });
+        }
+        await writeScopeSecrets(
+          adminClient,
+          scopeId,
+          { ...record, attempts: String(nextAttempts) },
+          [],
+          'sms-pw-reset-system'
+        );
+        return res.status(400).json({
+          error: `Incorrect verification code. ${5 - nextAttempts} attempt(s) remaining.`,
+        });
+      }
+
+      // Delete challenge BEFORE updating password to prevent replay attacks
+      await adminClient.from('gateway_secrets').delete().eq('scope_id', scopeId);
+
+      const { error: updErr } = await adminClient.auth.admin.updateUserById(record.uid, {
+        password: newPassword,
+      });
+      if (updErr) {
+        return res.status(400).json({ error: updErr.message || 'Unable to update password.' });
+      }
+
+      await adminClient
+        .from('platform_activities')
+        .insert({
+          id: genId('act'),
+          actor_uid: record.uid,
+          actor_email: cleanEmail,
+          action: 'USER_PASSWORD_RESET_SMS_OTP',
+          target_type: 'user',
+          target_id: record.uid,
+          summary: `Password reset completed via SMS OTP for ${cleanEmail} (${maskPhoneForUi(normalizedPhone)}).`,
+        })
+        .then(() => null, () => null);
+
+      return res.json({
+        ok: true,
+        message: 'Your password has been updated successfully. You can now sign in with your new password.',
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to reset password right now.',
+      });
+    }
+  });
+
   // Hydrate & synchronize authenticated Supabase user profile + schools + memberships
   app.post('/api/auth/sync-profile', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
@@ -15020,7 +15376,7 @@ export function registerSupabaseRoutes(
       pricingRules?: Record<string, unknown>;
       announcements?: unknown;
       defaultTrialDays?: number;
-      section?: 'packages' | 'announcements' | 'privacy' | 'contact';
+      section?: 'packages' | 'announcements' | 'privacy' | 'contact' | 'landing';
     };
     const requiredPerm: ServerPlatformPermissionKey =
       body.section === 'announcements'
@@ -15029,13 +15385,136 @@ export function registerSupabaseRoutes(
           ? 'manage_privacy'
           : 'manage_packages';
 
-    if (body.section === 'contact') {
-      if (!ctx.isPlatformAdmin && !hasPlatformPermission(ctx, 'manage_packages')) {
-        return res.status(403).json({ error: 'Only the Platform Owner can update owner contact settings.' });
+    if (body.section === 'contact' || body.section === 'landing') {
+      if (
+        !ctx.isPlatformAdmin &&
+        !hasPlatformPermission(ctx, 'manage_packages') &&
+        !(body.section === 'landing' && hasPlatformPermission(ctx, 'manage_announcements'))
+      ) {
+        return res.status(403).json({
+          error:
+            body.section === 'landing'
+              ? 'Only the Platform Owner or authorized team members can edit the home page.'
+              : 'Only the Platform Owner can update owner contact settings.',
+        });
       }
     } else if (!hasPlatformPermission(ctx, requiredPerm)) {
       return res.status(403).json({ error: `Permission required: ${requiredPerm}.` });
     }
+
+    const sanitizeLandingImageUrl = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      const val = raw.trim();
+      if (!val) return '';
+      if (val.length > 700_000) return '';
+      if (val.startsWith('/') && !val.startsWith('//')) return val.slice(0, 500);
+      if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(val)) return val;
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.toString().slice(0, 1000);
+        }
+      } catch {
+        return '';
+      }
+      return '';
+    };
+
+    const sanitizeLandingText = (raw: unknown, maxLen = 600): string =>
+      typeof raw === 'string' ? raw.trim().slice(0, maxLen) : '';
+
+    const sanitizeLandingContent = (raw: unknown): Record<string, unknown> | null => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      const src = raw as Record<string, unknown>;
+      const cleanStats = Array.isArray(src.ecosystemStats)
+        ? src.ecosystemStats.slice(0, 4).map((it) => {
+            const o = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+            return { value: sanitizeLandingText(o.value, 60), label: sanitizeLandingText(o.label, 140) };
+          })
+        : undefined;
+      const cleanCapabilities = Array.isArray(src.capabilities)
+        ? src.capabilities.slice(0, 4).map((it) => {
+            const o = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+            return { title: sanitizeLandingText(o.title, 140), description: sanitizeLandingText(o.description, 600) };
+          })
+        : undefined;
+      const cleanPortals = Array.isArray(src.portals)
+        ? src.portals.slice(0, 6).map((it) => {
+            const o = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+            return { title: sanitizeLandingText(o.title, 120), description: sanitizeLandingText(o.description, 500) };
+          })
+        : undefined;
+      const cleanFaqs = Array.isArray(src.faqs)
+        ? src.faqs
+            .slice(0, 20)
+            .map((it) => {
+              const o = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+              const q = sanitizeLandingText(o.q, 240);
+              const a = sanitizeLandingText(o.a, 900);
+              return q && a ? { q, a } : null;
+            })
+            .filter(Boolean)
+        : undefined;
+
+      return {
+        heroTitle: sanitizeLandingText(src.heroTitle, 160),
+        heroSubtitle: sanitizeLandingText(src.heroSubtitle, 260),
+        heroTagline: sanitizeLandingText(src.heroTagline, 200),
+        heroImageUrl: sanitizeLandingImageUrl(src.heroImageUrl),
+        heroLoginButtonLabel: sanitizeLandingText(src.heroLoginButtonLabel, 60),
+        heroRegisterButtonLabel: sanitizeLandingText(src.heroRegisterButtonLabel, 60),
+        heroAboutButtonLabel: sanitizeLandingText(src.heroAboutButtonLabel, 60),
+        heroWhatsAppButtonLabel: sanitizeLandingText(src.heroWhatsAppButtonLabel, 60),
+
+        tickerBadgeLabel: sanitizeLandingText(src.tickerBadgeLabel, 60),
+        tickerTrackAppLabel: sanitizeLandingText(src.tickerTrackAppLabel, 60),
+
+        ecosystemHeading: sanitizeLandingText(src.ecosystemHeading, 160),
+        ecosystemSubtitle: sanitizeLandingText(src.ecosystemSubtitle, 320),
+        ecosystemImageUrl: sanitizeLandingImageUrl(src.ecosystemImageUrl),
+        ecosystemEyebrow: sanitizeLandingText(src.ecosystemEyebrow, 80),
+        ecosystemCardTitle: sanitizeLandingText(src.ecosystemCardTitle, 200),
+        ecosystemCardBody: sanitizeLandingText(src.ecosystemCardBody, 700),
+        ...(cleanStats ? { ecosystemStats: cleanStats } : {}),
+
+        capabilitiesEyebrow: sanitizeLandingText(src.capabilitiesEyebrow, 80),
+        capabilitiesHeading: sanitizeLandingText(src.capabilitiesHeading, 200),
+        capabilitiesButtonLabel: sanitizeLandingText(src.capabilitiesButtonLabel, 60),
+        ...(cleanCapabilities ? { capabilities: cleanCapabilities } : {}),
+
+        portalsEyebrow: sanitizeLandingText(src.portalsEyebrow, 80),
+        portalsHeading: sanitizeLandingText(src.portalsHeading, 200),
+        ...(cleanPortals ? { portals: cleanPortals } : {}),
+
+        pricingEyebrow: sanitizeLandingText(src.pricingEyebrow, 80),
+        pricingHeading: sanitizeLandingText(src.pricingHeading, 200),
+
+        trackAppEyebrow: sanitizeLandingText(src.trackAppEyebrow, 80),
+        trackAppHeading: sanitizeLandingText(src.trackAppHeading, 160),
+        trackAppSubtitle: sanitizeLandingText(src.trackAppSubtitle, 320),
+
+        aboutEyebrow: sanitizeLandingText(src.aboutEyebrow, 80),
+        aboutHeading: sanitizeLandingText(src.aboutHeading, 160),
+        aboutBody: sanitizeLandingText(src.aboutBody, 900),
+        aboutHoursLabel: sanitizeLandingText(src.aboutHoursLabel, 140),
+        aboutApplyButtonLabel: sanitizeLandingText(src.aboutApplyButtonLabel, 60),
+        aboutQuoteButtonLabel: sanitizeLandingText(src.aboutQuoteButtonLabel, 60),
+        aboutWhatsAppButtonLabel: sanitizeLandingText(src.aboutWhatsAppButtonLabel, 60),
+
+        faqEyebrow: sanitizeLandingText(src.faqEyebrow, 80),
+        faqHeading: sanitizeLandingText(src.faqHeading, 200),
+        ...(cleanFaqs ? { faqs: cleanFaqs } : {}),
+
+        calloutHeading: sanitizeLandingText(src.calloutHeading, 160),
+        calloutBody: sanitizeLandingText(src.calloutBody, 400),
+        calloutRegisterButtonLabel: sanitizeLandingText(src.calloutRegisterButtonLabel, 60),
+        calloutLoginButtonLabel: sanitizeLandingText(src.calloutLoginButtonLabel, 60),
+
+        footerCopyrightLabel: sanitizeLandingText(src.footerCopyrightLabel, 140),
+        footerPrivacyLabel: sanitizeLandingText(src.footerPrivacyLabel, 60),
+        footerOwnerPortalLabel: sanitizeLandingText(src.footerOwnerPortalLabel, 60),
+      };
+    };
 
     try {
       const { data: existing } = await ctx.adminClient
@@ -15054,8 +15533,58 @@ export function registerSupabaseRoutes(
         body.pricingRules && typeof body.pricingRules.ownerWhatsAppUrl === 'string'
           ? body.pricingRules.ownerWhatsAppUrl.trim().slice(0, 300)
           : '';
-      if (rawOwnerWaUrl && !/^https?:\/\/([a-z0-9-]+\.)?whatsapp\.com\/|^https?:\/\/wa\.me\//i.test(rawOwnerWaUrl)) {
-        return res.status(400).json({ error: 'Owner WhatsApp link must be a valid https://wa.me/ or https://chat.whatsapp.com/ URL.' });
+      const rawOwnerPhone =
+        body.pricingRules && typeof body.pricingRules.ownerPhone === 'string'
+          ? body.pricingRules.ownerPhone.trim().slice(0, 40)
+          : '';
+      const rawOwnerEmail =
+        body.pricingRules && typeof body.pricingRules.ownerEmail === 'string'
+          ? body.pricingRules.ownerEmail.trim().slice(0, 120)
+          : '';
+      const rawOwnerLocation =
+        body.pricingRules && typeof body.pricingRules.ownerLocation === 'string'
+          ? body.pricingRules.ownerLocation.trim().slice(0, 200)
+          : '';
+      const rawOwnerMapUrl =
+        body.pricingRules && typeof body.pricingRules.ownerMapUrl === 'string'
+          ? body.pricingRules.ownerMapUrl.trim().slice(0, 500)
+          : '';
+
+      if (body.section === 'contact') {
+        if (rawOwnerWaUrl && !/^https?:\/\/([a-z0-9-]+\.)?whatsapp\.com\/|^https?:\/\/wa\.me\//i.test(rawOwnerWaUrl)) {
+          return res.status(400).json({ error: 'Owner WhatsApp link must be a valid https://wa.me/ or https://chat.whatsapp.com/ URL.' });
+        }
+        if (rawOwnerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawOwnerEmail)) {
+          return res.status(400).json({ error: 'Please enter a valid owner email address.' });
+        }
+        if (rawOwnerMapUrl) {
+          let validMapsUrl = false;
+          try {
+            const parsedMap = new URL(rawOwnerMapUrl);
+            const h = parsedMap.hostname.toLowerCase();
+            const p = parsedMap.pathname.toLowerCase();
+            validMapsUrl =
+              (parsedMap.protocol === 'https:' || parsedMap.protocol === 'http:') &&
+              (h === 'maps.app.goo.gl' ||
+                h === 'maps.google.com' ||
+                (h === 'goo.gl' && p.startsWith('/maps')) ||
+                ((h === 'google.com' || h === 'www.google.com' || h.endsWith('.google.com')) && p.startsWith('/maps')));
+          } catch {
+            validMapsUrl = false;
+          }
+          if (!validMapsUrl) {
+            return res.status(400).json({ error: 'Google Maps link must be a valid https://maps.app.goo.gl/ or https://www.google.com/maps/ URL.' });
+          }
+        }
+      }
+
+      const sanitizedLanding =
+        body.section === 'landing' && body.pricingRules
+          ? sanitizeLandingContent(body.pricingRules.landingContent)
+          : null;
+
+      if (body.section === 'landing' && !sanitizedLanding) {
+        return res.status(400).json({ error: 'Invalid website content payload.' });
       }
 
       const nextPayload: Record<string, unknown> = {
@@ -15074,10 +15603,19 @@ export function registerSupabaseRoutes(
                   ...prevRules,
                   ownerWhatsAppPhone: rawOwnerWaPhone,
                   ownerWhatsAppUrl: rawOwnerWaUrl,
+                  ownerPhone: rawOwnerPhone,
+                  ownerEmail: rawOwnerEmail,
+                  ownerLocation: rawOwnerLocation,
+                  ownerMapUrl: rawOwnerMapUrl,
                 }
-              : body.section === 'packages' && body.pricingRules
-                ? { ...prevRules, ...body.pricingRules }
-                : prevRules,
+              : body.section === 'landing' && sanitizedLanding
+                ? {
+                    ...prevRules,
+                    landingContent: sanitizedLanding,
+                  }
+                : body.section === 'packages' && body.pricingRules
+                  ? { ...prevRules, ...body.pricingRules }
+                  : prevRules,
         announcements:
           body.section === 'announcements' && body.announcements !== undefined
             ? body.announcements

@@ -23,6 +23,7 @@ import {
   checkOwnerInitAllowed,
   verifyPlatformOwnerSession,
 } from '../services/edugapService';
+import { PasswordResetPanel } from './auth/PasswordResetPanel';
 import { Button, Card, Input } from './ui/Primitives';
 
 interface OwnerLoginPageProps {
@@ -590,6 +591,40 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                 </button>
               </div>
 
+              {mode === 'reset' ? (
+                <PasswordResetPanel
+                  accent="navy"
+                  email={email}
+                  onEmailChange={setEmail}
+                  onSendEmailReset={async (cleanEmail) => {
+                    if (!isSupabaseConfigured) {
+                      throw new Error(
+                        configDiagnostics.message ||
+                          'Authentication environment variables are not configured on this deployment yet.'
+                      );
+                    }
+                    if (resetCooldownUntil > Date.now()) {
+                      const waitSecs = Math.max(1, Math.ceil((resetCooldownUntil - Date.now()) / 1000));
+                      throw new Error(`Please wait ${waitSecs} seconds before requesting another recovery link.`);
+                    }
+                    const redirectTo =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/owner-login?auth_action=reset_password`
+                        : undefined;
+                    await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+                    setResetCooldownUntil(Date.now() + RESET_COOLDOWN_MS);
+                    setNowTick(Date.now());
+                  }}
+                  onResetSuccess={(msg) => {
+                    setNotice(msg);
+                  }}
+                  onBackToSignIn={() => {
+                    setMode('signin');
+                    setError('');
+                    setNotice('');
+                  }}
+                />
+              ) : (
               <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
                 <div>
                   <label className="block font-medium mb-1">Owner Email Address</label>
@@ -603,24 +638,22 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                   />
                 </div>
 
-                {mode !== 'reset' && (
-                  <div>
-                    <label className="block font-medium mb-1">
-                      {mode === 'init_owner' ? 'Choose Owner Password (min 6 chars)' : 'Password'}
-                    </label>
-                    <Input
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete={mode === 'init_owner' ? 'new-password' : 'current-password'}
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block font-medium mb-1">
+                    {mode === 'init_owner' ? 'Choose Owner Password (min 6 chars)' : 'Password'}
+                  </label>
+                  <Input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={mode === 'init_owner' ? 'new-password' : 'current-password'}
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </div>
 
-                {mode !== 'reset' && statusInfo?.ownerAccessCodeRequired && (
+                {statusInfo?.ownerAccessCodeRequired && (
                   <div>
                     <label className="block font-medium mb-1">Owner Access Passcode</label>
                     <Input
@@ -668,18 +701,9 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                 <Button
                   type="submit"
                   className="w-full"
-                  disabled={busy || (mode !== 'reset' && lockoutSecs > 0) || (mode === 'reset' && resetSecs > 0)}
+                  disabled={busy || lockoutSecs > 0}
                 >
-                  {mode === 'reset' ? (
-                    <>
-                      <KeyRound className="h-4 w-4" />
-                      {busy
-                        ? 'Sending Recovery Link...'
-                        : resetSecs > 0
-                          ? `Wait ${resetSecs}s to Retry`
-                          : 'Send Password Recovery Link'}
-                    </>
-                  ) : mode === 'init_owner' ? (
+                  {mode === 'init_owner' ? (
                     <>
                       <UserPlus className="h-4 w-4" />
                       {busy ? 'Creating Owner Account...' : 'Create Platform Owner Account'}
@@ -696,6 +720,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                   )}
                 </Button>
               </form>
+              )}
             </>
           )}
 

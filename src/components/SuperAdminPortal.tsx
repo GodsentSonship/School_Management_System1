@@ -19,6 +19,8 @@ import {
   Headphones,
   KeyRound,
   Lock,
+  Mail,
+  MapPin,
   Megaphone,
   MessageCircle,
   MessageSquare,
@@ -90,9 +92,19 @@ import { hasClientPlatformPerm } from '../lib/platformRbac';
 import { buildApiUrl, parseJsonResponse, safeReadJsonOrNull, supabase } from '../lib/supabase';
 import { isSchoolPlanExpired } from '../lib/subscription';
 import { formatMoney } from '../lib/utils';
-import { buildWhatsAppHref, isValidWhatsAppInput, WhatsAppButton, WhatsAppIcon } from '../lib/whatsapp';
+import {
+  buildGmailComposeHref,
+  buildGoogleMapsHref,
+  buildTelHref,
+  buildWhatsAppHref,
+  isValidGoogleMapsUrl,
+  isValidWhatsAppInput,
+  WhatsAppButton,
+  WhatsAppIcon,
+} from '../lib/whatsapp';
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 import { PlatformTeamManager } from './superadmin/PlatformTeamManager';
+import { LandingPageEditor } from './superadmin/LandingPageEditor';
 
 interface SuperAdminPortalProps {
   plans: SubscriptionPlanConfig[];
@@ -139,6 +151,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'announcements'
     | 'privacy'
     | 'contact'
+    | 'website'
     | 'activities'
     | 'team'
     | 'gateways'
@@ -206,6 +219,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [savingPrivacyPolicy, setSavingPrivacyPolicy] = useState(false);
   const [ownerWaPhone, setOwnerWaPhone] = useState(pricingRules.ownerWhatsAppPhone || '');
   const [ownerWaUrl, setOwnerWaUrl] = useState(pricingRules.ownerWhatsAppUrl || '');
+  const [ownerCallPhone, setOwnerCallPhone] = useState(pricingRules.ownerPhone || '');
+  const [ownerEmailAddr, setOwnerEmailAddr] = useState(pricingRules.ownerEmail || '');
+  const [ownerLocationText, setOwnerLocationText] = useState(pricingRules.ownerLocation || '');
+  const [ownerMapLink, setOwnerMapLink] = useState(pricingRules.ownerMapUrl || '');
   const [savingOwnerContact, setSavingOwnerContact] = useState(false);
   const [ownerContactError, setOwnerContactError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
@@ -398,6 +415,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setTrialDays(defaultTrialDays);
     setOwnerWaPhone(pricingRules.ownerWhatsAppPhone || '');
     setOwnerWaUrl(pricingRules.ownerWhatsAppUrl || '');
+    setOwnerCallPhone(pricingRules.ownerPhone || '');
+    setOwnerEmailAddr(pricingRules.ownerEmail || '');
+    setOwnerLocationText(pricingRules.ownerLocation || '');
+    setOwnerMapLink(pricingRules.ownerMapUrl || '');
   }, [plans, pricingRules, defaultTrialDays]);
 
   const handleToggleSchoolStatus = async (school: School, nextStatus: SubscriptionStatus) => {
@@ -1045,6 +1066,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setOwnerContactError('');
     const trimmedPhone = ownerWaPhone.trim();
     const trimmedUrl = ownerWaUrl.trim();
+    const trimmedCall = ownerCallPhone.trim();
+    const trimmedEmail = ownerEmailAddr.trim();
+    const trimmedLocation = ownerLocationText.trim();
+    const trimmedMapUrl = ownerMapLink.trim();
+
     if (trimmedPhone && !buildWhatsAppHref(trimmedPhone)) {
       setOwnerContactError('Please enter a valid WhatsApp phone number including country code (e.g. +233 24 000 0000 or 024 000 0000).');
       return;
@@ -1053,12 +1079,29 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setOwnerContactError('WhatsApp link must be a valid https://wa.me/... or https://chat.whatsapp.com/... URL.');
       return;
     }
+    if (trimmedCall && !buildTelHref(trimmedCall)) {
+      setOwnerContactError('Please enter a valid phone number for direct calling.');
+      return;
+    }
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setOwnerContactError('Please enter a valid email address for the Gmail icon.');
+      return;
+    }
+    if (trimmedMapUrl && !isValidGoogleMapsUrl(trimmedMapUrl)) {
+      setOwnerContactError('Google Maps link must be a valid https://maps.app.goo.gl/... or https://www.google.com/maps/... URL.');
+      return;
+    }
+
     setSavingOwnerContact(true);
     try {
       const nextPricing: PlatformPricingRules = {
         ...editablePricing,
         ownerWhatsAppPhone: trimmedPhone,
         ownerWhatsAppUrl: trimmedUrl,
+        ownerPhone: trimmedCall,
+        ownerEmail: trimmedEmail,
+        ownerLocation: trimmedLocation,
+        ownerMapUrl: trimmedMapUrl,
       };
       setEditablePricing(nextPricing);
       await savePlatformConfigViaApi({
@@ -1067,12 +1110,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       });
       await onRefreshConfig();
       setStatusMessage(
-        trimmedPhone || trimmedUrl
-          ? 'Owner WhatsApp button saved and live on the Main Website and every School Administrator dashboard.'
-          : 'Owner WhatsApp button cleared.'
+        'Owner contact icons (Call, WhatsApp, Gmail & Google Maps) saved and live on the Main Website.'
       );
     } catch (err) {
-      setOwnerContactError(err instanceof Error ? err.message : 'Unable to save owner WhatsApp contact.');
+      setOwnerContactError(err instanceof Error ? err.message : 'Unable to save owner contact details.');
     } finally {
       setSavingOwnerContact(false);
     }
@@ -1124,6 +1165,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const ownerPreviewHref =
     buildWhatsAppHref(ownerWaUrl, 'Hello EDUGAP Team, I need support.') ||
     buildWhatsAppHref(ownerWaPhone, 'Hello EDUGAP Team, I need support.');
+  const ownerPreviewTelHref = buildTelHref(ownerCallPhone) || buildTelHref(ownerWaPhone);
+  const ownerPreviewGmailHref = buildGmailComposeHref(
+    ownerEmailAddr.trim() || 'godsentbuz@gmail.com',
+    'EDUGAP Support Inquiry'
+  );
+  const ownerPreviewMapsHref =
+    buildGoogleMapsHref(ownerMapLink) || buildGoogleMapsHref(ownerLocationText);
 
   const allowedTabs: {
     key: typeof tab;
@@ -1194,10 +1242,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     ...(isPlatformOwner || can('manage_packages')
       ? [{
           key: 'contact' as const,
-          label: 'WhatsApp',
+          label: 'Contact',
           icon: MessageCircle,
           accentClass: 'text-green-600 dark:text-green-400',
           activeClass: 'bg-[#16a34a] text-white shadow-sm',
+        }]
+      : []),
+    ...(isPlatformOwner || can('manage_packages') || can('manage_announcements')
+      ? [{
+          key: 'website' as const,
+          label: 'Website',
+          icon: Globe,
+          accentClass: 'text-indigo-600 dark:text-indigo-400',
+          activeClass: 'bg-indigo-600 text-white shadow-sm',
         }]
       : []),
     ...(can('manage_privacy')
@@ -1311,12 +1368,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     ...(isPlatformOwner || can('manage_packages')
       ? [{
           tabKey: 'contact' as const,
-          title: 'Owner WhatsApp',
-          subtitle: ownerPreviewHref ? 'Button is live' : 'Tap to set number',
+          title: 'Owner Contact',
+          subtitle: ownerPreviewHref ? 'Call, WhatsApp & Map' : 'Set phone, email & map',
           icon: MessageCircle,
           tileBg: 'bg-green-50/80 dark:bg-green-950/25',
           iconBg: 'bg-[#16a34a] text-white',
           hoverBorder: 'hover:border-green-400 dark:hover:border-green-600',
+        }]
+      : []),
+    ...(isPlatformOwner || can('manage_packages') || can('manage_announcements')
+      ? [{
+          tabKey: 'website' as const,
+          title: 'Edit Home Page',
+          subtitle: 'Hero, cards, FAQs & footer',
+          icon: Globe,
+          tileBg: 'bg-indigo-50/80 dark:bg-indigo-950/25',
+          iconBg: 'bg-indigo-600 text-white',
+          hoverBorder: 'hover:border-indigo-400 dark:hover:border-indigo-600',
         }]
       : []),
     ...(can('manage_packages')
@@ -2369,7 +2437,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div>
                 <h2 className="text-base font-semibold">SMS Top-Up Packages (School Self-Service Amounts)</h2>
                 <p className="text-xs text-slate-500">
-                  Set the exact bundle credits and GHS prices offered to schools whenever they hit their assigned SMS limit and trigger a top-up. When a school pays for a top-up, <strong>80%</strong> of the package units are automatically credited to their account (20% retained as platform margin).
+                  Set the exact bundle credits and GHS prices offered to schools whenever they hit their assigned SMS limit and trigger a top-up. When a school pays for a top-up, <strong>85%</strong> of the package units are automatically credited to their account (15% retained as platform margin).
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2548,6 +2616,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
+      {tab === 'website' && (isPlatformOwner || can('manage_packages') || can('manage_announcements')) && (
+        <LandingPageEditor
+          pricingRules={pricingRules}
+          onSaved={async () => {
+            await onRefreshConfig();
+          }}
+        />
+      )}
+
       {tab === 'contact' && (isPlatformOwner || can('manage_packages')) && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7 p-6 space-y-5">
@@ -2557,10 +2634,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
-                  System Owner WhatsApp Contact
+                  System Owner Contact Icons
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-                  Add your WhatsApp number or WhatsApp Business / Channel link. A green WhatsApp button will appear on the <strong>Main Website</strong> and inside every <strong>School Administrator&apos;s Dashboard</strong> so visitors and school admins can message you in one tap.
+                  Configure your direct <strong>Call</strong>, <strong>WhatsApp</strong>, <strong>Gmail</strong>, and <strong>Google Maps</strong> links. Tapping any icon on the Main Website opens that app right on the visitor&apos;s device with your details preloaded.
                 </p>
               </div>
             </div>
@@ -2572,19 +2649,37 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             )}
 
             <form onSubmit={handleSaveOwnerContact} className="space-y-4">
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  <Phone className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Owner WhatsApp Number</span>
-                </label>
-                <Input
-                  placeholder="e.g. +233 24 123 4567 or 024 123 4567"
-                  value={ownerWaPhone}
-                  onChange={(e) => setOwnerWaPhone(e.target.value)}
-                />
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Ghana local numbers starting with 0 are automatically converted to +233 for WhatsApp.
-                </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    <WhatsAppIcon className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Owner WhatsApp Number</span>
+                  </label>
+                  <Input
+                    placeholder="e.g. +233 24 123 4567 or 024 123 4567"
+                    value={ownerWaPhone}
+                    onChange={(e) => setOwnerWaPhone(e.target.value)}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Ghana numbers starting with 0 convert to +233 automatically.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    <Phone className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Call Phone Number (Optional)</span>
+                  </label>
+                  <Input
+                    type="tel"
+                    placeholder="Same as WhatsApp if left blank"
+                    value={ownerCallPhone}
+                    onChange={(e) => setOwnerCallPhone(e.target.value)}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Opens the phone dialer with this number preloaded.
+                  </p>
+                </div>
               </div>
 
               <div>
@@ -2599,8 +2694,57 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   onChange={(e) => setOwnerWaUrl(e.target.value)}
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  If filled, this link takes priority over the phone number above.
+                  If filled, this link takes priority over the WhatsApp number above.
                 </p>
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  <Mail className="h-3.5 w-3.5 text-rose-600" />
+                  <span>Owner Email (for Gmail icon)</span>
+                </label>
+                <Input
+                  type="email"
+                  placeholder="godsentbuz@gmail.com"
+                  value={ownerEmailAddr}
+                  onChange={(e) => setOwnerEmailAddr(e.target.value)}
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Opens Gmail with this email address preloaded. Defaults to godsentbuz@gmail.com if left blank.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-amber-600" />
+                    <span>Office Location / Address</span>
+                  </label>
+                  <Input
+                    placeholder="e.g. Kasoa, Central Region, Ghana"
+                    value={ownerLocationText}
+                    onChange={(e) => setOwnerLocationText(e.target.value)}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Address, town, or GPS coordinates to search on Google Maps.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-amber-600" />
+                    <span>Google Maps Link (Optional)</span>
+                  </label>
+                  <Input
+                    type="url"
+                    placeholder="https://maps.app.goo.gl/..."
+                    value={ownerMapLink}
+                    onChange={(e) => setOwnerMapLink(e.target.value)}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    If filled, this pin link takes priority over the address.
+                  </p>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -2611,6 +2755,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   onClick={() => {
                     setOwnerWaPhone('');
                     setOwnerWaUrl('');
+                    setOwnerCallPhone('');
+                    setOwnerEmailAddr('');
+                    setOwnerLocationText('');
+                    setOwnerMapLink('');
                     setOwnerContactError('');
                   }}
                 >
@@ -2622,7 +2770,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   className="bg-[#16a34a] text-white hover:bg-[#15803d]"
                 >
                   <WhatsAppIcon className="h-4 w-4" />
-                  {savingOwnerContact ? 'Saving...' : 'Save Owner WhatsApp'}
+                  {savingOwnerContact ? 'Saving...' : 'Save Contact Details'}
                 </Button>
               </div>
             </form>
@@ -2631,35 +2779,96 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           <Card className="lg:col-span-5 p-6 space-y-4">
             <h3 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
               <Eye className="h-4 w-4 text-emerald-600" />
-              <span>Live Button Preview</span>
+              <span>Live Device-Action Preview</span>
             </h3>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-5 text-center space-y-3 dark:border-emerald-900 dark:bg-emerald-950/25">
-              {ownerPreviewHref ? (
-                <>
-                  <p className="text-xs text-slate-700 dark:text-slate-300">
-                    Tap the button below to test that your WhatsApp opens properly:
-                  </p>
-                  <WhatsAppButton
+            <div className="rounded-xl bg-[#1f2c8c] p-5 text-center space-y-3 text-white">
+              <p className="text-xs text-blue-100">
+                Tap any icon below to test how it opens on your device:
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {ownerPreviewTelHref ? (
+                  <a
+                    href={ownerPreviewTelHref}
+                    title="Test Phone Dialer"
+                    aria-label="Test Phone Dialer"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors"
+                  >
+                    <Phone className="h-4 w-4" />
+                  </a>
+                ) : (
+                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white/40" title="Enter a phone number">
+                    <Phone className="h-4 w-4" />
+                  </span>
+                )}
+                {ownerPreviewHref ? (
+                  <a
                     href={ownerPreviewHref}
-                    label="WhatsApp System Owner"
-                    size="md"
-                  />
-                  <p className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300 break-all">
-                    {ownerPreviewHref}
-                  </p>
-                </>
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Test WhatsApp"
+                    aria-label="Test WhatsApp"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#16a34a] text-white hover:bg-[#15803d] transition-colors"
+                  >
+                    <WhatsAppIcon className="h-5 w-5" />
+                  </a>
+                ) : (
+                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white/40" title="Enter a WhatsApp number or link">
+                    <WhatsAppIcon className="h-5 w-5" />
+                  </span>
+                )}
+                <a
+                  href={ownerPreviewGmailHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Test Gmail Compose"
+                  aria-label="Test Gmail Compose"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors"
+                >
+                  <Mail className="h-4 w-4" />
+                </a>
+                {ownerPreviewMapsHref ? (
+                  <a
+                    href={ownerPreviewMapsHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Test Google Maps Location"
+                    aria-label="Test Google Maps Location"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors"
+                  >
+                    <MapPin className="h-4 w-4" />
+                  </a>
+                ) : (
+                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white/40" title="Enter an address or Google Maps link">
+                    <MapPin className="h-4 w-4" />
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1 text-[11px] text-blue-100/85 pt-1">
+                {ownerPreviewTelHref && <p>Call: {ownerCallPhone.trim() || ownerWaPhone.trim()}</p>}
+                <p>Gmail: {ownerEmailAddr.trim() || 'godsentbuz@gmail.com'}</p>
+                {ownerPreviewMapsHref && <p>Map: {ownerLocationText.trim() || 'Custom Google Maps Pin'}</p>}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-center space-y-2.5 dark:border-emerald-900 dark:bg-emerald-950/25">
+              {ownerPreviewHref ? (
+                <WhatsAppButton
+                  href={ownerPreviewHref}
+                  label="WhatsApp System Owner"
+                  size="sm"
+                />
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Enter a phone number or WhatsApp link on the left to preview your live button.
+                  Enter a WhatsApp number or link to enable the green WhatsApp button.
                 </p>
               )}
             </div>
 
             <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <p className="font-semibold text-slate-900 dark:text-white">Where this button appears:</p>
+              <p className="font-semibold text-slate-900 dark:text-white">Where these icons appear:</p>
               <div className="flex items-start gap-2">
                 <Globe className="h-3.5 w-3.5 text-blue-600 shrink-0 mt-0.5" />
-                <span><strong>Main Website:</strong> Visitors can message you from the home page, About section, and bottom banner.</span>
+                <span><strong>Main Website:</strong> Visitors can call, WhatsApp, email via Gmail, or open your location on Google Maps right from the home page.</span>
               </div>
               <div className="flex items-start gap-2">
                 <Building2 className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />

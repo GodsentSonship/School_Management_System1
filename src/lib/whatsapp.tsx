@@ -70,6 +70,127 @@ export function resolveOwnerWhatsAppHref(
   );
 }
 
+/**
+ * Safely builds a tel: URI so tapping dials the phone number directly on mobile/desktop.
+ * Returns '' if empty or invalid.
+ */
+export function buildTelHref(rawPhone?: string): string {
+  const trimmed = String(rawPhone || '').trim();
+  if (!trimmed) return '';
+  const hasPlus = trimmed.startsWith('+');
+  let digits = trimmed.replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+    return digits.length >= 7 && digits.length <= 16 ? `tel:+${digits}` : '';
+  }
+  if (!hasPlus && digits.length === 10 && digits.startsWith('0')) {
+    digits = `233${digits.slice(1)}`;
+    return `tel:+${digits}`;
+  }
+  if (digits.length < 7 || digits.length > 16) return '';
+  return hasPlus ? `tel:+${digits}` : `tel:${digits}`;
+}
+
+/**
+ * Builds a Gmail compose URL that opens Gmail with the recipient email preloaded.
+ */
+export function buildGmailComposeHref(
+  rawEmail?: string,
+  subject = 'EDUGAP Inquiry',
+  body?: string
+): string {
+  const email = String(rawEmail || '').trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return '';
+  const params = new URLSearchParams({
+    view: 'cm',
+    fs: '1',
+    to: email,
+  });
+  if (subject) params.set('su', subject);
+  if (body) params.set('body', body);
+  return `https://mail.google.com/mail/?${params.toString()}`;
+}
+
+/**
+ * Safely builds a Google Maps URL from either a trusted Google Maps share URL
+ * or a plain address / place name / GPS coordinate string.
+ * Returns '' for empty input or untrusted URL hosts.
+ */
+export function buildGoogleMapsHref(rawInput?: string): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+      const host = parsed.hostname.toLowerCase();
+      const pathname = parsed.pathname.toLowerCase();
+      const isGoogleMapsHost =
+        host === 'maps.app.goo.gl' ||
+        host === 'maps.google.com' ||
+        (host === 'goo.gl' && pathname.startsWith('/maps')) ||
+        ((host === 'google.com' || host === 'www.google.com' || host.endsWith('.google.com')) &&
+          pathname.startsWith('/maps'));
+      if (!isGoogleMapsHost) return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+}
+
+export function isValidGoogleMapsUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  return Boolean(buildGoogleMapsHref(trimmed));
+}
+
+export function resolveOwnerTelHref(
+  pricingRules?: Partial<PlatformPricingRules> | null
+): string {
+  if (!pricingRules) return '';
+  return buildTelHref(pricingRules.ownerPhone) || buildTelHref(pricingRules.ownerWhatsAppPhone);
+}
+
+export function resolveOwnerPhoneDisplay(
+  pricingRules?: Partial<PlatformPricingRules> | null
+): string {
+  if (!pricingRules) return '';
+  return (pricingRules.ownerPhone || pricingRules.ownerWhatsAppPhone || '').trim();
+}
+
+export function resolveOwnerEmail(
+  pricingRules?: Partial<PlatformPricingRules> | null,
+  fallbackEmail = 'godsentbuz@gmail.com'
+): string {
+  const configured = (pricingRules?.ownerEmail || '').trim();
+  if (configured && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)) return configured;
+  return fallbackEmail;
+}
+
+export function resolveOwnerGmailHref(
+  pricingRules?: Partial<PlatformPricingRules> | null,
+  fallbackEmail = 'godsentbuz@gmail.com',
+  subject = 'EDUGAP Support Inquiry'
+): string {
+  return buildGmailComposeHref(resolveOwnerEmail(pricingRules, fallbackEmail), subject);
+}
+
+export function resolveOwnerMapsHref(
+  pricingRules?: Partial<PlatformPricingRules> | null
+): string {
+  if (!pricingRules) return '';
+  return (
+    buildGoogleMapsHref(pricingRules.ownerMapUrl) ||
+    buildGoogleMapsHref(pricingRules.ownerLocation)
+  );
+}
+
 export function resolveSchoolWhatsAppHref(
   school?: Partial<School> | null,
   defaultMessage?: string

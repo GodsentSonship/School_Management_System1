@@ -13,7 +13,8 @@ import {
   Smartphone,
   Users,
 } from 'lucide-react';
-import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull } from '../lib/supabase';
+import { buildApiUrl, isSupabaseConfigured, safeReadJsonOrNull, supabase } from '../lib/supabase';
+import { PasswordResetPanel } from './auth/PasswordResetPanel';
 import {
   DEFAULT_SECURITY_AGREEMENT_TEXT,
   DEFAULT_SECURITY_AGREEMENT_TITLE,
@@ -977,6 +978,25 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                   </div>
                 )}
               </div>
+            ) : emailMode === 'reset' ? (
+              <PasswordResetPanel
+                compact
+                accent="emerald"
+                email={email}
+                onEmailChange={setEmail}
+                onSendEmailReset={async (cleanEmail) => {
+                  if (!isSupabaseConfigured) {
+                    throw new Error('Authentication is not configured on this deployment yet.');
+                  }
+                  const redirectTo =
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}/?auth_action=reset_password`
+                      : undefined;
+                  const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+                  if (error) throw error;
+                }}
+                onBackToSignIn={() => setEmailMode('signin')}
+              />
             ) : (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -989,27 +1009,25 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                     />
                   )}
                   <Input
-                    className={`h-9 text-xs ${emailMode === 'reset' ? 'sm:col-span-2' : ''}`}
+                    className="h-9 text-xs"
                     type="email"
                     placeholder="Email address (e.g. name@school.edu.gh)"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                   />
-                  {emailMode !== 'reset' && (
-                    <Input
-                      className="h-9 text-xs"
-                      type="password"
-                      placeholder={
-                        emailMode === 'signup'
-                          ? 'Create password (min 6 chars)'
-                          : hasValidInvite
-                            ? 'Temporary or personal password'
-                            : 'Password'
-                      }
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  )}
+                  <Input
+                    className="h-9 text-xs"
+                    type="password"
+                    placeholder={
+                      emailMode === 'signup'
+                        ? 'Create password (min 6 chars)'
+                        : hasValidInvite
+                          ? 'Temporary or personal password'
+                          : 'Password'
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
                 </div>
                 {emailMode === 'signup' && allowCreateAccount && (
                   <PrivacyPolicyConsent
@@ -1028,10 +1046,9 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               </>
             )}
 
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-              {emailMode === 'reset'
-                ? 'Enter your email address to receive a secure password reset link.'
-                : registrationMode
+            {emailMode !== 'reset' && (
+              <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                {registrationMode
                   ? emailMode === 'signup'
                     ? 'After verifying your phone with SMS OTP, the school registration form opens automatically. Once approved, we SMS your school’s unique portal link (/school/<school-name>).'
                     : 'Already signed up? Sign in with your email and password to continue to the school registration form.'
@@ -1042,7 +1059,8 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                     : !hasValidInvite && ownerAccountExists
                       ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
                       : 'Verified portal sign-in with strict school and role isolation.'}
-            </p>
+              </p>
+            )}
           </div>
         ) : null}
 
@@ -1087,6 +1105,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
             </Button>
             {!needsEmailVerification &&
               !(isSignedIn && !isEmailVerified) &&
+              emailMode !== 'reset' &&
               !(registrationMode && emailMode === 'signup' && !readyVerifiedSession) && (
                 <Button
                   type="button"

@@ -17,6 +17,7 @@ import {
   ImagePlus,
   Lock,
   Mail,
+  MapPin,
   Megaphone,
   Menu,
   MessageCircle,
@@ -32,6 +33,7 @@ import {
 import { PrivacyPolicyConsent, PrivacyPolicyModal } from './PrivacyPolicyConsent';
 import heroCampusImg from '../assets/images/hero_campus_ghana_1796312511595.jpg';
 import classroomImg from '../assets/images/portal_classroom_learning_1796312511764.jpg';
+import { getSafeMediaUrl, mergeLandingContent } from '../lib/landingContent';
 import type {
   ApplicationPublicStatus,
   BillingCycle,
@@ -54,7 +56,16 @@ import { Button, Card, Input, Select, Textarea } from './ui/Primitives';
 import { LocationCascadeFields, SearchableSelect } from './ui/SearchableSelect';
 import { loadCountries, type CountryOption } from '../data/locations';
 import { formatMoney, readAndCompressImageFile } from '../lib/utils';
-import { resolveOwnerWhatsAppHref, WhatsAppButton, WhatsAppIcon } from '../lib/whatsapp';
+import {
+  resolveOwnerEmail,
+  resolveOwnerGmailHref,
+  resolveOwnerMapsHref,
+  resolveOwnerPhoneDisplay,
+  resolveOwnerTelHref,
+  resolveOwnerWhatsAppHref,
+  WhatsAppButton,
+  WhatsAppIcon,
+} from '../lib/whatsapp';
 
 interface LandingPageProps {
   plans: SubscriptionPlanConfig[];
@@ -104,6 +115,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     pricingRules,
     'Hello EDUGAP System Owner, I would like to learn more about EDUGAP for my school.'
   );
+  const ownerTelHref = resolveOwnerTelHref(pricingRules);
+  const ownerPhoneDisplay = resolveOwnerPhoneDisplay(pricingRules);
+  const ownerEmailDisplay = resolveOwnerEmail(pricingRules, 'godsentbuz@gmail.com');
+  const ownerGmailHref = resolveOwnerGmailHref(
+    pricingRules,
+    'godsentbuz@gmail.com',
+    'EDUGAP Support Inquiry'
+  );
+  const ownerMapsHref = resolveOwnerMapsHref(pricingRules);
+  const ownerLocationDisplay = (pricingRules.ownerLocation || '').trim();
+  const site = mergeLandingContent(pricingRules.landingContent);
+  const heroBgSrc = getSafeMediaUrl(site.heroImageUrl, heroCampusImg);
+  const ecoImgSrc = getSafeMediaUrl(site.ecosystemImageUrl, classroomImg);
+  const capabilityIcons = [GraduationCap, CreditCard, MessageSquare, Building2];
+  const portalIcons = [ShieldCheck, FileSpreadsheet, BookOpen, Users, Lock, GraduationCap];
   const [applyPolicyRead, setApplyPolicyRead] = useState(false);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [calcStudents, setCalcStudents] = useState(200);
@@ -970,8 +996,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Full-Bleed Architectural Campus Hero */}
       <section id="top" className="relative overflow-hidden bg-[#0e2e62]">
         <img
-          src={heroCampusImg}
-          alt="School campus powered by EDUGAP"
+          src={heroBgSrc}
+          alt={site.heroTitle}
           referrerPolicy="no-referrer"
           className="absolute inset-0 h-full w-full object-cover object-center"
         />
@@ -982,15 +1008,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             className="font-display font-bold tracking-tight text-white leading-[1.1] drop-shadow-sm"
             style={{ fontSize: 'clamp(1.75rem, 5vw, 3.65rem)', textWrap: 'balance' }}
           >
-            EDUGAP School Management System
+            {site.heroTitle}
           </h1>
 
           <p className="mt-3 sm:mt-4 max-w-2xl text-sm sm:text-xl font-normal text-blue-50/95 leading-relaxed">
-            Growing Schools Together Through Academics, Finance &amp; Community
+            {site.heroSubtitle}
           </p>
 
           <p className="mt-2 text-xs sm:text-base font-bold text-white/95 tracking-wide">
-            G’GAP Business Enterprise · Every School, One Isolated Portal
+            {site.heroTagline}
           </p>
 
           <div className="mt-7 sm:mt-8 flex w-full max-w-xs sm:max-w-none flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-3.5">
@@ -1000,7 +1026,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn('Owner'))}
                 className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl bg-white px-6 sm:px-7 text-sm font-semibold text-[#14356b] shadow-lg shadow-slate-950/20 transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
               >
-                {isSignedIn ? 'Open Workspace' : 'Portal Login'}
+                {isSignedIn ? 'Open Workspace' : site.heroLoginButtonLabel}
               </button>
             )}
 
@@ -1013,20 +1039,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   : 'inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-white/20 px-6 sm:px-7 text-sm font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/30 cursor-pointer whitespace-nowrap'
               }
             >
-              Register Your School
+              {site.heroRegisterButtonLabel}
             </button>
 
             <a
               href="#about-edugap"
               className="inline-flex h-11 sm:h-12 items-center justify-center rounded-xl border border-white/60 bg-transparent px-6 sm:px-7 text-sm font-semibold text-white transition-colors hover:bg-white/15 whitespace-nowrap"
             >
-              About EDUGAP
+              {site.heroAboutButtonLabel}
             </a>
 
             {ownerWhatsAppHref && (
               <WhatsAppButton
                 href={ownerWhatsAppHref}
-                label="WhatsApp Owner"
+                label={site.heroWhatsAppButtonLabel}
                 size="lg"
                 className="shadow-lg shadow-emerald-950/30"
               />
@@ -1050,7 +1076,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex flex-1 min-w-0 items-stretch overflow-hidden">
             <div className="flex items-center gap-2 bg-[#2a5298] px-3.5 sm:px-5 py-3 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-white dark:bg-[#19366c] shrink-0 z-10 shadow-[4px_0_12px_-4px_rgba(0,0,0,0.3)]">
               <Megaphone className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-300 shrink-0" />
-              <span className="whitespace-nowrap">Latest Updates</span>
+              <span className="whitespace-nowrap">{site.tickerBadgeLabel}</span>
             </div>
 
             <div
@@ -1096,7 +1122,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               href="#application-status"
               className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline-offset-4 hover:underline whitespace-nowrap"
             >
-              Track Application
+              {site.tickerTrackAppLabel}
             </a>
             <div className="flex items-center gap-2">
               <button
@@ -1121,10 +1147,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-950 dark:text-white"
               style={{ textWrap: 'balance' }}
             >
-              Our School Ecosystem
+              {site.ecosystemHeading}
             </h2>
             <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-              Active classrooms, fee administration, staff collaboration, and parent updates in one place.
+              {site.ecosystemSubtitle}
             </p>
           </div>
 
@@ -1132,8 +1158,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lg:col-span-6">
               <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-900">
                 <img
-                  src={classroomImg}
-                  alt="Teachers and students engaging in classroom learning on EDUGAP"
+                  src={ecoImgSrc}
+                  alt={site.ecosystemHeading}
                   referrerPolicy="no-referrer"
                   className="aspect-[16/10] w-full object-cover"
                 />
@@ -1143,49 +1169,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-                  Built for Modern Institutions
+                  {site.ecosystemEyebrow}
                 </p>
                 <h3 className="font-display text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
-                  Every department aligned around one accurate source of truth.
+                  {site.ecosystemCardTitle}
                 </h3>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  From student admission forms and printable front-and-back ID cards to double-entry Cedis fee ledgers, vacation online classrooms, and parent progress dashboards, every registered institution runs cleanly in its own dedicated space.
+                  {site.ecosystemCardBody}
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-x-6 gap-y-5 border-t border-slate-200 pt-6 dark:border-slate-800">
-                <div>
-                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
-                    100%
+                {site.ecosystemStats.map((stat, idx) => (
+                  <div key={idx}>
+                    <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
+                      {stat.value}
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      {stat.label}
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                    Isolated tenant data per school
-                  </div>
-                </div>
-                <div>
-                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
-                    6 Portals
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                    Admin, Bursar, Teacher, Parent, Student &amp; Owner
-                  </div>
-                </div>
-                <div>
-                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
-                    GH₵
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                    Ghana Cedis billing, Mobile Money &amp; payslips
-                  </div>
-                </div>
-                <div>
-                  <div className="font-display text-2xl font-bold text-[#14356b] dark:text-emerald-400 tabular-nums">
-                    PDF &amp; SMS
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                    Custom report cards, IDs &amp; Sender ID alerts
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
           </div>
@@ -1198,57 +1202,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="max-w-2xl">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-                Core Capabilities
+                {site.capabilitiesEyebrow}
               </p>
               <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
-                Complete administrative, academic, and financial operations.
+                {site.capabilitiesHeading}
               </h2>
             </div>
             <Button variant="outline" size="sm" className="self-start md:self-auto" onClick={() => openInquiryWithPlan('STANDARD')}>
-              Request Custom Demo
+              {site.capabilitiesButtonLabel}
             </Button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
-            <Card className="lg:col-span-5 p-5 sm:p-6 space-y-3">
-              <GraduationCap className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
-              <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Students, Academics &amp; Report Cards
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Admit students with passport photos, generate printable front-and-back ID cards, configure 100% assessment weights, approve broadsheets, and customize report card color themes with your school logo watermark.
-              </p>
-            </Card>
-
-            <Card className="lg:col-span-7 p-5 sm:p-6 space-y-3">
-              <CreditCard className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
-              <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Student Fees, Double-Entry Accounting &amp; HR Payroll
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Generate term invoices, record partial or full payments (Cash, Bank, Mobile Money, Paystack, Hubtel), post balanced journal entries to your Chart of Accounts, download official Cedis receipts, and run monthly payroll with PDF payslips.
-              </p>
-            </Card>
-
-            <Card className="lg:col-span-6 p-5 sm:p-6 space-y-3">
-              <MessageSquare className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
-              <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Bulk SMS, Staff Chat Room &amp; Online Classrooms
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Dispatch bulk SMS to parents and staff using your school’s Sender ID, host vacation online classrooms with downloadable study materials and assignments, and collaborate in dedicated staff chat rooms.
-              </p>
-            </Card>
-
-            <Card className="lg:col-span-6 p-5 sm:p-6 space-y-3">
-              <Building2 className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
-              <h3 className="text-base font-semibold text-slate-950 dark:text-white">
-                Reopening Registration, Campus Logistics &amp; Audit Logs
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Let returning students confirm reopening attendance before administrator deadlines, track library circulation, transport routes, boarding houses, clinic notes, and immutable school audit trails.
-              </p>
-            </Card>
+            {site.capabilities.map((cap, idx) => {
+              const Icon = capabilityIcons[idx % capabilityIcons.length];
+              const colSpan =
+                idx === 0 ? 'lg:col-span-5' : idx === 1 ? 'lg:col-span-7' : 'lg:col-span-6';
+              return (
+                <Card key={idx} className={`${colSpan} p-5 sm:p-6 space-y-3`}>
+                  <Icon className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
+                  <h3 className="text-base font-semibold text-slate-950 dark:text-white">
+                    {cap.title}
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {cap.description}
+                  </p>
+                </Card>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -1258,52 +1239,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-8">
           <div className="max-w-2xl">
             <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-              Dedicated Workspaces
+              {site.portalsEyebrow}
             </p>
             <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
-              Role-scoped portals for every school stakeholder.
+              {site.portalsHeading}
             </h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-            {[
-              {
-                icon: ShieldCheck,
-                title: 'School Administrator & Proprietor',
-                desc: 'Full control over your school tenant: branding, report/ID templates, staff onboarding, reopening deadlines, analytics, and instant role previews.',
-              },
-              {
-                icon: FileSpreadsheet,
-                title: 'Accountant & Bursar',
-                desc: 'Fee templates, student billing, Cedis PDF receipts, expense tracking, double-entry general ledger, and monthly payroll.',
-              },
-              {
-                icon: BookOpen,
-                title: 'Teachers Portal',
-                desc: 'Scoped strictly to assigned classes and subjects for mark entry, attendance, vacation online classrooms, file uploads, and assignments.',
-              },
-              {
-                icon: Users,
-                title: 'Parent Portal',
-                desc: 'Track your ward’s progress charts, attendance, assignments, school book lists, fee balances, and message class teachers or administrators.',
-              },
-              {
-                icon: Lock,
-                title: 'Student Portal',
-                desc: 'Update personal profile details, register for school reopening before deadlines, access online lessons, timetables, grades, and ID cards.',
-              },
-              {
-                icon: GraduationCap,
-                title: 'Central Platform Owner',
-                desc: 'Approve school applications, manage per-student and per-module subscription pricing rules, and broadcast platform announcements.',
-              },
-            ].map((item) => (
-              <Card key={item.title} className="p-5 sm:p-6 space-y-2.5">
-                <item.icon className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
-                <h3 className="text-base font-semibold text-slate-950 dark:text-white">{item.title}</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
-              </Card>
-            ))}
+            {site.portals.map((item, idx) => {
+              const Icon = portalIcons[idx % portalIcons.length];
+              return (
+                <Card key={idx} className="p-5 sm:p-6 space-y-2.5">
+                  <Icon className="h-5 w-5 text-[#1b3668] dark:text-emerald-400" />
+                  <h3 className="text-base font-semibold text-slate-950 dark:text-white">{item.title}</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.description}</p>
+                </Card>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -1314,10 +1267,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-                Flexible Licensing
+                {site.pricingEyebrow}
               </p>
               <h2 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white">
-                Transparent packages &amp; per-student pricing.
+                {site.pricingHeading}
               </h2>
             </div>
 
@@ -1527,13 +1480,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <Card className="p-5 sm:p-8 h-full flex flex-col justify-between space-y-5">
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-                  Track Your School Application
+                  {site.trackAppEyebrow}
                 </p>
                 <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-                  Check School Registration Status
+                  {site.trackAppHeading}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Enter your Application Reference Number (e.g. APP-EDG-123456) to check Platform Owner approval and activation link delivery.
+                  {site.trackAppSubtitle}
                 </p>
               </div>
 
@@ -1605,26 +1558,54 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <Card className="p-6 sm:p-8 h-full flex flex-col justify-between space-y-5">
               <div className="space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-                  About EDUGAP
+                  {site.aboutEyebrow}
                 </p>
                 <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-                  G’GAP Business Enterprise Desk
+                  {site.aboutHeading}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  EDUGAP is engineered by G’GAP Business Enterprise to give basic schools, high schools, technical institutes, and colleges complete administrative autonomy—keeping academic records, Cedis accounting, staff accounts, and family portals strictly isolated per institution.
+                  {site.aboutBody}
                 </p>
                 <div className="space-y-2 pt-2 text-xs">
-                  <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
+                  <a
+                    href={ownerGmailHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2.5 text-slate-700 hover:text-[#1b3668] dark:text-slate-200 dark:hover:text-emerald-400 transition-colors"
+                  >
                     <Mail className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
-                    <span>godsentbuz@gmail.com</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
-                    <Phone className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
-                    <span>Onboarding &amp; Arkesel SMS Support Desk</span>
-                  </div>
+                    <span className="underline underline-offset-2">{ownerEmailDisplay}</span>
+                  </a>
+                  {ownerTelHref ? (
+                    <a
+                      href={ownerTelHref}
+                      className="flex items-center gap-2.5 text-slate-700 hover:text-[#1b3668] dark:text-slate-200 dark:hover:text-emerald-400 transition-colors"
+                    >
+                      <Phone className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
+                      <span className="underline underline-offset-2">{ownerPhoneDisplay}</span>
+                    </a>
+                  ) : (
+                    <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
+                      <Phone className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
+                      <span>Onboarding &amp; Arkesel SMS Support Desk</span>
+                    </div>
+                  )}
+                  {ownerMapsHref && (
+                    <a
+                      href={ownerMapsHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-2.5 text-slate-700 hover:text-[#1b3668] dark:text-slate-200 dark:hover:text-emerald-400 transition-colors"
+                    >
+                      <MapPin className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
+                      <span className="underline underline-offset-2">
+                        {ownerLocationDisplay || 'Open Location on Google Maps'}
+                      </span>
+                    </a>
+                  )}
                   <div className="flex items-center gap-2.5 text-slate-700 dark:text-slate-200">
                     <Clock className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
-                    <span>Mon – Sat · Application review &amp; school activation</span>
+                    <span>{site.aboutHoursLabel}</span>
                   </div>
                 </div>
               </div>
@@ -1634,15 +1615,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   className="bg-[#1b3668] hover:bg-[#142952] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500"
                   onClick={openSchoolRegistration}
                 >
-                  Apply for Your School
+                  {site.aboutApplyButtonLabel}
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => openInquiryWithPlan('STANDARD')}>
-                  Request Setup / Quote
+                  {site.aboutQuoteButtonLabel}
                 </Button>
                 {ownerWhatsAppHref ? (
                   <WhatsAppButton
                     href={ownerWhatsAppHref}
-                    label="WhatsApp System Owner"
+                    label={site.aboutWhatsAppButtonLabel}
                     size="sm"
                   />
                 ) : (
@@ -1665,32 +1646,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-6">
           <div className="max-w-2xl">
             <p className="text-xs font-semibold uppercase tracking-wider text-[#1b3668] dark:text-emerald-400">
-              Frequently Asked Questions
+              {site.faqEyebrow}
             </p>
             <h2 className="mt-1 font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Onboarding, Privacy &amp; Multi-School Isolation
+              {site.faqHeading}
             </h2>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            {[
-              {
-                q: 'How does school approval work on EDUGAP?',
-                a: 'Schools submit an application using Register Your School and receive a reference number (APP-EDG-...). Once the Platform Owner approves the school, its isolated tenant, unique School ID, and School Administrator activation link are issued automatically.',
-              },
-              {
-                q: 'How do teachers and non-teaching staff join their school?',
-                a: 'The School Administrator issues a personal sign-in link accompanied by a temporary password inside Staff & HR Management so verified teachers can sign in immediately and access only their assigned classes.',
-              },
-              {
-                q: 'How do parents receive access to view their children?',
-                a: 'Immediately upon admitting a student, EDUGAP links parent contacts and dispatches their Parent Portal access. Parents see their ward’s progress charts, teacher contact, assignments, book list, and fee records.',
-              },
-              {
-                q: 'Can each school use its own branding, report templates, and Sender ID?',
-                a: 'Yes. Each school uploads its official crest (applied as a background watermark on report cards and student IDs), selects custom report/ID color templates, and configures its SMS Sender ID.',
-              },
-            ].map((item) => (
-              <Card key={item.q} className="p-4 sm:p-5 space-y-2">
+            {site.faqs.map((item, idx) => (
+              <Card key={`${idx}-${item.q}`} className="p-4 sm:p-5 space-y-2">
                 <div className="font-semibold text-sm text-slate-950 dark:text-white flex items-center gap-2">
                   <HelpCircle className="h-4 w-4 text-[#1b3668] dark:text-emerald-400 shrink-0" />
                   <span>{item.q}</span>
@@ -1710,17 +1674,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white"
               style={{ textWrap: 'balance' }}
             >
-              Join EDUGAP Today
+              {site.calloutHeading}
             </h2>
             <p className="text-sm sm:text-base text-blue-100/95 leading-relaxed">
-              Academics, fee accounting, and a school community that cares. There is a place for your institution here.
+              {site.calloutBody}
             </p>
           </div>
 
-          <div className="flex items-center justify-center gap-3.5 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-3.5 pt-1">
             <a
-              href="#about-edugap"
-              aria-label="Contact Phone Desk"
+              href={ownerTelHref || '#about-edugap'}
+              aria-label={ownerTelHref ? `Call ${ownerPhoneDisplay}` : 'Contact Phone Desk'}
+              title={ownerTelHref ? `Call ${ownerPhoneDisplay}` : 'Contact Phone Desk'}
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               <Phone className="h-4 w-4" />
@@ -1741,21 +1706,36 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 type="button"
                 onClick={() => openInquiryWithPlan('STANDARD')}
                 aria-label="Request WhatsApp or Setup Support"
+                title="Request WhatsApp or Setup Support"
                 className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 cursor-pointer"
               >
                 <MessageCircle className="h-4 w-4" />
               </button>
             )}
             <a
-              href="mailto:godsentbuz@gmail.com"
-              aria-label="Email G'GAP Business Enterprise"
+              href={ownerGmailHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Email ${ownerEmailDisplay} in Gmail`}
+              title={`Open Gmail to email ${ownerEmailDisplay}`}
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               <Mail className="h-4 w-4" />
             </a>
             <a
+              href={ownerMapsHref || '#about-edugap'}
+              target={ownerMapsHref ? '_blank' : undefined}
+              rel={ownerMapsHref ? 'noopener noreferrer' : undefined}
+              aria-label={ownerMapsHref ? 'Open Owner Location in Google Maps' : 'Owner Location Details'}
+              title={ownerMapsHref ? (ownerLocationDisplay || 'Open Owner Location in Google Maps') : 'Add owner location in System Owner settings'}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <MapPin className="h-4 w-4" />
+            </a>
+            <a
               href="#application-status"
               aria-label="Track School Application Online"
+              title="Track School Application Online"
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               <Globe className="h-4 w-4" />
@@ -1768,7 +1748,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={openSchoolRegistration}
               className="inline-flex h-11 items-center justify-center rounded-xl bg-white px-7 text-sm font-semibold text-[#1b2f80] shadow-md transition-colors hover:bg-blue-50 cursor-pointer whitespace-nowrap"
             >
-              Register Your School
+              {site.calloutRegisterButtonLabel}
             </button>
             {(!ownerAccountExists || isSignedIn) && (
               <button
@@ -1776,7 +1756,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={() => (isSignedIn ? onEnterWorkspace() : onSignIn())}
                 className="inline-flex h-11 items-center justify-center rounded-xl border border-white/55 bg-white/10 px-7 text-sm font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer whitespace-nowrap"
               >
-                {isSignedIn ? 'Open Workspace' : 'Log In'}
+                {isSignedIn ? 'Open Workspace' : site.calloutLoginButtonLabel}
               </button>
             )}
           </div>
@@ -1786,14 +1766,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Clean Centered Copyright & Privacy Policy Bar */}
       <footer className="border-t border-slate-200 bg-white py-4 px-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-2 gap-y-1">
-          <span>© {new Date().getFullYear()} EDUGAP · G’GAP Business Enterprise</span>
+          <span>© {new Date().getFullYear()} {site.footerCopyrightLabel}</span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
           <button
             type="button"
             onClick={() => setPrivacyModalOpen(true)}
             className="font-semibold text-[#1f2c8c] hover:underline dark:text-emerald-400 cursor-pointer"
           >
-            Privacy Policy
+            {site.footerPrivacyLabel}
           </button>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
           <a
@@ -1806,7 +1786,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             }}
             className="text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300 transition-colors"
           >
-            Owner Portal
+            {site.footerOwnerPortalLabel}
           </a>
         </div>
       </footer>

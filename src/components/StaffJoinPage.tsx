@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { PasswordResetPanel } from './auth/PasswordResetPanel';
 import {
   getPublicInviteMeta,
   submitStaffRegistrationApplication,
@@ -637,73 +638,95 @@ export const StaffJoinPage: React.FC<StaffJoinPageProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {emailMode === 'signup' && (
-                        <Input
-                          className="sm:col-span-2"
-                          required
-                          placeholder="Your Full Name"
-                          value={authName}
-                          onChange={(e) => setAuthName(e.target.value)}
-                        />
-                      )}
-                      <Input
-                        className={emailMode === 'reset' ? 'sm:col-span-2' : ''}
-                        type="email"
-                        required
-                        placeholder="Email Address"
-                        value={authEmail}
-                        onChange={(e) => setAuthEmail(e.target.value)}
-                      />
-                      {emailMode !== 'reset' && (
-                        <Input
-                          type="password"
-                          required
-                          placeholder="Password (min 6 chars)"
-                          value={authPassword}
-                          onChange={(e) => setAuthPassword(e.target.value)}
-                        />
-                      )}
-                    </div>
-
-                    {emailMode === 'signup' && (
-                      <PrivacyPolicyConsent
-                        policyTitle={privacyPolicyTitle}
-                        policyText={privacyPolicyText}
-                        policyUpdatedAt={privacyPolicyUpdatedAt}
-                        hasRead={policyRead}
-                        accepted={policyAccepted}
-                        onMarkReadAndAccept={() => {
-                          setPolicyRead(true);
-                          setPolicyAccepted(true);
+                    {emailMode === 'reset' ? (
+                      <PasswordResetPanel
+                        compact
+                        accent="emerald"
+                        email={authEmail}
+                        onEmailChange={setAuthEmail}
+                        onSendEmailReset={async (cleanEmail) => {
+                          if (!isSupabaseConfigured) {
+                            throw new Error('Supabase environment variables are not configured on this deployment.');
+                          }
+                          const redirectTo =
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}/join-school/${encodeURIComponent(token)}?auth_action=reset_password`
+                              : undefined;
+                          const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+                          if (error) throw error;
                         }}
-                        onToggleAccept={(checked) => setPolicyAccepted(checked)}
+                        onBackToSignIn={() => {
+                          setEmailMode('signin');
+                          setAuthError('');
+                          setAuthNotice('');
+                        }}
                       />
-                    )}
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {emailMode === 'signup' && (
+                            <Input
+                              className="sm:col-span-2"
+                              required
+                              placeholder="Your Full Name"
+                              value={authName}
+                              onChange={(e) => setAuthName(e.target.value)}
+                            />
+                          )}
+                          <Input
+                            type="email"
+                            required
+                            placeholder="Email Address"
+                            value={authEmail}
+                            onChange={(e) => setAuthEmail(e.target.value)}
+                          />
+                          <Input
+                            type="password"
+                            required
+                            placeholder="Password (min 6 chars)"
+                            value={authPassword}
+                            onChange={(e) => setAuthPassword(e.target.value)}
+                          />
+                        </div>
 
-                    {authNotice && (
-                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
-                        {authNotice}
-                      </div>
-                    )}
-                    {authError && (
-                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-                        {authError}
-                      </div>
-                    )}
+                        {emailMode === 'signup' && (
+                          <PrivacyPolicyConsent
+                            policyTitle={privacyPolicyTitle}
+                            policyText={privacyPolicyText}
+                            policyUpdatedAt={privacyPolicyUpdatedAt}
+                            hasRead={policyRead}
+                            accepted={policyAccepted}
+                            onMarkReadAndAccept={() => {
+                              setPolicyRead(true);
+                              setPolicyAccepted(true);
+                            }}
+                            onToggleAccept={(checked) => setPolicyAccepted(checked)}
+                          />
+                        )}
 
-                    <Button
-                      type="submit"
-                      disabled={authBusy || (emailMode === 'signup' && (!policyRead || !policyAccepted))}
-                    >
-                      {authBusy
-                        ? 'Please wait...'
-                        : emailMode === 'reset'
-                          ? 'Send Password Reset Email'
-                          : emailMode === 'signup'
-                            ? 'Create Verified Account'
-                            : 'Sign In & Continue'}
-                    </Button>
+                        {authNotice && (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                            {authNotice}
+                          </div>
+                        )}
+                        {authError && (
+                          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                            {authError}
+                          </div>
+                        )}
+
+                        <Button
+                          type="submit"
+                          disabled={authBusy || (emailMode === 'signup' && (!policyRead || !policyAccepted))}
+                        >
+                          {authBusy
+                            ? 'Please wait...'
+                            : emailMode === 'signup'
+                              ? 'Create Verified Account'
+                              : 'Sign In & Continue'}
+                        </Button>
+                      </>
+                    )}
                   </form>
                 )}
               </Card>

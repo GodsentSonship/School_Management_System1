@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { PasswordResetPanel } from './auth/PasswordResetPanel';
 import {
   getPublicSchoolPortalMeta,
   type PublicSchoolPortalMeta,
@@ -361,16 +362,46 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                     <LogOut className="h-3.5 w-3.5" /> Switch Account
                   </Button>
                 </div>
+              ) : mode === 'reset' ? (
+                <div className="space-y-3 text-xs">
+                  <div className="text-center space-y-1">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Reset Your Password
+                    </h2>
+                  </div>
+                  <PasswordResetPanel
+                    accent="emerald"
+                    email={email}
+                    onEmailChange={setEmail}
+                    onSendEmailReset={async (cleanEmail) => {
+                      if (!isSupabaseConfigured) {
+                        throw new Error('Authentication is not configured on this deployment yet.');
+                      }
+                      const redirectTo =
+                        typeof window !== 'undefined' && meta
+                          ? `${window.location.origin}/school/${encodeURIComponent(meta.portalSlug)}?auth_action=reset_password`
+                          : undefined;
+                      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+                      if (resetErr) throw resetErr;
+                    }}
+                    onResetSuccess={(msg) => {
+                      setNotice(msg);
+                    }}
+                    onBackToSignIn={() => {
+                      setError('');
+                      setNotice('');
+                      setMode('signin');
+                    }}
+                  />
+                </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
                   <div className="text-center space-y-1">
                     <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {mode === 'reset' ? 'Reset Your Password' : 'Sign In to Your School Portal'}
+                      Sign In to Your School Portal
                     </h2>
                     <p className="text-[11px] text-slate-500">
-                      {mode === 'reset'
-                        ? 'Enter the email address linked to your account to receive a reset link.'
-                        : 'Use the email and password you used when signing up for your account.'}
+                      Use the email and password you used when signing up for your account.
                     </p>
                   </div>
 
@@ -389,36 +420,28 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                     </div>
                   </div>
 
-                  {mode === 'signin' && (
-                    <div>
-                      <label className="block font-medium mb-1">Password</label>
-                      <div className="relative">
-                        <Lock className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                        <Input
-                          type="password"
-                          required
-                          className="pl-8"
-                          placeholder="Your signup password"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                        />
-                      </div>
+                  <div>
+                    <label className="block font-medium mb-1">Password</label>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <Input
+                        type="password"
+                        required
+                        className="pl-8"
+                        placeholder="Your signup password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                      />
                     </div>
-                  )}
+                  </div>
 
                   <Button
                     type="submit"
                     className="w-full"
-                    disabled={busy || (mode === 'signin' && isExpired)}
+                    disabled={busy || isExpired}
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    {busy
-                      ? mode === 'reset'
-                        ? 'Sending...'
-                        : 'Signing In...'
-                      : mode === 'reset'
-                        ? 'Send Reset Link'
-                        : 'Sign In to Portal'}
+                    {busy ? 'Signing In...' : 'Sign In to Portal'}
                   </Button>
 
                   <div className="text-center space-y-2">
@@ -427,14 +450,14 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                       onClick={() => {
                         setError('');
                         setNotice('');
-                        setMode(mode === 'reset' ? 'signin' : 'reset');
+                        setMode('reset');
                       }}
                       className="text-[11px] font-semibold text-emerald-800 hover:underline dark:text-emerald-400 cursor-pointer"
                     >
-                      {mode === 'reset' ? 'Back to Sign In' : 'Forgot Password?'}
+                      Forgot Password?
                     </button>
 
-                    {inviteCode && onOpenInviteAuth && mode === 'signin' && !isExpired && (
+                    {inviteCode && onOpenInviteAuth && !isExpired && (
                       <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
                         <p className="text-[11px] text-slate-500 mb-2">
                           First time receiving an invite as a Teacher, Parent, or Student?

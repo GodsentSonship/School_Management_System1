@@ -2414,7 +2414,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                       SMS Credits Finished (0 Remaining) — Top Up Required
                     </div>
                     <p className="text-slate-700 dark:text-slate-300 mt-0.5">
-                      Your school has used up all {currentSchool.smsLimit ?? 100} assigned SMS credits. Top up a package to continue sending SMS alerts. Verified top-ups credit 80% of purchased units to your school account.
+                      Your school has used up all {currentSchool.smsLimit ?? 100} assigned SMS credits. Top up a package to continue sending SMS alerts. Verified top-ups credit 85% of purchased units to your school account.
                     </p>
                   </div>
                 </div>

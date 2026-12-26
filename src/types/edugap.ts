@@ -97,6 +97,85 @@ export interface SmsTopUpPackage {
   priceGhs: number;
 }
 
+export interface LandingStatItem {
+  value: string;
+  label: string;
+}
+
+export interface LandingCapabilityItem {
+  title: string;
+  description: string;
+}
+
+export interface LandingPortalCardItem {
+  title: string;
+  description: string;
+}
+
+export interface LandingFaqItem {
+  q: string;
+  a: string;
+}
+
+export interface LandingPageContent {
+  heroTitle: string;
+  heroSubtitle: string;
+  heroTagline: string;
+  heroImageUrl?: string;
+  heroLoginButtonLabel: string;
+  heroRegisterButtonLabel: string;
+  heroAboutButtonLabel: string;
+  heroWhatsAppButtonLabel: string;
+
+  tickerBadgeLabel: string;
+  tickerTrackAppLabel: string;
+
+  ecosystemHeading: string;
+  ecosystemSubtitle: string;
+  ecosystemImageUrl?: string;
+  ecosystemEyebrow: string;
+  ecosystemCardTitle: string;
+  ecosystemCardBody: string;
+  ecosystemStats: LandingStatItem[];
+
+  capabilitiesEyebrow: string;
+  capabilitiesHeading: string;
+  capabilitiesButtonLabel: string;
+  capabilities: LandingCapabilityItem[];
+
+  portalsEyebrow: string;
+  portalsHeading: string;
+  portals: LandingPortalCardItem[];
+
+  pricingEyebrow: string;
+  pricingHeading: string;
+
+  trackAppEyebrow: string;
+  trackAppHeading: string;
+  trackAppSubtitle: string;
+
+  aboutEyebrow: string;
+  aboutHeading: string;
+  aboutBody: string;
+  aboutHoursLabel: string;
+  aboutApplyButtonLabel: string;
+  aboutQuoteButtonLabel: string;
+  aboutWhatsAppButtonLabel: string;
+
+  faqEyebrow: string;
+  faqHeading: string;
+  faqs: LandingFaqItem[];
+
+  calloutHeading: string;
+  calloutBody: string;
+  calloutRegisterButtonLabel: string;
+  calloutLoginButtonLabel: string;
+
+  footerCopyrightLabel: string;
+  footerPrivacyLabel: string;
+  footerOwnerPortalLabel: string;
+}
+
 export interface PlatformPricingRules {
   pricingModel: PricingModelType;
   currency: string;
@@ -111,6 +190,11 @@ export interface PlatformPricingRules {
   privacyPolicyUpdatedAt?: string;
   ownerWhatsAppPhone?: string;
   ownerWhatsAppUrl?: string;
+  ownerPhone?: string;
+  ownerEmail?: string;
+  ownerLocation?: string;
+  ownerMapUrl?: string;
+  landingContent?: Partial<LandingPageContent>;
 }
 
 export interface SmsTopUpRecord {

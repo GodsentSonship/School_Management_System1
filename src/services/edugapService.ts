@@ -127,7 +127,7 @@ export const DEFAULT_SECURITY_AGREEMENT_TEXT = `Please read this Security, Ackno
 
 4. SMS Sender ID, Credits & Subscription Acknowledgement
 - Schools operate under the platform's central SMS gateway (Arkesel). Each school registers its own SMS Sender ID for approval and purchases SMS packages directly through the platform.
-- You acknowledge that when SMS units are topped up, 80% of the purchased units are credited to your school's SMS balance in accordance with platform policy, and expired subscriptions lock portal access until reactivated.
+- You acknowledge that when SMS units are topped up, 85% of the purchased units are credited to your school's SMS balance in accordance with platform policy, and expired subscriptions lock portal access until reactivated.
 
 5. Monitoring, Audit Logging & Termination
 - For security and accountability, key actions (account creation, agreement acceptance, school approvals, SMS dispatches, fee updates, and role changes) are recorded in immutable audit logs.
@@ -535,6 +535,14 @@ export async function getPlatformConfig(): Promise<{
           privacyPolicyUpdatedAt: rawRules.privacyPolicyUpdatedAt || DEFAULT_PLATFORM_PRICING_RULES.privacyPolicyUpdatedAt,
           ownerWhatsAppPhone: typeof rawRules.ownerWhatsAppPhone === 'string' ? rawRules.ownerWhatsAppPhone.trim() : '',
           ownerWhatsAppUrl: typeof rawRules.ownerWhatsAppUrl === 'string' ? rawRules.ownerWhatsAppUrl.trim() : '',
+          ownerPhone: typeof rawRules.ownerPhone === 'string' ? rawRules.ownerPhone.trim() : '',
+          ownerEmail: typeof rawRules.ownerEmail === 'string' ? rawRules.ownerEmail.trim() : '',
+          ownerLocation: typeof rawRules.ownerLocation === 'string' ? rawRules.ownerLocation.trim() : '',
+          ownerMapUrl: typeof rawRules.ownerMapUrl === 'string' ? rawRules.ownerMapUrl.trim() : '',
+          landingContent:
+            rawRules.landingContent && typeof rawRules.landingContent === 'object'
+              ? rawRules.landingContent
+              : undefined,
           smsTopUpPackages: rawTopUpPkgs,
           moduleMonthlyPricesGhs: {
             ...DEFAULT_PLATFORM_PRICING_RULES.moduleMonthlyPricesGhs,
@@ -3973,7 +3981,7 @@ export async function getSmsTopUpPackages(): Promise<{
   return {
     packages: data.packages && data.packages.length > 0 ? data.packages : DEFAULT_SMS_TOPUP_PACKAGES,
     perSmsGhs: Number(data.perSmsGhs ?? 0.08),
-    creditRatePercent: Number(data.creditRatePercent ?? 80),
+    creditRatePercent: Number(data.creditRatePercent ?? 85),
     gateways: data.gateways || { paystack: false, hubtel: false, mtnMomo: false },
   };
 }
@@ -4019,7 +4027,7 @@ export async function initiateSmsTopUp(params: {
     throw new Error(data.error || 'Unable to initiate SMS package top-up.');
   }
   const purchased = Number(data.creditsPurchased ?? data.package.credits);
-  const credited = Number(data.creditsToCredit ?? Math.floor(purchased * 0.8));
+  const credited = Number(data.creditsToCredit ?? Math.floor(purchased * 0.85));
   return {
     topupId: data.topupId || data.reference,
     package: data.package,
@@ -4028,7 +4036,7 @@ export async function initiateSmsTopUp(params: {
     checkoutUrl: data.checkoutUrl,
     sandboxMode: data.sandboxMode,
     method: data.method || params.method,
-    creditRatePercent: Number(data.creditRatePercent ?? 80),
+    creditRatePercent: Number(data.creditRatePercent ?? 85),
     creditsPurchased: purchased,
     creditsToCredit: credited,
     platformRetainedUnits: Number(data.platformRetainedUnits ?? Math.max(0, purchased - credited)),
@@ -5671,6 +5679,76 @@ export async function verifySignupSmsOtpAndCreateAccount(params: {
   };
 }
 
+export async function sendPasswordResetSmsOtp(params: {
+  email: string;
+  phone: string;
+}): Promise<{
+  ok: boolean;
+  phoneMasked: string;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
+  message: string;
+  sandbox?: boolean;
+}> {
+  const res = await fetch(buildApiUrl('/api/auth/password-reset/sms/send'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    phoneMasked?: string;
+    expiresInSeconds?: number;
+    cooldownSeconds?: number;
+    message?: string;
+    sandbox?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Unable to send SMS reset code (HTTP ${res.status}).`);
+  }
+  return {
+    ok: true,
+    phoneMasked: data.phoneMasked || params.phone,
+    expiresInSeconds: data.expiresInSeconds || 600,
+    cooldownSeconds: data.cooldownSeconds || 60,
+    message:
+      data.message ||
+      'If an account matches that email and registered phone number, a 6-digit reset code has been sent via SMS.',
+    sandbox: data.sandbox,
+  };
+}
+
+export async function verifyPasswordResetSmsOtp(params: {
+  email: string;
+  phone: string;
+  otp: string;
+  newPassword: string;
+}): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const res = await fetch(buildApiUrl('/api/auth/password-reset/sms/verify'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Unable to reset password via SMS OTP (HTTP ${res.status}).`);
+  }
+  return {
+    ok: true,
+    message:
+      data.message ||
+      'Your password has been updated successfully. You can now sign in with your new password.',
+  };
+}
+
 // ============================================================================
 // PLATFORM TEAM & ACCESS CONTROL (System Owner + Hired Platform Staff)
 // ============================================================================
@@ -5843,7 +5921,7 @@ export async function updatePlatformTicketStatusViaApi(ticketId: string, status:
 }
 
 export async function savePlatformConfigViaApi(payload: {
-  section: 'packages' | 'announcements' | 'privacy' | 'contact';
+  section: 'packages' | 'announcements' | 'privacy' | 'contact' | 'landing';
   plans?: SubscriptionPlanConfig[];
   pricingRules?: PlatformPricingRules;
   announcements?: { id: string; title: string; body: string; createdAt: string }[];

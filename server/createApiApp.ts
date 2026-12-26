@@ -377,8 +377,8 @@ app.get('/api/sms/balance', async (_req, res) => {
   }
 });
 
-const SMS_TOPUP_CREDIT_RATE = 0.8;
-const SMS_TOPUP_CREDIT_RATE_PERCENT = 80;
+const SMS_TOPUP_CREDIT_RATE = 0.85;
+const SMS_TOPUP_CREDIT_RATE_PERCENT = 85;
 
 function computeCreditedSmsUnits(purchasedUnits: number): {
   creditsPurchased: number;

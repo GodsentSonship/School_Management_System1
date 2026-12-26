@@ -34,7 +34,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
   onSuccess,
 }) => {
   const [packages, setPackages] = useState<SmsTopUpPackage[]>(DEFAULT_SMS_TOPUP_PACKAGES);
-  const [creditRatePercent, setCreditRatePercent] = useState<number>(80);
+  const [creditRatePercent, setCreditRatePercent] = useState<number>(85);
   const [gateways, setGateways] = useState<{ paystack: boolean; hubtel: boolean; mtnMomo: boolean }>({
     paystack: false,
     hubtel: false,
@@ -69,7 +69,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
         getSmsTopUpHistory(school.id),
       ]);
       setPackages(pkgRes.packages);
-      setCreditRatePercent(pkgRes.creditRatePercent || 80);
+      setCreditRatePercent(pkgRes.creditRatePercent || 85);
       setGateways(pkgRes.gateways);
       setHistory(hist);
       if (pkgRes.packages.length > 0 && !pkgRes.packages.some((p) => p.id === selectedPkgId)) {

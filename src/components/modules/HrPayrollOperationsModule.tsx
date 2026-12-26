@@ -2987,7 +2987,7 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                 <div>
                   <h3 className="text-sm font-semibold">School SMS Sender ID &amp; Quota</h3>
                   <p className="text-[11px] text-slate-500">
-                    All schools send SMS through the Platform Owner&apos;s central Arkesel API. Your Sender ID is automatically registered on the owner&apos;s Arkesel account and you will be notified inside the system once approved. Verified SMS top-ups credit <strong>80%</strong> of purchased units to your school balance.
+                    All schools send SMS through the Platform Owner&apos;s central Arkesel API. Your Sender ID is automatically registered on the owner&apos;s Arkesel account and you will be notified inside the system once approved. Verified SMS top-ups credit <strong>85%</strong> of purchased units to your school balance.
                   </p>
                 </div>
                 <label className="flex items-center gap-1.5 text-xs font-medium cursor-pointer">
