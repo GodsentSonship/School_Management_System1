@@ -5,6 +5,7 @@ import {
   BookMarked,
   BookOpen,
   Briefcase,
+  Building2,
   Bus,
   Calendar,
   CalendarCheck,
@@ -109,6 +110,7 @@ import {
 } from '../lib/departmentUtils';
 import { Button, Card, Input, Modal, PWAInstallButton, Select } from './ui/Primitives';
 import { StudentsModule } from './modules/StudentsModule';
+import { ClassesDirectoryModule } from './modules/ClassesDirectoryModule';
 import { AcademicsExamsModule } from './modules/AcademicsExamsModule';
 import { FeesAccountingModule } from './modules/FeesAccountingModule';
 import { CommunicationAttendanceModule } from './modules/CommunicationAttendanceModule';
@@ -136,6 +138,7 @@ import { PopulateClassesSubjectsModal } from './academics/PopulateClassesSubject
 type NavKey =
   | 'dashboard'
   | 'students'
+  | 'classes'
   | 'academics'
   | 'examinations'
   | 'fees'
@@ -1298,6 +1301,12 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     { key: 'parent_financials', label: 'Financial Reports', section: 'FEES', icon: CreditCard },
     { key: 'accounting', label: 'Expenses & Ledger', section: 'FEES', icon: FileSpreadsheet },
     {
+      key: 'classes',
+      label: 'Class',
+      section: 'ACADEMICS',
+      icon: Building2,
+    },
+    {
       key: 'academics',
       label: 'Academics & Classes',
       section: 'ACADEMICS',
@@ -1536,8 +1545,21 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           })
         );
     }
+    if (allowedNavSet.has('classes')) {
+      classes
+        .filter((c) => `${c.name} ${c.department || ''} ${(c.arms || []).join(' ')}`.toLowerCase().includes(q))
+        .slice(0, 4)
+        .forEach((c) =>
+          results.push({
+            id: `cls-${c.id}`,
+            title: c.name,
+            subtitle: `Class · ${c.department || 'General'}`,
+            nav: 'classes',
+          })
+        );
+    }
     return results.slice(0, 8);
-  }, [headerQuery, navItems, allowedNavSet, students, invoices, currentSchool.currency]);
+  }, [headerQuery, navItems, allowedNavSet, students, invoices, classes, currentSchool.currency]);
 
   const headerMessageNav: NavKey | null = useMemo(() => {
     if (allowedNavSet.has('complaints')) return 'complaints';
@@ -2563,6 +2585,28 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               onStudentUpdated={(updated) =>
                 setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
               }
+            />
+          )}
+
+          {allowedNavSet.has('classes') && activeNav === 'classes' && (
+            <ClassesDirectoryModule
+              school={currentSchool}
+              classes={classes}
+              subjects={subjects}
+              employees={employees}
+              students={students}
+              timetables={timetables}
+              attendance={attendance}
+              exams={exams}
+              marks={marks}
+              feeStructures={feeStructures}
+              invoices={invoices}
+              payments={payments}
+              academicYears={academicYears}
+              terms={terms}
+              actorUid={actorUid}
+              actorEmail={actorEmail}
+              onNavigate={(nav) => setActiveNav(nav as NavKey)}
             />
           )}
 
