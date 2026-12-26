@@ -3283,6 +3283,9 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         actorUid={actorUid}
         actorEmail={actorEmail}
         onSchoolUpdated={(updated) => setLiveSchool(updated)}
+        onEmployeeCreated={(emp) =>
+          setEmployees((prev) => (prev.some((e) => e.id === emp.id) ? prev : [emp, ...prev]))
+        }
         onGoToDepartments={() => setActiveNav('academics')}
         onGoToClasses={() => setActiveNav('classes')}
       />

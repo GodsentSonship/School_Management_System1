@@ -4420,6 +4420,7 @@ export function registerSupabaseRoutes(
       requiredFields?: string[];
       appOrigin?: string;
       sendSms?: boolean;
+      departmentName?: string;
     };
 
     const schoolId = String(body.schoolId || '').trim();
@@ -4487,6 +4488,7 @@ export function registerSupabaseRoutes(
         usageCount: inviteType === 'staff_join_link' ? 0 : undefined,
         requiredFields: requiredFields.length ? requiredFields : undefined,
         activationCode,
+        ...(body.departmentName ? { departmentName: String(body.departmentName).trim() } : {}),
         status: 'pending',
         createdByUid: user.id,
         createdAt: nowIso,
@@ -4585,13 +4587,24 @@ export function registerSupabaseRoutes(
             String(schoolExtra.smsSenderStatus || '').toLowerCase() === 'approved' && schoolExtra.smsSenderId
               ? sanitizeSenderId(String(schoolExtra.smsSenderId))
               : undefined;
-          const smsMessage = temporaryPassword
-            ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
-                targetEmail ? ` | Email: ${targetEmail}` : ''
-              } | Temp Password: ${temporaryPassword} (Change password after login)`
-            : accountStatus === 'existing_active_account'
-              ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
-              : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
+          const deptLabel = String(body.departmentName || '').trim();
+          const deptSuffix = deptLabel ? ` for ${deptLabel}` : '';
+          const isHodRole = role === 'Departmental Head';
+          const smsMessage = isHodRole
+            ? temporaryPassword
+              ? `EDUGAP (${schoolName}): You are appointed Departmental Head${deptSuffix}. Login Link: ${signupUrl}${
+                  targetEmail ? ` | Email: ${targetEmail}` : ''
+                } | Temp Password: ${temporaryPassword}. Log in to change your password and draw the academic timetable for learning.`
+              : accountStatus === 'existing_active_account'
+                ? `EDUGAP (${schoolName}): You are appointed Departmental Head${deptSuffix}. Login Link: ${signupUrl}. Sign in with your existing password and draw the academic timetable for learning.`
+                : `EDUGAP (${schoolName}): You are appointed Departmental Head${deptSuffix}. Login Link: ${signupUrl}. Please sign in and draw the academic timetable for learning.`
+            : temporaryPassword
+              ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
+                  targetEmail ? ` | Email: ${targetEmail}` : ''
+                } | Temp Password: ${temporaryPassword} (Change password after login)`
+              : accountStatus === 'existing_active_account'
+                ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
+                : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Activate here: ${signupUrl}`;
           const sentSms = await sendServerSms({
             adminClient,
             senderId: approvedSchoolSender,
@@ -4776,15 +4789,26 @@ export function registerSupabaseRoutes(
           ? sanitizeSenderId(String(schoolExtra.smsSenderId))
           : undefined;
 
+      const resendDeptLabel = String(invExtra.departmentName || '').trim();
+      const resendDeptSuffix = resendDeptLabel ? ` for ${resendDeptLabel}` : '';
+      const isHodResend = role === 'Departmental Head';
       const smsMessage = isClaimedSchoolAdmin
         ? `EDUGAP Approved: ${schoolName} is active! Sign in to your school portal using the email and password you signed up with: ${signupUrl}`
-        : temporaryPassword
-          ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
-              targetEmail ? ` | Email: ${targetEmail}` : ''
-            } | Temp Password: ${temporaryPassword} (Change password after login)`
-          : accountStatus === 'existing_active_account'
-            ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
-            : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in here: ${signupUrl}`;
+        : isHodResend
+          ? temporaryPassword
+            ? `EDUGAP (${schoolName}): You are appointed Departmental Head${resendDeptSuffix}. Login Link: ${signupUrl}${
+                targetEmail ? ` | Email: ${targetEmail}` : ''
+              } | Temp Password: ${temporaryPassword}. Log in to change your password and draw the academic timetable for learning.`
+            : accountStatus === 'existing_active_account'
+              ? `EDUGAP (${schoolName}): You are appointed Departmental Head${resendDeptSuffix}. Login Link: ${signupUrl}. Sign in with your existing password and draw the academic timetable for learning.`
+              : `EDUGAP (${schoolName}): You are appointed Departmental Head${resendDeptSuffix}. Login Link: ${signupUrl}. Please sign in and draw the academic timetable for learning.`
+          : temporaryPassword
+            ? `EDUGAP (${schoolName}): Your ${role} account is ready. Login Link: ${signupUrl}${
+                targetEmail ? ` | Email: ${targetEmail}` : ''
+              } | Temp Password: ${temporaryPassword} (Change password after login)`
+            : accountStatus === 'existing_active_account'
+              ? `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in with your existing password: ${signupUrl}`
+              : `EDUGAP (${schoolName}): Your ${role} portal link is ready. Sign in here: ${signupUrl}`;
 
       const sentSms = await sendServerSms({
         adminClient: ctx.adminClient,

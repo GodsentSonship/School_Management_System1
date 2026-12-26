@@ -90,7 +90,10 @@ import { LiveClassroomBoardModal } from '../classroom/LiveClassroomBoardModal';
 import { InAppLessonViewerModal } from '../classroom/InAppLessonViewerModal';
 import { DepartmentTimetableWorkspace } from '../academics/DepartmentTimetableWorkspace';
 import { DepartmentTeacherAssignmentsPanel } from '../academics/DepartmentTeacherAssignmentsPanel';
-import { getHeadedDepartmentsForEmployee } from '../../lib/departmentUtils';
+import {
+  getClassDepartment,
+  getHeadedDepartmentsForEmployee,
+} from '../../lib/departmentUtils';
 import { CalendarDays } from 'lucide-react';
 
 export type TeacherTab =
@@ -267,6 +270,40 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
       ),
     [school, activeTeacher, actorEmail, memberRole, effectiveClassesForDepts]
   );
+
+  const effectiveTimetablesForDepts =
+    allSchoolTimetables && allSchoolTimetables.length > 0 ? allSchoolTimetables : timetables;
+
+  const departmentsNeedingTimetable = useMemo(() => {
+    if (headedDepartments.length === 0) return [];
+    const scheduledClassIds = new Set(effectiveTimetablesForDepts.map((slot) => slot.classId));
+    return headedDepartments.filter((dept) => {
+      const deptNameLower = dept.name.trim().toLowerCase();
+      const deptClasses = effectiveClassesForDepts.filter(
+        (cls) => getClassDepartment(cls, school).trim().toLowerCase() === deptNameLower
+      );
+      if (deptClasses.length === 0) return true;
+      return !deptClasses.some((cls) => scheduledClassIds.has(cls.id));
+    });
+  }, [headedDepartments, effectiveClassesForDepts, effectiveTimetablesForDepts, school]);
+
+  const [hodTimetablePromptOpen, setHodTimetablePromptOpen] = useState(false);
+
+  useEffect(() => {
+    if (allowTeacherSwitch) return;
+    if (departmentsNeedingTimetable.length === 0) {
+      setHodTimetablePromptOpen(false);
+      return;
+    }
+    const dismissKey = `edugap_hod_tt_prompt_${school.id}_${actorUid}`;
+    try {
+      if (window.sessionStorage.getItem(dismissKey) === '1') return;
+      window.sessionStorage.setItem(dismissKey, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    setHodTimetablePromptOpen(true);
+  }, [allowTeacherSwitch, departmentsNeedingTimetable.length, school.id, actorUid]);
 
   // Compute homeroom classes, assigned subjects, and classes taught via assigned subjects
   const { homeroomClassIds, assignedSubjects, accessibleClasses } = useMemo(() => {
@@ -1158,6 +1195,28 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
       {notice && (
         <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-medium text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300">
           {notice}
+        </div>
+      )}
+
+      {!allowTeacherSwitch && departmentsNeedingTimetable.length > 0 && tab !== 'dept_timetable' && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/35 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <CalendarDays className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">Action Required: Draw Your Academic Timetable</div>
+              <p className="text-[11px] opacity-90">
+                As Departmental Head for{' '}
+                <strong>{departmentsNeedingTimetable.map((d) => d.name).join(', ')}</strong>, please draw the academic timetable for learning so teachers and students can view their lesson schedules.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => setTab('dept_timetable')}
+            className="bg-amber-700 hover:bg-amber-800 text-white shrink-0"
+          >
+            <CalendarDays className="h-3.5 w-3.5" /> Draw Academic Timetable
+          </Button>
         </div>
       )}
 
@@ -3261,6 +3320,57 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
           setNotice(`Edit request for ${req.studentName} sent for HOD/Administrator approval.`)
         }
       />
+
+      <Modal
+        open={hodTimetablePromptOpen}
+        onClose={() => setHodTimetablePromptOpen(false)}
+        title="Draw Your Academic Timetable"
+        subtitle={
+          departmentsNeedingTimetable.length > 0
+            ? `Departmental Head — ${departmentsNeedingTimetable.map((d) => d.name).join(', ')}`
+            : 'Departmental Head Action Required'
+        }
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4 text-xs text-slate-700 dark:text-slate-200">
+          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 dark:border-amber-800/60 dark:bg-amber-950/30">
+            <CalendarDays className="h-5 w-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-relaxed">
+              <p className="font-semibold text-slate-950 dark:text-white">
+                Welcome to {school.name}!
+              </p>
+              <p>
+                You have been appointed Departmental Head for{' '}
+                <strong>{departmentsNeedingTimetable.map((d) => d.name).join(', ')}</strong>. Please draw the{' '}
+                <strong>academic timetable for learning</strong> so teachers, students, and parents can view class lesson schedules.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setHodTimetablePromptOpen(false)}
+            >
+              Do This Later
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-[#081B5E] hover:bg-[#0f2970] text-white dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              onClick={() => {
+                setHodTimetablePromptOpen(false);
+                setTab('dept_timetable');
+              }}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Draw Academic Timetable Now
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

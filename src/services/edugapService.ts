@@ -1155,6 +1155,7 @@ export async function createPortalInvite(params: {
   inviteType?: 'direct' | 'staff_join_link';
   maxUses?: number | null;
   requiredFields?: string[];
+  departmentName?: string;
 }): Promise<{
   invite: PortalInvite;
   signupUrl: string;
@@ -1183,6 +1184,7 @@ export async function createPortalInvite(params: {
       requiredFields: params.requiredFields,
       appOrigin: origin || undefined,
       sendSms: params.sendSms,
+      departmentName: params.departmentName?.trim() || undefined,
     }),
   });
 
@@ -1233,11 +1235,19 @@ export async function createPortalInvite(params: {
     };
   } else if (params.sendSms && params.targetPhone?.trim()) {
     const cleanName = params.targetName.trim();
-    const smsText = temporaryPassword
-      ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: ${temporaryPassword} (Change password after login)`
-      : accountStatus === 'existing_active_account'
-        ? `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link using your existing password: ${signupUrl}`
-        : `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link: ${signupUrl}`;
+    const deptSuffix = params.departmentName?.trim() ? ` for ${params.departmentName.trim()}` : '';
+    const isHod = params.role === 'Departmental Head';
+    const smsText = isHod
+      ? temporaryPassword
+        ? `Hello ${cleanName}, you have been appointed Departmental Head${deptSuffix} at ${params.school.name}. Login Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: ${temporaryPassword}. Log in to change your password and draw the academic timetable for learning.`
+        : accountStatus === 'existing_active_account'
+          ? `Hello ${cleanName}, you have been appointed Departmental Head${deptSuffix} at ${params.school.name}. Sign in with your existing password via ${signupUrl} and draw the academic timetable for learning.`
+          : `Hello ${cleanName}, you have been appointed Departmental Head${deptSuffix} at ${params.school.name}. Sign in via ${signupUrl} and draw the academic timetable for learning.`
+      : temporaryPassword
+        ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: ${temporaryPassword} (Change password after login)`
+        : accountStatus === 'existing_active_account'
+          ? `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link using your existing password: ${signupUrl}`
+          : `Hello ${cleanName}, you have been invited to ${params.school.name} (${params.role} Portal) on EDUGAP. Sign in via your personal link: ${signupUrl}`;
 
     const redactedPreview = temporaryPassword
       ? `Hello ${cleanName}, your ${params.school.name} (${params.role} Portal) account on EDUGAP is ready. Sign-In Link: ${signupUrl} | Email: ${cleanEmail} | Temp Password: [REDACTED]`
