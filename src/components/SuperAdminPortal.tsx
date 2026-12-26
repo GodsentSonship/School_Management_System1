@@ -66,9 +66,14 @@ import {
   ALL_MODULES,
   approveSchoolApplication,
   calculateSchoolSubscriptionQuote,
+  clearPlatformActivitiesViaApi,
   createPortalInvite,
+  deletePlatformActivityViaApi,
+  deletePlatformLeadViaApi,
+  deletePlatformTicketViaApi,
   deleteSchoolApplicationByAdmin,
   deleteSchoolByAdmin,
+  deleteUserByAdmin,
   DEFAULT_PRIVACY_POLICY_TEXT,
   DEFAULT_PRIVACY_POLICY_TITLE,
   DEFAULT_SMS_TOPUP_PACKAGES,
@@ -240,6 +245,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   // Permanent school deletion modal (System Owner only)
   const [deleteModalSchool, setDeleteModalSchool] = useState<School | null>(null);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deleteSchoolUsers, setDeleteSchoolUsers] = useState(true);
   const [deleteError, setDeleteError] = useState('');
   const [deletingSchool, setDeletingSchool] = useState(false);
 
@@ -249,6 +255,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [deleteAppAlsoSchool, setDeleteAppAlsoSchool] = useState(true);
   const [deleteAppError, setDeleteAppError] = useState('');
   const [deletingApp, setDeletingApp] = useState(false);
+
+  // Permanent user deletion modal (System Owner / manage_users)
+  const [deleteModalUser, setDeleteModalUser] = useState<UserProfile | null>(null);
+  const [deleteUserConfirmInput, setDeleteUserConfirmInput] = useState('');
+  const [deleteUserError, setDeleteUserError] = useState('');
+  const [deletingUser, setDeletingUser] = useState(false);
+
+  // Inline permanent delete confirmations for leads, tickets, announcements, and activity logs
+  const [confirmDeleteLeadId, setConfirmDeleteLeadId] = useState<string | null>(null);
+  const [deletingLeadId, setDeletingLeadId] = useState<string | null>(null);
+  const [confirmDeleteTicketId, setConfirmDeleteTicketId] = useState<string | null>(null);
+  const [deletingTicketId, setDeletingTicketId] = useState<string | null>(null);
+  const [confirmDeleteAnnouncementId, setConfirmDeleteAnnouncementId] = useState<string | null>(null);
+  const [deletingAnnouncementId, setDeletingAnnouncementId] = useState<string | null>(null);
+  const [confirmDeleteActivityId, setConfirmDeleteActivityId] = useState<string | null>(null);
+  const [confirmClearAllActivities, setConfirmClearAllActivities] = useState(false);
+  const [deletingActivityId, setDeletingActivityId] = useState<string | null>(null);
 
   // Platform Owner single SMS API Key + Platform Billing Gateways state
   const [platformGwStatus, setPlatformGwStatus] = useState<PlatformGatewaySettingsStatus | null>(null);
@@ -459,19 +482,74 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     try {
       const deletedName = deleteModalSchool.name;
       const deletedCode = deleteModalSchool.schoolCode;
-      await deleteSchoolByAdmin({
+      const delRes = await deleteSchoolByAdmin({
         schoolId: deleteModalSchool.id,
         confirmText: trimmed,
+        deleteExclusiveUsers: deleteSchoolUsers,
       });
       setDeleteModalSchool(null);
       setDeleteConfirmInput('');
+      setDeleteSchoolUsers(true);
       setDeleteError('');
-      setStatusMessage(`Permanently deleted ${deletedName} (${deletedCode}) and all its school records.`);
+      setStatusMessage(
+        `Permanently deleted ${deletedName} (${deletedCode}) and all its Supabase records${
+          delRes.deletedUsersCount ? ` (${delRes.deletedUsersCount} exclusive user account(s) removed)` : ''
+        }.`
+      );
       await loadData();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Unable to delete school.');
     } finally {
       setDeletingSchool(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteModalUser) return;
+    setDeleteUserError('');
+    const trimmed = deleteUserConfirmInput.trim().toLowerCase();
+    const expectedEmail = (deleteModalUser.email || '').trim().toLowerCase();
+    if (expectedEmail && trimmed !== expectedEmail) {
+      setDeleteUserError(`Please type "${deleteModalUser.email}" to confirm permanent deletion.`);
+      return;
+    }
+    setDeletingUser(true);
+    try {
+      const targetEmail = deleteModalUser.email;
+      await deleteUserByAdmin({
+        uid: deleteModalUser.uid,
+        email: targetEmail,
+      });
+      setDeleteModalUser(null);
+      setDeleteUserConfirmInput('');
+      setDeleteUserError('');
+      setStatusMessage(
+        `Permanently deleted ${targetEmail} from the system, database tables, and Supabase Auth.`
+      );
+      await loadData();
+    } catch (err) {
+      setDeleteUserError(err instanceof Error ? err.message : 'Unable to delete user.');
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (announcementId: string) => {
+    setDeletingAnnouncementId(announcementId);
+    try {
+      const next = announcements.filter((a) => a.id !== announcementId);
+      await savePlatformConfigViaApi({
+        section: 'announcements',
+        announcements: next,
+      });
+      setConfirmDeleteAnnouncementId(null);
+      setStatusMessage('Announcement permanently deleted from Supabase.');
+      await onRefreshConfig();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to delete announcement.');
+    } finally {
+      setDeletingAnnouncementId(null);
     }
   };
 
@@ -2110,26 +2188,71 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           {lead.notes || '—'}
                         </td>
                         <td className="px-5 py-3.5 text-right whitespace-nowrap space-x-2">
-                          <Select
-                            className="inline-block w-36 h-8 text-xs"
-                            value={lead.status}
-                            disabled={!can('manage_leads')}
-                            onChange={async (e) => {
-                              try {
-                                await updatePlatformLeadStatusViaApi(lead.id, e.target.value as PatronageLead['status']);
-                                setStatusMessage(`Updated patronage lead "${lead.schoolName}" to ${e.target.value}.`);
-                                await loadData();
-                              } catch (err) {
-                                setStatusMessage(err instanceof Error ? err.message : 'Unable to update lead status.');
-                              }
-                            }}
-                          >
-                            <option value="new">New Inquiry</option>
-                            <option value="contacted">Contacted</option>
-                            <option value="demo_scheduled">Demo Scheduled</option>
-                            <option value="onboarded">Onboarded</option>
-                            <option value="archived">Archived</option>
-                          </Select>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Select
+                              className="inline-block w-36 h-8 text-xs"
+                              value={lead.status}
+                              disabled={!can('manage_leads')}
+                              onChange={async (e) => {
+                                try {
+                                  await updatePlatformLeadStatusViaApi(lead.id, e.target.value as PatronageLead['status']);
+                                  setStatusMessage(`Updated patronage lead "${lead.schoolName}" to ${e.target.value}.`);
+                                  await loadData();
+                                } catch (err) {
+                                  setStatusMessage(err instanceof Error ? err.message : 'Unable to update lead status.');
+                                }
+                              }}
+                            >
+                              <option value="new">New Inquiry</option>
+                              <option value="contacted">Contacted</option>
+                              <option value="demo_scheduled">Demo Scheduled</option>
+                              <option value="onboarded">Onboarded</option>
+                              <option value="archived">Archived</option>
+                            </Select>
+                            {can('manage_leads') &&
+                              (confirmDeleteLeadId === lead.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="danger"
+                                    disabled={deletingLeadId === lead.id}
+                                    onClick={async () => {
+                                      setDeletingLeadId(lead.id);
+                                      try {
+                                        await deletePlatformLeadViaApi(lead.id);
+                                        setConfirmDeleteLeadId(null);
+                                        setStatusMessage(`Permanently deleted inquiry from "${lead.schoolName}".`);
+                                        await loadData();
+                                      } catch (err) {
+                                        setStatusMessage(err instanceof Error ? err.message : 'Unable to delete inquiry.');
+                                      } finally {
+                                        setDeletingLeadId(null);
+                                      }
+                                    }}
+                                  >
+                                    {deletingLeadId === lead.id ? '...' : 'Confirm'}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={deletingLeadId === lead.id}
+                                    onClick={() => setConfirmDeleteLeadId(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  title={`Delete inquiry from ${lead.schoolName}`}
+                                  onClick={() => setConfirmDeleteLeadId(lead.id)}
+                                  className="text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              ))}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -2182,25 +2305,44 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <td className="px-5 py-3 font-mono text-[11px] text-slate-500 tabular-nums">
                             {(u.createdAt || '').slice(0, 10) || '—'}
                           </td>
-                          <td className="px-5 py-3 text-right">
-                            <Select
-                              className="inline-block w-32 h-8 text-xs"
-                              value={u.status}
-                              disabled={!can('manage_users')}
-                              onChange={async (e) => {
-                                try {
-                                  await updateUserStatusByAdmin(u.uid, e.target.value as UserProfile['status']);
-                                  setStatusMessage(`Updated ${u.email} status to ${e.target.value}.`);
-                                  await loadData();
-                                } catch (err) {
-                                  setStatusMessage(err instanceof Error ? err.message : 'Unable to update user status.');
-                                }
-                              }}
-                            >
-                              <option value="active">Active</option>
-                              <option value="pending">Pending</option>
-                              <option value="suspended">Suspended</option>
-                            </Select>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <Select
+                                className="inline-block w-32 h-8 text-xs"
+                                value={u.status}
+                                disabled={!can('manage_users')}
+                                onChange={async (e) => {
+                                  try {
+                                    await updateUserStatusByAdmin(u.uid, e.target.value as UserProfile['status']);
+                                    setStatusMessage(`Updated ${u.email} status to ${e.target.value}.`);
+                                    await loadData();
+                                  } catch (err) {
+                                    setStatusMessage(err instanceof Error ? err.message : 'Unable to update user status.');
+                                  }
+                                }}
+                              >
+                                <option value="active">Active</option>
+                                <option value="pending">Pending</option>
+                                <option value="suspended">Suspended</option>
+                              </Select>
+                              {can('manage_users') &&
+                                u.uid !== actorUid &&
+                                u.role !== 'Platform Super Admin' && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    title={`Permanently delete ${u.email}`}
+                                    onClick={() => {
+                                      setDeleteModalUser(u);
+                                      setDeleteUserConfirmInput('');
+                                      setDeleteUserError('');
+                                    }}
+                                    className="text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2544,23 +2686,68 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </div>
                     <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{t.message}</p>
                   </div>
-                  <Select
-                    className="w-36 h-9 text-xs"
-                    value={t.status}
-                    disabled={!can('manage_tickets')}
-                    onChange={async (e) => {
-                      try {
-                        await updatePlatformTicketStatusViaApi(t.id, e.target.value as SupportTicket['status']);
-                        await loadData();
-                      } catch (err) {
-                        setStatusMessage(err instanceof Error ? err.message : 'Unable to update support ticket.');
-                      }
-                    }}
-                  >
-                    <option value="open">Open</option>
-                    <option value="in_progress">In Progress</option>
-                    <option value="resolved">Resolved</option>
-                  </Select>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Select
+                      className="w-36 h-9 text-xs"
+                      value={t.status}
+                      disabled={!can('manage_tickets')}
+                      onChange={async (e) => {
+                        try {
+                          await updatePlatformTicketStatusViaApi(t.id, e.target.value as SupportTicket['status']);
+                          await loadData();
+                        } catch (err) {
+                          setStatusMessage(err instanceof Error ? err.message : 'Unable to update support ticket.');
+                        }
+                      }}
+                    >
+                      <option value="open">Open</option>
+                      <option value="in_progress">In Progress</option>
+                      <option value="resolved">Resolved</option>
+                    </Select>
+                    {can('manage_tickets') &&
+                      (confirmDeleteTicketId === t.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={deletingTicketId === t.id}
+                            onClick={async () => {
+                              setDeletingTicketId(t.id);
+                              try {
+                                await deletePlatformTicketViaApi(t.id);
+                                setConfirmDeleteTicketId(null);
+                                setStatusMessage(`Permanently deleted support ticket "${t.subject}".`);
+                                await loadData();
+                              } catch (err) {
+                                setStatusMessage(err instanceof Error ? err.message : 'Unable to delete ticket.');
+                              } finally {
+                                setDeletingTicketId(null);
+                              }
+                            }}
+                          >
+                            {deletingTicketId === t.id ? '...' : 'Confirm'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={deletingTicketId === t.id}
+                            onClick={() => setConfirmDeleteTicketId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          title={`Delete ticket ${t.subject}`}
+                          onClick={() => setConfirmDeleteTicketId(t.id)}
+                          className="text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -2602,12 +2789,44 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
                 {announcements.map((a) => (
-                  <div key={a.id} className="py-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold">{a.title}</span>
-                      <span className="text-xs font-mono text-slate-500">{a.createdAt}</span>
+                  <div key={a.id} className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold">{a.title}</span>
+                        <span className="text-xs font-mono text-slate-500">{a.createdAt}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{a.body}</p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{a.body}</p>
+                    {confirmDeleteAnnouncementId === a.id ? (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={deletingAnnouncementId === a.id}
+                          onClick={() => handleDeleteAnnouncement(a.id)}
+                        >
+                          {deletingAnnouncementId === a.id ? '...' : 'Confirm'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={deletingAnnouncementId === a.id}
+                          onClick={() => setConfirmDeleteAnnouncementId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        title="Delete announcement"
+                        onClick={() => setConfirmDeleteAnnouncementId(a.id)}
+                        className="shrink-0 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2954,22 +3173,109 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
       {tab === 'activities' && can('view_activities') && (
         <Card className="p-6 space-y-4">
-          <h2 className="text-base font-semibold">Recent System Activities</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">Recent System Activities</h2>
+            {isPlatformOwner && activities.length > 0 &&
+              (confirmClearAllActivities ? (
+                <div className="inline-flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={deletingActivityId === '__all__'}
+                    onClick={async () => {
+                      setDeletingActivityId('__all__');
+                      try {
+                        await clearPlatformActivitiesViaApi();
+                        setConfirmClearAllActivities(false);
+                        setStatusMessage('All activity logs permanently cleared from Supabase.');
+                        await loadData();
+                      } catch (err) {
+                        setStatusMessage(err instanceof Error ? err.message : 'Unable to clear activity logs.');
+                      } finally {
+                        setDeletingActivityId(null);
+                      }
+                    }}
+                  >
+                    {deletingActivityId === '__all__' ? 'Clearing...' : 'Confirm Clear All'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={deletingActivityId === '__all__'}
+                    onClick={() => setConfirmClearAllActivities(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmClearAllActivities(true)}
+                  className="text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear All Logs
+                </Button>
+              ))}
+          </div>
           {activities.length === 0 ? (
             <p className="text-xs text-slate-500">No platform activities recorded yet.</p>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
               {activities.map((act) => (
                 <div key={act.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="font-semibold text-slate-950 dark:text-white">{act.summary}</div>
                     <div className="text-[11px] text-slate-500">
                       <span className="font-mono">{act.action}</span>
                       {act.actorEmail ? ` · by ${act.actorEmail}` : ''}
                     </div>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-500 shrink-0">
-                    {(act.createdAt || '').slice(0, 16).replace('T', ' ')}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="font-mono text-[11px] text-slate-500">
+                      {(act.createdAt || '').slice(0, 16).replace('T', ' ')}
+                    </div>
+                    {confirmDeleteActivityId === act.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={deletingActivityId === act.id}
+                          onClick={async () => {
+                            setDeletingActivityId(act.id);
+                            try {
+                              await deletePlatformActivityViaApi(act.id);
+                              setConfirmDeleteActivityId(null);
+                              await loadData();
+                            } catch (err) {
+                              setStatusMessage(err instanceof Error ? err.message : 'Unable to delete activity entry.');
+                            } finally {
+                              setDeletingActivityId(null);
+                            }
+                          }}
+                        >
+                          {deletingActivityId === act.id ? '...' : 'Confirm'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={deletingActivityId === act.id}
+                          onClick={() => setConfirmDeleteActivityId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        title="Delete activity entry"
+                        onClick={() => setConfirmDeleteActivityId(act.id)}
+                        className="text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -4030,10 +4336,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <p className="leading-relaxed">
                 Deleting <strong>{deleteModalSchool.name}</strong> (
                 <code className="font-mono">{deleteModalSchool.schoolCode}</code>) permanently removes
-                its tenant workspace, memberships, invites, students, invoices, payments, marks, and SMS logs.
+                its tenant workspace, memberships, invites, students, staff, classes, invoices, payments, marks,
+                SMS logs, linked registration requests, tracking records, and activity logs from Supabase.
                 Other schools and your System Owner account are not affected.
               </p>
             </div>
+            <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={deleteSchoolUsers}
+                onChange={(e) => setDeleteSchoolUsers(e.target.checked)}
+              />
+              <span>
+                Also permanently delete user profiles and Supabase Auth logins that belong <strong>only</strong> to this school.
+              </span>
+            </label>
             <div>
               <label className="block font-medium mb-1">
                 Type <strong>{deleteModalSchool.name}</strong> or{' '}
@@ -4191,6 +4509,79 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </form>
             );
           })()}
+      </Modal>
+
+      {/* Permanent User Deletion Modal (System Owner / manage_users) */}
+      <Modal
+        open={Boolean(deleteModalUser)}
+        onClose={() => {
+          if (deletingUser) return;
+          setDeleteModalUser(null);
+          setDeleteUserConfirmInput('');
+          setDeleteUserError('');
+        }}
+        title={`Permanently Delete User · ${deleteModalUser?.displayName || deleteModalUser?.email || ''}`}
+        subtitle="Removes this user from the system, all related Supabase tables, and Supabase Auth"
+        maxWidth="max-w-md"
+      >
+        {deleteModalUser && (
+          <form onSubmit={handleConfirmDeleteUser} className="space-y-4 text-xs">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200 space-y-1">
+              <div className="font-semibold">This cannot be undone.</div>
+              <p className="leading-relaxed">
+                Deleting <strong>{deleteModalUser.displayName || deleteModalUser.email}</strong> (
+                <code className="font-mono">{deleteModalUser.email}</code>) permanently removes their profile,
+                school memberships, invites, staff/guardian records, support tickets, inquiries, activity logs,
+                and Supabase Auth login.
+              </p>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">
+                Type <code className="font-mono font-bold">{deleteModalUser.email}</code> to confirm
+              </label>
+              <Input
+                required
+                autoComplete="off"
+                placeholder={deleteModalUser.email}
+                value={deleteUserConfirmInput}
+                onChange={(e) => {
+                  setDeleteUserConfirmInput(e.target.value);
+                  if (deleteUserError) setDeleteUserError('');
+                }}
+              />
+            </div>
+            {deleteUserError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                {deleteUserError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deletingUser}
+                onClick={() => {
+                  setDeleteModalUser(null);
+                  setDeleteUserConfirmInput('');
+                  setDeleteUserError('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  deletingUser ||
+                  deleteUserConfirmInput.trim().toLowerCase() !== (deleteModalUser.email || '').trim().toLowerCase()
+                }
+                className="bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deletingUser ? 'Deleting...' : 'Permanently Delete User'}
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

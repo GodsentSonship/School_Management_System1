@@ -3497,18 +3497,29 @@ export async function suspendOrReactivateSchool(params: {
 export async function deleteSchoolByAdmin(params: {
   schoolId: string;
   confirmText: string;
-}): Promise<{ deletedSchoolId: string; deletedSchoolName: string }> {
+  deleteExclusiveUsers?: boolean;
+}): Promise<{
+  deletedSchoolId: string;
+  deletedSchoolName: string;
+  deletedUsersCount?: number;
+  deletedApplicationsCount?: number;
+}> {
   const res = await authenticatedFetch(
     `/api/admin/schools/${encodeURIComponent(params.schoolId)}`,
     {
       method: 'DELETE',
-      body: JSON.stringify({ confirmText: params.confirmText }),
+      body: JSON.stringify({
+        confirmText: params.confirmText,
+        deleteExclusiveUsers: params.deleteExclusiveUsers !== false,
+      }),
     }
   );
   const payload = (await parseJsonResponse(res)) as {
     ok?: boolean;
     deletedSchoolId?: string;
     deletedSchoolName?: string;
+    deletedUsersCount?: number;
+    deletedApplicationsCount?: number;
     error?: string;
   };
   if (!res.ok || !payload.ok) {
@@ -3517,6 +3528,8 @@ export async function deleteSchoolByAdmin(params: {
   return {
     deletedSchoolId: payload.deletedSchoolId || params.schoolId,
     deletedSchoolName: payload.deletedSchoolName || '',
+    deletedUsersCount: payload.deletedUsersCount || 0,
+    deletedApplicationsCount: payload.deletedApplicationsCount || 0,
   };
 }
 
@@ -3524,11 +3537,13 @@ export async function deleteSchoolApplicationByAdmin(params: {
   applicationId: string;
   confirmText: string;
   deleteLinkedSchool?: boolean;
+  deleteExclusiveUsers?: boolean;
 }): Promise<{
   deletedApplicationId: string;
   deletedSchoolName: string;
   deletedReferenceNumber: string;
   deletedLinkedSchoolId?: string | null;
+  deletedUsersCount?: number;
 }> {
   const res = await authenticatedFetch(
     `/api/admin/applications/${encodeURIComponent(params.applicationId)}`,
@@ -3537,6 +3552,7 @@ export async function deleteSchoolApplicationByAdmin(params: {
       body: JSON.stringify({
         confirmText: params.confirmText,
         deleteLinkedSchool: Boolean(params.deleteLinkedSchool),
+        deleteExclusiveUsers: params.deleteExclusiveUsers !== false,
       }),
     }
   );
@@ -3546,6 +3562,7 @@ export async function deleteSchoolApplicationByAdmin(params: {
     deletedSchoolName?: string;
     deletedReferenceNumber?: string;
     deletedLinkedSchoolId?: string | null;
+    deletedUsersCount?: number;
     error?: string;
   };
   if (!res.ok || !payload.ok) {
@@ -3556,7 +3573,73 @@ export async function deleteSchoolApplicationByAdmin(params: {
     deletedSchoolName: payload.deletedSchoolName || '',
     deletedReferenceNumber: payload.deletedReferenceNumber || '',
     deletedLinkedSchoolId: payload.deletedLinkedSchoolId ?? null,
+    deletedUsersCount: payload.deletedUsersCount || 0,
   };
+}
+
+export async function deleteUserByAdmin(params: {
+  uid: string;
+  email?: string;
+}): Promise<{ deletedUid: string; deletedEmail: string; deletedAuthUser: boolean }> {
+  const res = await authenticatedFetch(`/api/admin/users/${encodeURIComponent(params.uid)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ email: params.email || '' }),
+  });
+  const payload = (await parseJsonResponse(res)) as {
+    ok?: boolean;
+    deletedUid?: string;
+    deletedEmail?: string;
+    deletedAuthUser?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to permanently delete user.');
+  }
+  return {
+    deletedUid: payload.deletedUid || params.uid,
+    deletedEmail: payload.deletedEmail || params.email || '',
+    deletedAuthUser: Boolean(payload.deletedAuthUser),
+  };
+}
+
+export async function deletePlatformLeadViaApi(leadId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/leads/${encodeURIComponent(leadId)}`, {
+    method: 'DELETE',
+  });
+  const payload = (await parseJsonResponse(res)) as { ok?: boolean; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to delete patronage inquiry.');
+  }
+}
+
+export async function deletePlatformTicketViaApi(ticketId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/tickets/${encodeURIComponent(ticketId)}`, {
+    method: 'DELETE',
+  });
+  const payload = (await parseJsonResponse(res)) as { ok?: boolean; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to delete support ticket.');
+  }
+}
+
+export async function deletePlatformActivityViaApi(activityId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/activities/${encodeURIComponent(activityId)}`, {
+    method: 'DELETE',
+  });
+  const payload = (await parseJsonResponse(res)) as { ok?: boolean; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to delete activity log entry.');
+  }
+}
+
+export async function clearPlatformActivitiesViaApi(): Promise<void> {
+  const res = await authenticatedFetch('/api/admin/activities', {
+    method: 'DELETE',
+  });
+  const payload = (await parseJsonResponse(res)) as { ok?: boolean; error?: string };
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Failed to clear activity logs.');
+  }
 }
 
 export async function fetchPlatformAggregateCounts(_schools: School[]): Promise<{
@@ -5834,10 +5917,17 @@ export async function updatePlatformTeamMember(
   return data.member;
 }
 
-export async function removePlatformTeamMember(userId: string): Promise<void> {
-  const res = await authenticatedFetch(`/api/admin/team/${encodeURIComponent(userId)}`, {
-    method: 'DELETE',
-  });
+export async function removePlatformTeamMember(
+  userId: string,
+  deleteAccount = true
+): Promise<void> {
+  const res = await authenticatedFetch(
+    `/api/admin/team/${encodeURIComponent(userId)}?deleteAccount=${deleteAccount ? 'true' : 'false'}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ deleteAccount }),
+    }
+  );
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
   if (!res.ok || !data.ok) {
     throw new Error(data.error || `Failed to remove team member (HTTP ${res.status}).`);

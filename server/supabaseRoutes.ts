@@ -6058,7 +6058,192 @@ export function registerSupabaseRoutes(
     }
   });
 
-  // Shared helper for permanently deleting a school tenant and cleaning non-cascading references
+  // Full list of school-scoped Supabase tables to explicitly wipe when deleting a school
+  const SCHOOL_SCOPED_PURGE_TABLES = [
+    'academic_years',
+    'attendance',
+    'audit_logs',
+    'boarding_houses',
+    'book_issues',
+    'chart_of_accounts',
+    'chat_messages',
+    'classes',
+    'complaints',
+    'employees',
+    'expenses',
+    'fee_structures',
+    'guardians',
+    'invoices',
+    'journal_entries',
+    'learning_materials',
+    'library_books',
+    'notifications',
+    'payments',
+    'payroll_runs',
+    'portal_invites',
+    'public_invite_meta',
+    'school_members',
+    'sms_topups',
+    'staff_applications',
+    'students',
+    'subjects',
+    'support_tickets',
+    'terms',
+    'timetables',
+    'vehicles',
+    'welfare_records',
+  ];
+
+  // Shared helper to safely ignore optional missing-table errors during cascade purges
+  const safeSupabaseDelete = async (
+    promiseLike: PromiseLike<{ error?: { message?: string } | null }>
+  ) => {
+    try {
+      await promiseLike;
+    } catch {
+      // Continue wiping remaining tables even if an optional table is absent
+    }
+  };
+
+  // Shared helper for permanently deleting a user and all associated records from Supabase + Auth
+  const deleteUserCompletelyFromSupabase = async (params: {
+    adminClient: SupabaseClient;
+    targetUid: string;
+    targetEmail?: string;
+    targetPhone?: string;
+  }): Promise<{ deletedAuthUser: boolean; deletedTables: number }> => {
+    const { adminClient, targetUid } = params;
+    let cleanEmail = String(params.targetEmail || '').trim().toLowerCase();
+    let cleanPhone = String(params.targetPhone || '').trim();
+    let deletedTables = 0;
+
+    // Resolve email/phone from users_profile and auth.users before deleting them
+    try {
+      const { data: prof } = await adminClient
+        .from('users_profile')
+        .select('email')
+        .eq('uid', targetUid)
+        .maybeSingle();
+      if (!cleanEmail && prof?.email) {
+        cleanEmail = String(prof.email).trim().toLowerCase();
+      }
+    } catch {
+      // Ignore profile lookup errors
+    }
+
+    try {
+      const authRes = await adminClient.auth.admin.getUserById(targetUid);
+      const au = authRes.data?.user;
+      if (!cleanEmail && au?.email) cleanEmail = String(au.email).trim().toLowerCase();
+      if (!cleanPhone && au?.phone) cleanPhone = String(au.phone).trim();
+      const meta = (au?.user_metadata && typeof au.user_metadata === 'object' ? au.user_metadata : {}) as Record<string, unknown>;
+      if (!cleanPhone && typeof meta.phone === 'string') cleanPhone = meta.phone.trim();
+    } catch {
+      // Auth user may already be removed
+    }
+
+    // Collect member phones & linked invite IDs for thorough cleanup
+    const normalizedPhones = new Set<string>();
+    if (cleanPhone) normalizedPhones.add(normalizeSmsPhone(cleanPhone));
+    try {
+      const { data: memRows } = await adminClient
+        .from('school_members')
+        .select('phone')
+        .eq('uid', targetUid);
+      for (const m of memRows || []) {
+        if (m.phone) normalizedPhones.add(normalizeSmsPhone(String(m.phone)));
+      }
+    } catch {
+      // Ignore
+    }
+
+    // Remove from platform team list if present
+    try {
+      const members = await readPlatformTeamMembers(adminClient);
+      if (members.some((m) => m.userId === targetUid)) {
+        const nextMembers = members.filter((m) => m.userId !== targetUid);
+        await writePlatformTeamMembers(adminClient, nextMembers, 'system-delete');
+      }
+    } catch {
+      // Ignore
+    }
+
+    // Remove school memberships
+    await safeSupabaseDelete(adminClient.from('school_members').delete().eq('uid', targetUid));
+    deletedTables += 1;
+
+    // Remove staff applications submitted by this user
+    await safeSupabaseDelete(adminClient.from('staff_applications').delete().eq('applicant_uid', targetUid));
+    if (cleanEmail) {
+      await safeSupabaseDelete(adminClient.from('staff_applications').delete().ilike('email', cleanEmail));
+      // Remove pending/claimed personal portal invites and public metadata for this email
+      try {
+        const { data: invRows } = await adminClient
+          .from('portal_invites')
+          .select('id')
+          .ilike('target_email', cleanEmail);
+        const invIds = (invRows || []).map((r) => String(r.id || '')).filter(Boolean);
+        if (invIds.length > 0) {
+          await safeSupabaseDelete(adminClient.from('public_invite_meta').delete().in('id', invIds));
+        }
+      } catch {
+        // Ignore
+      }
+      await safeSupabaseDelete(adminClient.from('portal_invites').delete().ilike('target_email', cleanEmail));
+      await safeSupabaseDelete(adminClient.from('employees').delete().ilike('email', cleanEmail));
+      await safeSupabaseDelete(adminClient.from('guardians').delete().ilike('email', cleanEmail));
+      await safeSupabaseDelete(adminClient.from('patronage_leads').delete().ilike('email', cleanEmail));
+      deletedTables += 5;
+    }
+
+    // Remove support tickets created by this user
+    await safeSupabaseDelete(
+      adminClient.from('support_tickets').delete().filter('data->>createdByUid', 'eq', targetUid)
+    );
+    if (cleanEmail) {
+      await safeSupabaseDelete(
+        adminClient.from('support_tickets').delete().filter('data->>createdByEmail', 'ilike', cleanEmail)
+      );
+    }
+
+    // Remove SMS OTP secrets for this user's phone/email
+    for (const normPhone of normalizedPhones) {
+      if (normPhone.length >= 9) {
+        const signupScope = `sms_otp:${crypto.createHash('sha256').update(normPhone).digest('hex').slice(0, 32)}`;
+        await safeSupabaseDelete(adminClient.from('gateway_secrets').delete().eq('scope_id', signupScope));
+        if (cleanEmail) {
+          const phoneKey9 = normPhone.slice(-9);
+          const resetScope = `sms_pw_reset:${crypto.createHash('sha256').update(`${cleanEmail}|${phoneKey9}`).digest('hex').slice(0, 32)}`;
+          await safeSupabaseDelete(adminClient.from('gateway_secrets').delete().eq('scope_id', resetScope));
+        }
+      }
+    }
+
+    // Remove activity logs tied to this user
+    await safeSupabaseDelete(adminClient.from('platform_activities').delete().eq('actor_uid', targetUid));
+    await safeSupabaseDelete(adminClient.from('platform_activities').delete().eq('target_id', targetUid));
+
+    // Delete user profile row
+    await safeSupabaseDelete(adminClient.from('users_profile').delete().eq('uid', targetUid));
+    deletedTables += 1;
+
+    // Permanently delete Supabase Auth login
+    let deletedAuthUser = false;
+    try {
+      const { error: authDelErr } = await adminClient.auth.admin.deleteUser(targetUid);
+      if (!authDelErr) {
+        deletedAuthUser = true;
+      } else if (String(authDelErr.message || '').toLowerCase().includes('not found')) {
+        deletedAuthUser = true;
+      }
+    } catch {
+      deletedAuthUser = false;
+    }
+
+    return { deletedAuthUser, deletedTables };
+  };
+
+  // Shared helper for permanently deleting a school tenant and ALL related records from Supabase + Auth
   const deleteSchoolTenantCascade = async (params: {
     adminClient: SupabaseClient;
     actorUid: string;
@@ -6067,85 +6252,156 @@ export function registerSupabaseRoutes(
     schoolName: string;
     schoolCode: string;
     excludeApplicationId?: string;
-  }) => {
-    const { adminClient, actorUid, actorEmail, schoolId, schoolName, schoolCode, excludeApplicationId } = params;
+    deleteExclusiveUsers?: boolean;
+  }): Promise<{ deletedUsersCount: number; deletedApplicationsCount: number }> => {
+    const {
+      adminClient,
+      actorUid,
+      actorEmail,
+      schoolId,
+      schoolName,
+      schoolCode,
+      excludeApplicationId,
+      deleteExclusiveUsers = true,
+    } = params;
 
-    await adminClient.from('gateway_secrets').delete().eq('scope_id', schoolId);
-
-    const { data: adminRows } = await adminClient
-      .from('platform_admins')
-      .select('user_id')
-      .eq('status', 'active');
+    // Identify protected owner & active platform team UIDs (never delete them)
+    const [{ data: adminRows }, teamMembers] = await Promise.all([
+      adminClient.from('platform_admins').select('user_id').eq('status', 'active'),
+      readPlatformTeamMembers(adminClient).catch(() => []),
+    ]);
     const protectedUids = new Set(
       (adminRows || []).map((r) => String(r.user_id || '')).filter(Boolean)
     );
+    for (const tm of teamMembers) {
+      if (tm.userId) protectedUids.add(String(tm.userId));
+    }
     protectedUids.add(actorUid);
 
-    const { data: linkedProfiles } = await adminClient
-      .from('users_profile')
-      .select('uid, role')
-      .eq('school_id', schoolId);
-    const profileUidsToReset = (linkedProfiles || [])
-      .map((p) => String(p.uid || ''))
-      .filter((uid) => uid && !protectedUids.has(uid));
+    // Collect every user UID linked to this school via users_profile or school_members
+    const [{ data: linkedProfiles }, { data: linkedMembers }] = await Promise.all([
+      adminClient.from('users_profile').select('uid, email, role').eq('school_id', schoolId),
+      adminClient.from('school_members').select('uid, email, phone').eq('school_id', schoolId),
+    ]);
 
-    if (profileUidsToReset.length > 0) {
-      await adminClient
-        .from('users_profile')
-        .update({ school_id: '', role: 'Unassigned', employee_id: null })
-        .in('uid', profileUidsToReset)
-        .neq('role', 'Platform Super Admin');
+    const candidateUserMap = new Map<string, { email?: string; phone?: string }>();
+    for (const p of linkedProfiles || []) {
+      const uid = String(p.uid || '');
+      if (uid && !protectedUids.has(uid) && p.role !== 'Platform Super Admin') {
+        candidateUserMap.set(uid, { email: p.email ? String(p.email) : undefined });
+      }
+    }
+    for (const m of linkedMembers || []) {
+      const uid = String(m.uid || '');
+      if (uid && !protectedUids.has(uid)) {
+        const prev = candidateUserMap.get(uid) || {};
+        candidateUserMap.set(uid, {
+          email: prev.email || (m.email ? String(m.email) : undefined),
+          phone: prev.phone || (m.phone ? String(m.phone) : undefined),
+        });
+      }
     }
 
-    // Detach any other approved school_applications pointing to this deleted school
+    // Also wipe encrypted gateway secrets belonging to this school (exact scope_id or prefixed)
+    await safeSupabaseDelete(adminClient.from('gateway_secrets').delete().eq('scope_id', schoolId));
+    await safeSupabaseDelete(adminClient.from('gateway_secrets').delete().like('scope_id', `${schoolId}:%`));
+    await safeSupabaseDelete(adminClient.from('gateway_secrets').delete().like('scope_id', `school:${schoolId}%`));
+
+    // Delete linked school_applications and their public application_statuses rows
+    let deletedApplicationsCount = 0;
     const { data: linkedApps } = await adminClient
       .from('school_applications')
-      .select('id, reference_number, data')
+      .select('id, reference_number')
       .eq('approved_school_id', schoolId);
     if (linkedApps && linkedApps.length > 0) {
       for (const appRow of linkedApps) {
         if (excludeApplicationId && String(appRow.id) === excludeApplicationId) continue;
-        const appData =
-          appRow.data && typeof appRow.data === 'object'
-            ? (appRow.data as Record<string, unknown>)
-            : {};
-        await adminClient
-          .from('school_applications')
-          .update({
-            approved_school_id: null,
-            activation_invite_id: null,
-            data: {
-              ...appData,
-              approvedSchoolId: null,
-              activationInviteId: null,
-              deletedSchoolAt: new Date().toISOString(),
-            },
-          })
-          .eq('id', appRow.id);
         if (appRow.reference_number) {
-          await adminClient
-            .from('application_statuses')
-            .update({
-              review_notes: `School tenant ${schoolCode || schoolName} was deleted by the System Owner.`,
-            })
-            .eq('reference_number', appRow.reference_number);
+          await safeSupabaseDelete(
+            adminClient.from('application_statuses').delete().eq('reference_number', String(appRow.reference_number))
+          );
         }
+        await safeSupabaseDelete(adminClient.from('school_applications').delete().eq('id', String(appRow.id)));
+        await safeSupabaseDelete(adminClient.from('platform_activities').delete().eq('target_id', String(appRow.id)));
+        deletedApplicationsCount += 1;
       }
     }
 
-    // Delete the school (ON DELETE CASCADE removes all school-scoped records)
+    // Delete public_invite_meta rows linked to this school's portal_invites even if school_id isn't indexed
+    try {
+      const { data: schoolInvites } = await adminClient
+        .from('portal_invites')
+        .select('id')
+        .eq('school_id', schoolId);
+      const inviteIds = (schoolInvites || []).map((r) => String(r.id || '')).filter(Boolean);
+      if (inviteIds.length > 0) {
+        await safeSupabaseDelete(adminClient.from('public_invite_meta').delete().in('id', inviteIds));
+      }
+    } catch {
+      // Ignore
+    }
+
+    // Explicitly purge ALL 32 school-scoped tables (never rely solely on DB FK cascades)
+    for (const tbl of SCHOOL_SCOPED_PURGE_TABLES) {
+      await safeSupabaseDelete(adminClient.from(tbl).delete().eq('school_id', schoolId));
+    }
+
+    // Purge platform activity logs targeting this school
+    await safeSupabaseDelete(adminClient.from('platform_activities').delete().eq('target_id', schoolId));
+
+    // Delete the school row itself from Supabase
     const { error: delErr } = await adminClient.from('schools').delete().eq('id', schoolId);
     if (delErr) throw delErr;
 
-    await adminClient.from('platform_activities').insert({
-      id: genId('act'),
-      actor_uid: actorUid,
-      actor_email: actorEmail,
-      action: 'SCHOOL_DELETED',
-      target_type: 'school',
-      target_id: schoolId,
-      summary: `Permanently deleted school ${schoolName} (${schoolCode}) and its school-scoped records.`,
-    });
+    // Handle users previously linked to this school:
+    // If deleteExclusiveUsers=true and the user has NO other school membership, delete them completely (including Supabase Auth)
+    let deletedUsersCount = 0;
+    for (const [uid, info] of candidateUserMap.entries()) {
+      const { data: otherMemberships } = await adminClient
+        .from('school_members')
+        .select('school_id')
+        .eq('uid', uid)
+        .limit(1);
+      const otherSchoolId = otherMemberships?.[0]?.school_id ? String(otherMemberships[0].school_id) : '';
+
+      if (!otherSchoolId && deleteExclusiveUsers) {
+        await deleteUserCompletelyFromSupabase({
+          adminClient,
+          targetUid: uid,
+          targetEmail: info.email,
+          targetPhone: info.phone,
+        });
+        deletedUsersCount += 1;
+      } else {
+        await safeSupabaseDelete(
+          adminClient
+            .from('users_profile')
+            .update({
+              school_id: otherSchoolId || '',
+              ...(otherSchoolId ? {} : { role: 'Unassigned', employee_id: null }),
+            })
+            .eq('uid', uid)
+            .eq('school_id', schoolId)
+            .neq('role', 'Platform Super Admin')
+        );
+      }
+    }
+
+    // Delete any orphaned reference to the school on actor's profile (e.g. if Owner was viewing it)
+    if (protectedUids.has(actorUid)) {
+      await safeSupabaseDelete(
+        adminClient
+          .from('users_profile')
+          .update({ school_id: '' })
+          .eq('uid', actorUid)
+          .eq('school_id', schoolId)
+      );
+    }
+
+    void schoolName;
+    void schoolCode;
+
+    return { deletedUsersCount, deletedApplicationsCount };
   };
 
   // Platform Owner: Permanently Delete a School Registration Application (and optionally its linked school tenant)
@@ -6157,9 +6413,14 @@ export function registerSupabaseRoutes(
     }
     const { user, adminClient } = ctx;
     const applicationId = String(req.params.applicationId || '').trim();
-    const body = (req.body || {}) as { confirmText?: string; deleteLinkedSchool?: boolean };
+    const body = (req.body || {}) as {
+      confirmText?: string;
+      deleteLinkedSchool?: boolean;
+      deleteExclusiveUsers?: boolean;
+    };
     const confirmText = String(body.confirmText || req.query.confirm || '').trim();
     const deleteLinkedSchool = Boolean(body.deleteLinkedSchool);
+    const deleteExclusiveUsers = body.deleteExclusiveUsers !== false;
 
     if (!applicationId) {
       return res.status(400).json({ error: 'applicationId is required.' });
@@ -6211,9 +6472,9 @@ export function registerSupabaseRoutes(
       }
 
       let deletedSchoolId: string | null = null;
-      let deletedSchoolName: string | null = null;
+      let deletedUsersCount = 0;
       if (deleteLinkedSchool && linkedSchoolRow) {
-        await deleteSchoolTenantCascade({
+        const cascadeRes = await deleteSchoolTenantCascade({
           adminClient,
           actorUid: user.id,
           actorEmail: user.email || getPlatformOwnerEmail(),
@@ -6221,31 +6482,21 @@ export function registerSupabaseRoutes(
           schoolName: linkedSchoolRow.name,
           schoolCode: linkedSchoolRow.school_code,
           excludeApplicationId: applicationId,
+          deleteExclusiveUsers,
         });
         deletedSchoolId = linkedSchoolRow.id;
-        deletedSchoolName = linkedSchoolRow.name;
+        deletedUsersCount = cascadeRes.deletedUsersCount;
       }
 
       if (refNum) {
-        await adminClient.from('application_statuses').delete().eq('reference_number', refNum);
+        await safeSupabaseDelete(adminClient.from('application_statuses').delete().eq('reference_number', refNum));
       }
+      await safeSupabaseDelete(adminClient.from('platform_activities').delete().eq('target_id', applicationId));
       const { error: delAppErr } = await adminClient
         .from('school_applications')
         .delete()
         .eq('id', applicationId);
       if (delAppErr) throw delAppErr;
-
-      await adminClient.from('platform_activities').insert({
-        id: genId('act'),
-        actor_uid: user.id,
-        actor_email: user.email || getPlatformOwnerEmail(),
-        action: 'SCHOOL_APPLICATION_DELETED',
-        target_type: 'schoolApplication',
-        target_id: applicationId,
-        summary: `Deleted school registration request ${schoolName} (${refNum})${
-          deletedSchoolId ? ` and its linked school tenant (${deletedSchoolName})` : ''
-        }.`,
-      });
 
       return res.json({
         ok: true,
@@ -6253,6 +6504,7 @@ export function registerSupabaseRoutes(
         deletedSchoolName: schoolName,
         deletedReferenceNumber: refNum,
         deletedLinkedSchoolId: deletedSchoolId,
+        deletedUsersCount,
       });
     } catch (err) {
       return res.status(500).json({
@@ -6261,7 +6513,7 @@ export function registerSupabaseRoutes(
     }
   });
 
-  // Platform Owner: Permanently Delete a School Tenant (and cascade school-scoped records)
+  // Platform Owner: Permanently Delete a School Tenant (and cascade ALL Supabase records + exclusive users)
   app.delete('/api/admin/schools/:schoolId', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
@@ -6270,11 +6522,9 @@ export function registerSupabaseRoutes(
     }
     const { user, adminClient } = ctx;
     const schoolId = String(req.params.schoolId || '').trim();
-    const confirmText = String(
-      (req.body as { confirmText?: string } | undefined)?.confirmText ||
-        req.query.confirm ||
-        ''
-    ).trim();
+    const body = (req.body || {}) as { confirmText?: string; deleteExclusiveUsers?: boolean };
+    const confirmText = String(body.confirmText || req.query.confirm || '').trim();
+    const deleteExclusiveUsers = body.deleteExclusiveUsers !== false;
 
     if (!schoolId) {
       return res.status(400).json({ error: 'schoolId is required.' });
@@ -6304,19 +6554,22 @@ export function registerSupabaseRoutes(
         });
       }
 
-      await deleteSchoolTenantCascade({
+      const cascadeRes = await deleteSchoolTenantCascade({
         adminClient,
         actorUid: user.id,
         actorEmail: user.email || getPlatformOwnerEmail(),
         schoolId,
         schoolName,
         schoolCode,
+        deleteExclusiveUsers,
       });
 
       return res.json({
         ok: true,
         deletedSchoolId: schoolId,
         deletedSchoolName: schoolName,
+        deletedUsersCount: cascadeRes.deletedUsersCount,
+        deletedApplicationsCount: cascadeRes.deletedApplicationsCount,
       });
     } catch (err) {
       return res.status(500).json({
@@ -6351,6 +6604,60 @@ export function registerSupabaseRoutes(
     const { error } = await ctx.adminClient.from('users_profile').update({ status }).eq('uid', uid);
     if (error) return res.status(500).json({ error: error.message });
     return res.json({ ok: true });
+  });
+
+  // Platform Owner: Permanently Delete a User from System + Supabase Database + Auth
+  app.delete('/api/admin/users/:uid', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_users')) {
+      return res.status(403).json({ error: 'Permission required: Manage Platform Users.' });
+    }
+    const targetUid = String(req.params.uid || '').trim();
+    if (!targetUid) {
+      return res.status(400).json({ error: 'uid is required.' });
+    }
+    if (targetUid === ctx.user.id) {
+      return res.status(400).json({ error: 'You cannot delete your own account.' });
+    }
+    const { data: ownerRow } = await ctx.adminClient
+      .from('platform_admins')
+      .select('user_id')
+      .eq('user_id', targetUid)
+      .maybeSingle();
+    if (ownerRow) {
+      return res.status(403).json({ error: 'The System Owner account cannot be deleted.' });
+    }
+
+    try {
+      const { data: prof } = await ctx.adminClient
+        .from('users_profile')
+        .select('uid, email, display_name')
+        .eq('uid', targetUid)
+        .maybeSingle();
+      const targetEmail = String(prof?.email || req.body?.email || '').trim().toLowerCase();
+
+      if (targetEmail && targetEmail === getPlatformOwnerEmail()) {
+        return res.status(403).json({ error: 'The System Owner account cannot be deleted.' });
+      }
+
+      const result = await deleteUserCompletelyFromSupabase({
+        adminClient: ctx.adminClient,
+        targetUid,
+        targetEmail,
+      });
+
+      return res.json({
+        ok: true,
+        deletedUid: targetUid,
+        deletedEmail: targetEmail,
+        deletedAuthUser: result.deletedAuthUser,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to permanently delete user.',
+      });
+    }
   });
 
   // Platform Console: Aggregate counts across all schools
@@ -15152,7 +15459,7 @@ export function registerSupabaseRoutes(
     }
   });
 
-  // Remove a platform team member and revoke platform console access immediately (Owner ONLY)
+  // Remove a platform team member and optionally permanently delete their account from Supabase + Auth (Owner ONLY)
   app.delete('/api/admin/team/:userId', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
@@ -15162,6 +15469,13 @@ export function registerSupabaseRoutes(
 
     const userId = String(req.params.userId || '').trim();
     if (!userId) return res.status(400).json({ error: 'userId is required.' });
+    if (userId === ctx.user.id) {
+      return res.status(400).json({ error: 'You cannot remove your own Owner account.' });
+    }
+
+    const deleteAccount =
+      req.query.deleteAccount === 'true' ||
+      Boolean((req.body as { deleteAccount?: boolean } | undefined)?.deleteAccount);
 
     try {
       const members = await readPlatformTeamMembers(ctx.adminClient);
@@ -15171,22 +15485,27 @@ export function registerSupabaseRoutes(
       const nextMembers = members.filter((m) => m.userId !== userId);
       await writePlatformTeamMembers(ctx.adminClient, nextMembers, ctx.user.email || 'owner');
 
-      await ctx.adminClient
-        .from('users_profile')
-        .update({ role: 'Unassigned', school_id: '', status: 'suspended' })
-        .eq('uid', userId);
+      const { data: ownerRow } = await ctx.adminClient
+        .from('platform_admins')
+        .select('user_id')
+        .eq('user_id', userId)
+        .maybeSingle();
 
-      await ctx.adminClient.from('platform_activities').insert({
-        id: genId('act'),
-        actor_uid: ctx.user.id,
-        actor_email: ctx.user.email || '',
-        action: 'PLATFORM_TEAM_MEMBER_REMOVED',
-        target_type: 'platform_team',
-        target_id: userId,
-        summary: `Removed ${removed.fullName} (${removed.email}, ${removed.role}) from platform team.`,
-      });
+      if (deleteAccount && !ownerRow) {
+        await deleteUserCompletelyFromSupabase({
+          adminClient: ctx.adminClient,
+          targetUid: userId,
+          targetEmail: removed.email,
+          targetPhone: removed.phone,
+        });
+      } else {
+        await ctx.adminClient
+          .from('users_profile')
+          .update({ role: 'Unassigned', school_id: '', status: 'suspended' })
+          .eq('uid', userId);
+      }
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, deletedAccount: deleteAccount && !ownerRow });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove team member.' });
     }
@@ -15361,6 +15680,77 @@ export function registerSupabaseRoutes(
       return res.json({ ok: true });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update support ticket.' });
+    }
+  });
+
+  // Permission-checked permanent Patronage Lead delete
+  app.delete('/api/admin/leads/:leadId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_leads')) {
+      return res.status(403).json({ error: 'Permission required: Patronage Leads.' });
+    }
+    const leadId = String(req.params.leadId || '').trim();
+    if (!leadId) return res.status(400).json({ error: 'leadId is required.' });
+    try {
+      await safeSupabaseDelete(ctx.adminClient.from('platform_activities').delete().eq('target_id', leadId));
+      const { error } = await ctx.adminClient.from('patronage_leads').delete().eq('id', leadId);
+      if (error) throw error;
+      return res.json({ ok: true, deletedLeadId: leadId });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete patronage inquiry.' });
+    }
+  });
+
+  // Permission-checked permanent Support Ticket delete
+  app.delete('/api/admin/tickets/:ticketId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_tickets')) {
+      return res.status(403).json({ error: 'Permission required: Support Tickets.' });
+    }
+    const ticketId = String(req.params.ticketId || '').trim();
+    if (!ticketId) return res.status(400).json({ error: 'ticketId is required.' });
+    try {
+      await safeSupabaseDelete(ctx.adminClient.from('platform_activities').delete().eq('target_id', ticketId));
+      const { error } = await ctx.adminClient.from('support_tickets').delete().eq('id', ticketId);
+      if (error) throw error;
+      return res.json({ ok: true, deletedTicketId: ticketId });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete support ticket.' });
+    }
+  });
+
+  // Owner-only permanent Platform Activity delete (single entry or clear all)
+  app.delete('/api/admin/activities/:activityId', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin && !hasPlatformPermission(ctx, 'view_activities')) {
+      return res.status(403).json({ error: 'Permission required to delete activity logs.' });
+    }
+    const activityId = String(req.params.activityId || '').trim();
+    if (!activityId) return res.status(400).json({ error: 'activityId is required.' });
+    try {
+      const { error } = await ctx.adminClient.from('platform_activities').delete().eq('id', activityId);
+      if (error) throw error;
+      return res.json({ ok: true, deletedActivityId: activityId });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete activity log.' });
+    }
+  });
+
+  app.delete('/api/admin/activities', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!ctx.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Only the System Owner can clear all activity logs.' });
+    }
+    try {
+      const { error } = await ctx.adminClient.from('platform_activities').delete().neq('id', '');
+      if (error) throw error;
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clear activity logs.' });
     }
   });
 

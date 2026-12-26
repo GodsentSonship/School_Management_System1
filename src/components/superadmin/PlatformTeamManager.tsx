@@ -88,6 +88,7 @@ export const PlatformTeamManager: React.FC<PlatformTeamManagerProps> = ({
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<PlatformTeamMember | null>(null);
+  const [deleteAccountAlso, setDeleteAccountAlso] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -244,11 +245,14 @@ export const PlatformTeamManager: React.FC<PlatformTeamManagerProps> = ({
     setDeleting(true);
     setError('');
     try {
-      await removePlatformTeamMember(deleteTarget.userId);
-      const msg = `Removed ${deleteTarget.fullName} from your platform team.`;
+      await removePlatformTeamMember(deleteTarget.userId, deleteAccountAlso);
+      const msg = deleteAccountAlso
+        ? `Permanently deleted ${deleteTarget.fullName} from the platform team and Supabase database.`
+        : `Removed ${deleteTarget.fullName} from your platform team.`;
       setNotice(msg);
       onNotice?.(msg);
       setDeleteTarget(null);
+      setDeleteAccountAlso(true);
       await loadMembers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to remove team member.');
@@ -689,13 +693,27 @@ export const PlatformTeamManager: React.FC<PlatformTeamManagerProps> = ({
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               Remove <strong>{deleteTarget.fullName}</strong> ({deleteTarget.email}) from the <strong>{deleteTarget.role}</strong> role? They will no longer be able to sign in to the platform console.
             </p>
+            <label className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50/80 p-3 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={deleteAccountAlso}
+                onChange={(e) => setDeleteAccountAlso(e.target.checked)}
+              />
+              <span>
+                Also permanently delete their user profile, memberships, activity entries, and Supabase Auth login.
+              </span>
+            </label>
             <div className="flex items-center justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteAccountAlso(true);
+                }}
               >
                 Cancel
               </Button>
@@ -706,7 +724,7 @@ export const PlatformTeamManager: React.FC<PlatformTeamManagerProps> = ({
                 disabled={deleting}
                 onClick={handleConfirmDelete}
               >
-                {deleting ? 'Removing...' : 'Remove Access'}
+                {deleting ? 'Deleting...' : deleteAccountAlso ? 'Permanently Delete' : 'Remove Access'}
               </Button>
             </div>
           </div>
