@@ -95,7 +95,7 @@ export const ReactivateSubscriptionModal: React.FC<ReactivateSubscriptionModalPr
             </div>
             <p className="leading-relaxed">
               Your request to reactivate <strong>{info?.schoolName || 'your school'}</strong> has
-              been received by the EDUGAP Platform Owner. Once your plan is renewed, you will be
+              been received by the CEO of EduGap. Once your plan is renewed, you will be
               able to log back in right away.
             </p>
             <div className="font-mono text-[11px] text-emerald-800 dark:text-emerald-300">
@@ -115,7 +115,7 @@ export const ReactivateSubscriptionModal: React.FC<ReactivateSubscriptionModalPr
             <div className="leading-relaxed">
               <strong>Your subscription is expired</strong>
               {formattedExpiry ? ` (expired ${formattedExpiry})` : ''}. Submit this request so
-              the Platform Owner can renew and reactivate your school account.
+              the CEO of EduGap can renew and reactivate your school account.
             </div>
           </div>
 

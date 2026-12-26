@@ -308,7 +308,7 @@ export const LandingPageEditor: React.FC<LandingPageEditorProps> = ({
               />
             </div>
             <div className="space-y-1">
-              <label className="font-semibold text-slate-700 dark:text-slate-200">WhatsApp Owner Button Label</label>
+              <label className="font-semibold text-slate-700 dark:text-slate-200">Chat CEO of EduGap Button Label</label>
               <Input
                 value={draft.heroWhatsAppButtonLabel}
                 onChange={(e) => setField('heroWhatsAppButtonLabel', e.target.value)}

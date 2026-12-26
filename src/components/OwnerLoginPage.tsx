@@ -310,7 +310,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
           password,
           options: {
             emailRedirectTo: ownerRedirectUrl,
-            data: { displayName: 'Platform Owner' },
+            data: { displayName: 'CEO of EduGap' },
           },
         });
         if (signUpErr) throw signUpErr;
@@ -417,11 +417,11 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
             </div>
             <div>
               <h1 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-                Platform Owner &amp; Team Sign-In
+                CEO of EduGap &amp; Team Sign-In
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Protected administration portal for the System Owner and authorized EDUGAP team members (System Administrator, Sales Manager, Technical Support). Requires verified credentials
-                {statusInfo?.ownerAccessCodeRequired ? ', your access passcode (for owner)' : ''}, and two-factor verification if enabled.
+                Protected administration portal for the CEO of EduGap and authorized EDUGAP team members (System Administrator, Sales Manager, Technical Support). Requires verified credentials
+                {statusInfo?.ownerAccessCodeRequired ? ', your access passcode (for CEO)' : ''}, and two-factor verification if enabled.
               </p>
             </div>
           </div>
@@ -484,7 +484,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                     Two-Factor Verification Required
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Open your Authenticator App and enter the current 6-digit security code for your EDUGAP Owner account.
+                    Open your Authenticator App and enter the current 6-digit security code for your CEO of EduGap account.
                   </p>
                 </div>
               </div>
@@ -706,7 +706,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({
                   {mode === 'init_owner' ? (
                     <>
                       <UserPlus className="h-4 w-4" />
-                      {busy ? 'Creating Owner Account...' : 'Create Platform Owner Account'}
+                      {busy ? 'Creating CEO Account...' : 'Create CEO of EduGap Account'}
                     </>
                   ) : (
                     <>

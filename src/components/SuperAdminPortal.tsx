@@ -449,7 +449,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const res = await suspendOrReactivateSchool({
       school,
       suspend: nextStatus === 'suspended',
-      reason: nextStatus === 'suspended' ? 'Suspended by Platform Owner' : undefined,
+      reason: nextStatus === 'suspended' ? 'Suspended by CEO of EduGap' : undefined,
       extendDays: nextStatus === 'active' && expired ? 30 : undefined,
       actorUid,
       actorEmail,
@@ -704,7 +704,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       const res = await updateSchoolApplicationStatus({
         application: app,
         status,
-        reason: reviewActionNote.trim() || `Marked as ${status} by Platform Owner`,
+        reason: reviewActionNote.trim() || `Marked as ${status} by CEO of EduGap`,
         actorUid,
         actorEmail,
       });
@@ -743,7 +743,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         defaultTrialDays: trialDays,
       });
       await onRefreshConfig();
-      setStatusMessage('System owner custom pricing (per-student rates, module fees, and packages) saved.');
+      setStatusMessage('CEO of EduGap custom pricing (per-student rates, module fees, and packages) saved.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Unable to save pricing rules.');
     }
@@ -831,7 +831,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       const okMsg =
         clearFields.length > 0
           ? 'Cleared selected platform gateway credential(s) from encrypted store.'
-          : 'Saved encrypted Platform Owner SMS API Key and billing gateway credentials.';
+          : 'Saved encrypted CEO of EduGap SMS API Key and billing gateway credentials.';
       setGwSaveAlert({ ok: true, text: okMsg });
       setStatusMessage(okMsg);
       await loadData();
@@ -881,7 +881,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     try {
       const { data, error } = await supabase.auth.mfa.enroll({
         factorType: 'totp',
-        friendlyName: 'EDUGAP Owner Authenticator',
+        friendlyName: 'CEO of EduGap Authenticator',
       });
       if (error || !data) {
         throw error || new Error('Unable to start authenticator enrollment.');
@@ -1513,10 +1513,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-emerald-200">
                 <span>G’GAP Business Enterprise</span>
                 <span aria-hidden="true">·</span>
-                <span>{isPlatformOwner ? 'System Owner Home' : platformRole}</span>
+                <span>{isPlatformOwner ? 'CEO of EduGap Home' : platformRole}</span>
               </div>
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {isPlatformOwner ? 'System Owner Control Center' : `Platform Console — ${platformRole}`}
+                {isPlatformOwner ? 'CEO of EduGap Control Center' : `Platform Console — ${platformRole}`}
               </h1>
               <p className="text-xs sm:text-sm text-blue-100/90 max-w-2xl">
                 Approve new schools, monitor students and staff, manage payments &amp; SMS, and keep every school running smoothly.
@@ -2361,7 +2361,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           <Card className="p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-base font-semibold">System Owner Pricing Rules (Per Student &amp; Per Feature)</h2>
+                <h2 className="text-base font-semibold">CEO of EduGap Pricing Rules (Per Student &amp; Per Feature)</h2>
                 <p className="text-xs text-slate-500">
                   Set your own pricing per enrolled student and per module/capability requested by each school. Changes apply immediately to public quotes and new signups.
                 </p>
@@ -2853,7 +2853,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
-                  System Owner Contact Icons
+                  CEO of EduGap Contact Icons
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
                   Configure your direct <strong>Call</strong>, <strong>WhatsApp</strong>, <strong>Gmail</strong>, and <strong>Google Maps</strong> links. Tapping any icon on the Main Website opens that app right on the visitor&apos;s device with your details preloaded.
@@ -2872,7 +2872,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <div>
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
                     <WhatsAppIcon className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Owner WhatsApp Number</span>
+                    <span>CEO of EduGap WhatsApp Number</span>
                   </label>
                   <Input
                     placeholder="e.g. +233 24 123 4567 or 024 123 4567"
@@ -3073,7 +3073,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               {ownerPreviewHref ? (
                 <WhatsAppButton
                   href={ownerPreviewHref}
-                  label="WhatsApp System Owner"
+                  label="Chat CEO of EduGap"
                   size="sm"
                 />
               ) : (
@@ -3491,7 +3491,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div>
                 <h3 className="text-base font-semibold">Platform Billing Gateways (For SMS Package Top-Ups)</h3>
                 <p className="text-xs text-slate-500">
-                  Payments made by schools when buying SMS top-up packages settle directly to these Platform Owner merchant credentials (separate from school student fee accounts).
+                  Payments made by schools when buying SMS top-up packages settle directly to these CEO of EduGap merchant credentials (separate from school student fee accounts).
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3636,11 +3636,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           <Card className="lg:col-span-5 p-6 space-y-4">
             <h2 className="text-base font-semibold flex items-center gap-2">
               <Shield className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-              Platform Owner Access &amp; Supabase Checklist
+              CEO of EduGap Access &amp; Supabase Checklist
             </h2>
             <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
               <p>
-                Use this protected URL whenever you want to sign straight into the Platform Owner portal:
+                Use this protected URL whenever you want to sign straight into the CEO of EduGap portal:
               </p>
               <div className="flex items-center gap-2">
                 <Input
@@ -4338,7 +4338,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <code className="font-mono">{deleteModalSchool.schoolCode}</code>) permanently removes
                 its tenant workspace, memberships, invites, students, staff, classes, invoices, payments, marks,
                 SMS logs, linked registration requests, tracking records, and activity logs from Supabase.
-                Other schools and your System Owner account are not affected.
+                Other schools and your CEO of EduGap account are not affected.
               </p>
             </div>
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 cursor-pointer">
@@ -4413,7 +4413,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           setDeleteAppError('');
         }}
         title={`Delete School Request · ${deleteModalApp?.schoolName || ''}`}
-        subtitle="Permanent action — removes this school registration request from the System Owner queue"
+        subtitle="Permanent action — removes this school registration request from the CEO of EduGap queue"
         maxWidth="max-w-md"
       >
         {deleteModalApp &&

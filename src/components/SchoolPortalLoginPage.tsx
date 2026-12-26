@@ -329,7 +329,7 @@ export const SchoolPortalLoginPage: React.FC<SchoolPortalLoginPageProps> = ({
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
                   <span>
-                    This school portal is currently pending approval or temporarily suspended. Contact the Platform Owner for assistance.
+                    This school portal is currently pending approval or temporarily suspended. Contact the CEO of EduGap for assistance.
                   </span>
                 </div>
               )}

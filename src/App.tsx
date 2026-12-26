@@ -758,7 +758,7 @@ export default function App() {
     const session = await hydrateUserSession(sbUser);
     if (!session.isSuper) {
       setAuthModalError(
-        `Signed in as ${sbUser.email}, which is not the Application Owner account. Click "Switch Account" to sign in as Owner, or paste your Email/SMS portal link above.`
+        `Signed in as ${sbUser.email}, which is not the CEO of EduGap account. Click "Switch Account" to sign in as CEO of EduGap, or paste your Email/SMS portal link above.`
       );
       return;
     }
@@ -776,10 +776,10 @@ export default function App() {
       }
       setAuthModalError(
         errObj?.status === 403
-          ? 'Platform Owner verification requires signing in through the protected Owner Portal.'
+          ? 'CEO of EduGap verification requires signing in through the protected CEO Portal.'
           : verifyErr instanceof Error
             ? verifyErr.message
-            : 'Platform Owner verification failed.'
+            : 'CEO of EduGap verification failed.'
       );
       return;
     }
@@ -858,7 +858,7 @@ export default function App() {
           if (!gate.allowed) {
             setAuthModalError(
               gate.error ||
-                'An application owner already exists. Creating another owner account is permanently disabled.'
+                'A CEO of EduGap account already exists. Creating another CEO account is permanently disabled.'
             );
             return;
           }
@@ -1739,7 +1739,7 @@ export default function App() {
                 </p>
               ) : activeSchool.approved !== true ? (
                 <p>
-                  This school application is pending verification and activation by the EDUGAP Platform Owner. Once
+                  This school application is pending verification and activation by the CEO of EduGap. Once
                   approved, your School Administrator will receive the activation link via email/SMS.
                 </p>
               ) : isSchoolExpired ? (
@@ -1761,7 +1761,7 @@ export default function App() {
                     <AlertTriangle className="h-4 w-4" /> Workspace Access Temporarily Suspended
                   </p>
                   <p>
-                    Reason: {activeSchool.statusReason || 'Subscription or administrative suspension by Platform Owner.'}
+                    Reason: {activeSchool.statusReason || 'Subscription or administrative suspension by CEO of EduGap.'}
                   </p>
                 </>
               )}

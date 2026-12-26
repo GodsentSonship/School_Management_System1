@@ -198,10 +198,20 @@ export function resolveSchoolWhatsAppHref(
   if (!school) return '';
   return (
     buildWhatsAppHref(school.schoolWhatsAppUrl, defaultMessage) ||
-    buildWhatsAppHref(school.parentWhatsAppUrl, defaultMessage) ||
     buildWhatsAppHref(school.schoolWhatsAppPhone, defaultMessage) ||
-    buildWhatsAppHref(school.parentSupportPhone, defaultMessage)
+    buildWhatsAppHref(school.parentSupportPhone, defaultMessage) ||
+    buildWhatsAppHref(school.parentWhatsAppUrl, defaultMessage)
   );
+}
+
+export function resolveSchoolParentGroupHref(school?: Partial<School> | null): string {
+  if (!school) return '';
+  return buildWhatsAppHref(school.parentWhatsAppGroupUrl || school.parentWhatsAppUrl);
+}
+
+export function resolveSchoolStaffGroupHref(school?: Partial<School> | null): string {
+  if (!school) return '';
+  return buildWhatsAppHref(school.staffWhatsAppGroupUrl);
 }
 
 export const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (

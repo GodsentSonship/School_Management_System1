@@ -95,9 +95,9 @@ const ROLE_CARDS: {
 }[] = [
   {
     role: 'Owner',
-    title: 'Sign in as Owner',
-    desc: 'Platform Owner console for school approvals, pricing, SMS keys & tenant oversight.',
-    inactiveNote: 'Use Owner portal login without an invite link',
+    title: 'CEO of EduGap',
+    desc: 'CEO of EduGap console for school approvals, pricing, SMS keys & tenant oversight.',
+    inactiveNote: 'Use CEO portal login without an invite link',
     icon: Crown,
   },
   {
@@ -528,7 +528,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
           ? 'First read and accept the Security, Acknowledgement & Agreement Note, then verify your phone with an SMS OTP code before registering your school.'
           : hasValidInvite
             ? `Personal link verified for ${inviteMeta?.role || selectedRole} access.`
-            : 'Sign in as the Application Owner, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
+            : 'Sign in as the CEO of EduGap, or paste your personal Email/SMS link for School Admin, Teacher, or Parent access.'
       }
       maxWidth="max-w-2xl"
       compact
@@ -782,7 +782,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {registrationMode
                   ? 'Account Credentials (For School Registration)'
-                  : `3. Account Credentials (${hasValidInvite ? `${inviteMeta?.role || selectedRole} Link` : 'Application Owner'})`}
+                  : `3. Account Credentials (${hasValidInvite ? `${inviteMeta?.role || selectedRole} Link` : 'CEO of EduGap'})`}
               </span>
               <div className="flex items-center gap-3 text-xs">
                 <button
@@ -1057,7 +1057,7 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
                       ? 'Enter your Email and the Temporary Password sent via SMS/Email (or your existing password) to sign in and activate your portal immediately. Switch to "Create Account" only if no password was provided.'
                       : 'Read and accept the Privacy Policy, create your portal password, and confirm your email address.'
                     : !hasValidInvite && ownerAccountExists
-                      ? 'Single-owner protection is active. Only the registered Application Owner can sign in directly; all school portals require a personal Email/SMS link.'
+                      ? 'Single-CEO protection is active. Only the registered CEO of EduGap can sign in directly; all school portals require a personal Email/SMS link.'
                       : 'Verified portal sign-in with strict school and role isolation.'}
               </p>
             )}

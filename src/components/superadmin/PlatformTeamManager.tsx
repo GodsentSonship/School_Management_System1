@@ -349,7 +349,7 @@ export const PlatformTeamManager: React.FC<PlatformTeamManagerProps> = ({
                 Authorized Platform Team ({activeCount} Active · {members.length} Total)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Gateway API keys, Data Migration, and Team Management stay strictly reserved for the System Owner.
+                Gateway API keys, Data Migration, and Team Management stay strictly reserved for the CEO of EduGap.
               </p>
             </div>
           </div>

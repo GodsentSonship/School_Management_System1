@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -49,17 +49,20 @@ interface PopulateClassesSubjectsModalProps {
   actorEmail: string;
   onSchoolUpdated?: (school: School) => void;
   onGoToDepartments?: () => void;
+  onGoToClasses?: () => void;
 }
 
 interface PopulateSummary {
   trackTitle: string;
   classesCreated: number;
   classesSkipped: number;
+  classesUpdated: number;
   subjectsCreated: number;
   subjectsLinked: number;
   subjectsSkipped: number;
   departmentsCount: number;
   headsAssigned: number;
+  warnings: string[];
 }
 
 const TRACK_ICONS: Record<EducationTrackId, React.ReactNode> = {
@@ -72,6 +75,17 @@ const TRACK_ICONS: Record<EducationTrackId, React.ReactNode> = {
   tvet: <Wrench className="h-5 w-5" />,
 };
 
+async function runInChunks<T>(
+  items: T[],
+  chunkSize: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    await Promise.all(chunk.map(worker));
+  }
+}
+
 export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModalProps> = ({
   open,
   onClose,
@@ -83,6 +97,7 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
   actorEmail,
   onSchoolUpdated,
   onGoToDepartments,
+  onGoToClasses,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [selectedTrackId, setSelectedTrackId] = useState<EducationTrackId>(() =>
@@ -99,6 +114,7 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
   const [progressText, setProgressText] = useState('');
   const [error, setError] = useState('');
   const [summary, setSummary] = useState<PopulateSummary | null>(null);
+  const wasOpenRef = useRef(false);
 
   const activeEmployees = useMemo(() => {
     const active = employees.filter((e) => e.status !== 'terminated');
@@ -115,9 +131,17 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
     [selectedTrackId]
   );
 
-  // Reset modal state each time it opens
+  // Reset modal state ONLY when transitioning from closed -> open.
+  // Otherwise Supabase live updates (existingClasses.length / academicDepartments)
+  // while populating would reset step back to 1 and wipe the summary screen.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const suggested = getSuggestedTrackForSchoolType(school.schoolType);
     const tpl = EDUCATION_TRACK_TEMPLATES.find((t) => t.id === suggested) || EDUCATION_TRACK_TEMPLATES[0];
     setStep(1);
@@ -132,7 +156,6 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
     setProgressText('');
     setSummary(null);
 
-    // Pre-fill any already assigned heads by department name
     const existingHeads: Record<string, string> = {};
     (school.academicDepartments || []).forEach((d) => {
       const matched = tpl.groups.find((g) => g.name.toLowerCase() === d.name.trim().toLowerCase());
@@ -232,40 +255,83 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
     setError('');
     setProgressText('Preparing classes, subjects, and departments...');
 
+    const warnings: string[] = [];
+
     try {
       const existingClassByName = new Map<string, ClassRoom>();
       existingClasses.forEach((c) => {
         existingClassByName.set(c.name.trim().toLowerCase(), c);
       });
 
-      const existingSubjectByKey = new Map<string, { id: string; classIds: Set<string>; isNew?: boolean }>();
+      // Match existing subjects by exact code first, OR by department+name.
+      // Never match solely by name across departments, because LP-ENG, UP-ENG,
+      // JHS-ENG (all named "English Language") and SHS electives must stay distinct.
+      const existingSubjectByCode = new Map<string, { id: string; department: string; classIds: Set<string> }>();
+      const existingSubjectByDeptName = new Map<string, { id: string; department: string; classIds: Set<string> }>();
       existingSubjects.forEach((s) => {
-        const entry = { id: s.id, classIds: new Set(s.classIds || []) };
-        existingSubjectByKey.set(`code:${s.code.trim().toUpperCase()}`, entry);
-        existingSubjectByKey.set(`name:${s.name.trim().toLowerCase()}`, entry);
+        const entry = {
+          id: s.id,
+          department: (s.department || '').trim(),
+          classIds: new Set((s.classIds || []).filter(Boolean)),
+        };
+        const codeKey = (s.code || '').trim().toUpperCase();
+        if (codeKey) existingSubjectByCode.set(codeKey, entry);
+        const deptNameKey = `${(s.department || '').trim().toLowerCase()}::${(s.name || '').trim().toLowerCase()}`;
+        if (s.name) existingSubjectByDeptName.set(deptNameKey, entry);
       });
 
       let classesCreated = 0;
       let classesSkipped = 0;
+      let classesUpdated = 0;
       let subjectsCreated = 0;
       let subjectsLinked = 0;
       let subjectsSkipped = 0;
 
       const createdClassIdsByGroup = new Map<string, string[]>();
 
-      // 1. Create classes for each selected group
+      // 1. Collect classes to create or backfill department on existing classes
+      const classTasks: {
+        group: TemplateGroupDef;
+        clsDef: TemplateGroupDef['classes'][number];
+        key: string;
+        existing?: ClassRoom;
+      }[] = [];
+
       for (const group of selectedGroups) {
-        const groupClassIds: string[] = [];
+        createdClassIdsByGroup.set(group.id, []);
         for (const clsDef of group.classes) {
           if (deselectedClassKeys.has(`${group.id}::${clsDef.name}`)) continue;
           const key = clsDef.name.trim().toLowerCase();
           const existing = existingClassByName.get(key);
-          if (existing) {
-            groupClassIds.push(existing.id);
+          classTasks.push({ group, clsDef, key, existing });
+        }
+      }
+
+      let processedClasses = 0;
+      const totalClasses = classTasks.length;
+
+      await runInChunks(classTasks, 5, async (task) => {
+        const { group, clsDef, key, existing } = task;
+        if (existing) {
+          createdClassIdsByGroup.get(group.id)?.push(existing.id);
+          if (!existing.department || !existing.department.trim()) {
+            try {
+              await updateTenantRecord(school.id, 'classes', existing.id, {
+                department: group.name,
+              });
+              classesUpdated += 1;
+            } catch (err) {
+              warnings.push(`Could not update department on ${existing.name}: ${err instanceof Error ? err.message : 'Unknown error'}`);
+              classesSkipped += 1;
+            }
+          } else {
             classesSkipped += 1;
-            continue;
           }
-          setProgressText(`Creating class: ${clsDef.name}...`);
+          processedClasses += 1;
+          return;
+        }
+
+        try {
           const newId = await createTenantRecord(school.id, 'classes', {
             name: clsDef.name,
             department: group.name,
@@ -273,7 +339,7 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
             arms: defaultArms,
             capacity: clsDef.capacity,
           });
-          groupClassIds.push(newId);
+          createdClassIdsByGroup.get(group.id)?.push(newId);
           existingClassByName.set(key, {
             id: newId,
             schoolId: school.id,
@@ -284,11 +350,15 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
             capacity: clsDef.capacity,
           });
           classesCreated += 1;
+        } catch (err) {
+          warnings.push(`Could not create class ${clsDef.name}: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        } finally {
+          processedClasses += 1;
+          setProgressText(`Setting up classes (${processedClasses}/${totalClasses})...`);
         }
-        createdClassIdsByGroup.set(group.id, groupClassIds);
-      }
+      });
 
-      // 2. Create or link subjects across selected groups (deduplicated by code/name)
+      // 2. Build subject plan deduplicated strictly by code (keeping LP-ENG, UP-ENG, JHS-ENG distinct)
       const subjectPlan = new Map<
         string,
         {
@@ -320,40 +390,55 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
         }
       }
 
-      for (const [, sub] of subjectPlan) {
+      const subjectList = Array.from(subjectPlan.values());
+      let processedSubjects = 0;
+
+      await runInChunks(subjectList, 6, async (sub) => {
         const targetClassIds = Array.from(sub.classIds);
+        const deptNameKey = `${sub.department.trim().toLowerCase()}::${sub.name.trim().toLowerCase()}`;
         const existingEntry =
-          existingSubjectByKey.get(`code:${sub.code}`) ||
-          existingSubjectByKey.get(`name:${sub.name.trim().toLowerCase()}`);
+          existingSubjectByCode.get(sub.code) ||
+          existingSubjectByDeptName.get(deptNameKey);
 
-        if (existingEntry) {
-          const prevSize = existingEntry.classIds.size;
-          targetClassIds.forEach((cid) => existingEntry.classIds.add(cid));
-          if (existingEntry.classIds.size > prevSize) {
-            setProgressText(`Linking subject: ${sub.name}...`);
-            await updateTenantRecord(school.id, 'subjects', existingEntry.id, {
-              classIds: Array.from(existingEntry.classIds),
-            });
-            subjectsLinked += 1;
+        try {
+          if (existingEntry) {
+            const prevSize = existingEntry.classIds.size;
+            targetClassIds.forEach((cid) => existingEntry.classIds.add(cid));
+            const needsDeptBackfill = !existingEntry.department;
+            if (existingEntry.classIds.size > prevSize || needsDeptBackfill) {
+              await updateTenantRecord(school.id, 'subjects', existingEntry.id, {
+                classIds: Array.from(existingEntry.classIds),
+                ...(needsDeptBackfill ? { department: sub.department } : {}),
+              });
+              existingEntry.department = existingEntry.department || sub.department;
+              subjectsLinked += 1;
+            } else {
+              subjectsSkipped += 1;
+            }
           } else {
-            subjectsSkipped += 1;
+            const newSubId = await createTenantRecord(school.id, 'subjects', {
+              code: sub.code,
+              name: sub.name,
+              department: sub.department,
+              isCore: sub.isCore,
+              classIds: targetClassIds,
+            });
+            const newEntry = {
+              id: newSubId,
+              department: sub.department,
+              classIds: new Set(targetClassIds),
+            };
+            existingSubjectByCode.set(sub.code, newEntry);
+            existingSubjectByDeptName.set(deptNameKey, newEntry);
+            subjectsCreated += 1;
           }
-          continue;
+        } catch (err) {
+          warnings.push(`Could not save subject ${sub.name} (${sub.code}): ${err instanceof Error ? err.message : 'Unknown error'}`);
+        } finally {
+          processedSubjects += 1;
+          setProgressText(`Setting up subjects (${processedSubjects}/${subjectList.length})...`);
         }
-
-        setProgressText(`Creating subject: ${sub.name}...`);
-        const newSubId = await createTenantRecord(school.id, 'subjects', {
-          code: sub.code,
-          name: sub.name,
-          department: sub.department,
-          isCore: sub.isCore,
-          classIds: targetClassIds,
-        });
-        const newEntry = { id: newSubId, classIds: new Set(targetClassIds), isNew: true };
-        existingSubjectByKey.set(`code:${sub.code}`, newEntry);
-        existingSubjectByKey.set(`name:${sub.name.trim().toLowerCase()}`, newEntry);
-        subjectsCreated += 1;
-      }
+      });
 
       // 3. Save academic departments & assigned Departmental Heads
       setProgressText('Saving departments and Departmental Head assignments...');
@@ -396,30 +481,40 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
         .sort((a, b) => a.order - b.order)
         .map((d, idx) => ({ ...d, order: idx + 1 }));
 
-      const savedDeptRes = await saveSchoolDepartments(school.id, finalDepts);
-      if (savedDeptRes.school) {
-        onSchoolUpdated?.(savedDeptRes.school);
+      try {
+        const savedDeptRes = await saveSchoolDepartments(school.id, finalDepts);
+        if (savedDeptRes.school) {
+          onSchoolUpdated?.(savedDeptRes.school);
+        }
+      } catch (err) {
+        warnings.push(`Departments/Heads could not be saved: ${err instanceof Error ? err.message : 'Unknown error'}`);
       }
 
-      await logAuditEvent(
-        school.id,
-        actorUid,
-        actorEmail,
-        'CURRICULUM_POPULATED',
-        'schools',
-        school.id,
-        `Populated ${selectedTrack.title}: ${classesCreated} classes created, ${subjectsCreated} subjects created, ${finalDepts.length} departments saved`
-      );
+      try {
+        await logAuditEvent(
+          school.id,
+          actorUid,
+          actorEmail,
+          'CURRICULUM_POPULATED',
+          'schools',
+          school.id,
+          `Populated ${selectedTrack.title}: ${classesCreated} classes created, ${subjectsCreated} subjects created, ${subjectsLinked} linked, ${finalDepts.length} departments saved`
+        );
+      } catch {
+        // Non-blocking audit log
+      }
 
       setSummary({
         trackTitle: selectedTrack.title,
         classesCreated,
         classesSkipped,
+        classesUpdated,
         subjectsCreated,
         subjectsLinked,
         subjectsSkipped,
         departmentsCount: finalDepts.length,
         headsAssigned,
+        warnings,
       });
       setStep(3);
     } catch (err) {
@@ -842,8 +937,11 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
                   <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                     Classes Created
                   </div>
-                  {summary.classesSkipped > 0 && (
-                    <div className="text-[10px] text-slate-400">{summary.classesSkipped} existed</div>
+                  {(summary.classesUpdated > 0 || summary.classesSkipped > 0) && (
+                    <div className="text-[10px] text-slate-400">
+                      {summary.classesUpdated > 0 ? `${summary.classesUpdated} updated · ` : ''}
+                      {summary.classesSkipped} existed
+                    </div>
                   )}
                 </div>
 
@@ -880,7 +978,34 @@ export const PopulateClassesSubjectsModal: React.FC<PopulateClassesSubjectsModal
                 </div>
               </div>
 
+              {summary.warnings.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1">
+                  <div className="font-bold">Completed with {summary.warnings.length} warning(s):</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {summary.warnings.slice(0, 6).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                    {summary.warnings.length > 6 && (
+                      <li>...and {summary.warnings.length - 6} more. You can safely run Populate again to retry remaining items.</li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                {onGoToClasses && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      onClose();
+                      onGoToClasses();
+                    }}
+                  >
+                    <Layers className="h-4 w-4" />
+                    View Classes
+                  </Button>
+                )}
                 {onGoToDepartments && (
                   <Button
                     type="button"

@@ -113,7 +113,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const ownerWhatsAppHref = resolveOwnerWhatsAppHref(
     pricingRules,
-    'Hello EDUGAP System Owner, I would like to learn more about EDUGAP for my school.'
+    'Hello CEO of EduGap, I am a School Proprietor/Administrator and would like to learn more about EDUGAP for my school.'
   );
   const ownerTelHref = resolveOwnerTelHref(pricingRules);
   const ownerPhoneDisplay = resolveOwnerPhoneDisplay(pricingRules);
@@ -351,7 +351,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         submittedByUid: userUid || undefined,
       });
       setInquirySuccess(
-        `Thank you! Your school patronage request for "${inquiryForm.schoolName.trim()}" has been sent directly to G’GAP Business Enterprise. Our system owner will reach out via ${inquiryForm.phone.trim()} / ${inquiryForm.email.trim()}.`
+        `Thank you! Your school patronage request for "${inquiryForm.schoolName.trim()}" has been sent directly to G’GAP Business Enterprise. The CEO of EduGap will reach out via ${inquiryForm.phone.trim()} / ${inquiryForm.email.trim()}.`
       );
       setInquiryForm((prev) => ({ ...prev, schoolName: '', contactName: '', phone: '', town: '', notes: '' }));
     } catch (err) {
@@ -403,7 +403,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Register Your School on EDUGAP
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              Submit your institution&apos;s official application for Platform Owner review. After approval, you will receive an SMS with a link bearing your school&apos;s name to sign in using your signup email and password.
+              Submit your institution&apos;s official application for CEO of EduGap review. After approval, you will receive an SMS with a link bearing your school&apos;s name to sign in using your signup email and password.
             </p>
             {userEmail && (
               <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -422,7 +422,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 School Application Submitted!
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
-                Your application for <strong>{submittedRef.schoolName}</strong> has been received and queued for Platform Owner review. Save your reference number below to track approval status:
+                Your application for <strong>{submittedRef.schoolName}</strong> has been received and queued for CEO of EduGap review. Save your reference number below to track approval status:
               </p>
               <div className="inline-block rounded-xl border border-emerald-300 bg-emerald-50 px-8 py-4 font-mono text-xl font-bold text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                 {submittedRef.referenceNumber}
@@ -434,10 +434,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
                 {submittedRef.ownerEmailStatus && (
                   <p>
-                    System Owner email alert: <span className="font-mono">{submittedRef.ownerEmailStatus}</span>
+                    CEO of EduGap email alert: <span className="font-mono">{submittedRef.ownerEmailStatus}</span>
                     {submittedRef.ownerEmailStatus === 'sent'
-                      ? ' — the platform owner has been notified for review.'
-                      : ' — your application is saved and queued for review in the owner console.'}
+                      ? ' — the CEO of EduGap has been notified for review.'
+                      : ' — your application is saved and queued for review in the CEO console.'}
                   </p>
                 )}
               </div>
@@ -627,7 +627,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     setApplyForm({ ...applyForm, termsAccepted: true });
                   }}
                   onToggleAccept={(checked) => setApplyForm({ ...applyForm, termsAccepted: checked })}
-                  label="I have read and accept the EDUGAP Privacy Policy, Multi-Tenant Terms of Service, and Platform Owner verification process."
+                  label="I have read and accept the EDUGAP Privacy Policy, Multi-Tenant Terms of Service, and CEO of EduGap verification process."
                 />
               </Card>
 
@@ -1632,7 +1632,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     onClick={() => openInquiryWithPlan('STANDARD')}
                     className="bg-[#16a34a] text-white hover:bg-[#15803d]"
                   >
-                    <WhatsAppIcon className="h-3.5 w-3.5" /> Contact Owner
+                    <WhatsAppIcon className="h-3.5 w-3.5" /> Chat CEO of EduGap
                   </Button>
                 )}
               </div>
@@ -1695,8 +1695,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 href={ownerWhatsAppHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="Contact System Owner on WhatsApp"
-                title="Contact System Owner on WhatsApp"
+                aria-label="Chat with CEO of EduGap on WhatsApp (Proprietors & School Admins)"
+                title="Chat with CEO of EduGap on WhatsApp (Proprietors & School Admins)"
                 className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#16a34a] text-white shadow-sm transition-colors hover:bg-[#15803d]"
               >
                 <WhatsAppIcon className="h-5 w-5" />
@@ -1726,8 +1726,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               href={ownerMapsHref || '#about-edugap'}
               target={ownerMapsHref ? '_blank' : undefined}
               rel={ownerMapsHref ? 'noopener noreferrer' : undefined}
-              aria-label={ownerMapsHref ? 'Open Owner Location in Google Maps' : 'Owner Location Details'}
-              title={ownerMapsHref ? (ownerLocationDisplay || 'Open Owner Location in Google Maps') : 'Add owner location in System Owner settings'}
+              aria-label={ownerMapsHref ? 'Open CEO of EduGap Location in Google Maps' : 'CEO of EduGap Location Details'}
+              title={ownerMapsHref ? (ownerLocationDisplay || 'Open CEO of EduGap Location in Google Maps') : 'Add location in CEO of EduGap settings'}
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               <MapPin className="h-4 w-4" />

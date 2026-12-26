@@ -177,7 +177,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
       open={open}
       onClose={onClose}
       title="Top Up School SMS Package"
-      subtitle={`Pay the Platform Owner SMS bundle fee to raise your SMS quota for ${school.name}`}
+      subtitle={`Pay the CEO of EduGap SMS bundle fee to raise your SMS quota for ${school.name}`}
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4 text-xs">
@@ -226,7 +226,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
 
         {!loading && !anyGatewayConfigured && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-            Platform Owner has not configured an SMS Top-Up billing gateway (Paystack, Hubtel, or MTN MoMo) yet. Contact EDUGAP Support or ask the Platform Owner to enable billing gateways or raise your quota.
+            The CEO of EduGap has not configured an SMS Top-Up billing gateway (Paystack, Hubtel, or MTN MoMo) yet. Contact EDUGAP Support or ask the CEO of EduGap to enable billing gateways or raise your quota.
           </div>
         )}
 
@@ -265,7 +265,7 @@ export const SmsTopUpModal: React.FC<SmsTopUpModalProps> = ({
 
         <form onSubmit={handleInitiate} className="space-y-4">
           <div>
-            <label className="block font-semibold mb-2">1. Choose an SMS Package (Priced by Platform Owner)</label>
+            <label className="block font-semibold mb-2">1. Choose an SMS Package (Priced by CEO of EduGap)</label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {packages.map((pkg) => {
                 const selected = selectedPkg?.id === pkg.id;

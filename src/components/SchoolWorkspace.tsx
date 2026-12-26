@@ -100,6 +100,8 @@ import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, getInitials } from '../lib/utils';
 import {
   resolveOwnerWhatsAppHref,
+  resolveSchoolParentGroupHref,
+  resolveSchoolStaffGroupHref,
   resolveSchoolWhatsAppHref,
   WhatsAppButton,
 } from '../lib/whatsapp';
@@ -348,6 +350,23 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       'School Administrator',
       'Assistant Administrator',
     ].includes(effectiveRole);
+  const isProprietorOrSchoolAdmin =
+    isSuperAdmin ||
+    (effectiveRole === 'Administrator' &&
+      (school.ownerUid === actorUid ||
+        ['School Proprietor', 'School Administrator', 'Platform Super Admin'].includes(memberRole))) ||
+    ['School Proprietor', 'School Administrator', 'Platform Super Admin'].includes(effectiveRole);
+  const isStaffRole =
+    isTeacherRole ||
+    isAccountantRole ||
+    isHrRole ||
+    isExamOfficerRole ||
+    isLibrarianRole ||
+    isStorekeeperRole ||
+    isTransportRole ||
+    isNonTeachingRole ||
+    effectiveRole === 'Headteacher/Principal' ||
+    effectiveRole === 'Assistant Administrator';
   const isFinanceRole = isAdminOrOwner || isAccountantRole;
 
   const showSidebar = true;
@@ -1988,7 +2007,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             <div>
               <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
                 {currentSchool.approved !== true
-                  ? 'School Pending Platform Owner Approval'
+                  ? 'School Pending CEO of EduGap Approval'
                   : isLiveSchoolExpired
                     ? 'Your Subscription Is Expired'
                     : 'School Workspace Suspended'}
@@ -2000,14 +2019,14 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             {currentSchool.approved !== true
-              ? 'This school tenant has not been approved by the EDUGAP Platform Owner yet.'
+              ? 'This school tenant has not been approved by the CEO of EduGap yet.'
               : isLiveSchoolExpired
                 ? `Your subscription is expired${
                     getSchoolExpiryIso(currentSchool)
                       ? ` (expired ${new Date(getSchoolExpiryIso(currentSchool)!).toLocaleDateString()})`
                       : ''
                   }. Reactivate your plan to regain access to your school workspace.`
-                : currentSchool.statusReason || 'Access to this school workspace has been suspended by the Platform Owner.'}
+                : currentSchool.statusReason || 'Access to this school workspace has been suspended by the CEO of EduGap.'}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
             {isSuperAdmin && allAccessibleSchools.length > 1 && (
@@ -2255,38 +2274,65 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
             </div>
 
             {(() => {
-              const headerSchoolWa =
-                isStudentRole || isTeacherRole || isParentRole
-                  ? resolveSchoolWhatsAppHref(
-                      currentSchool,
-                      `Hello ${currentSchool.name}, I am reaching out from the school portal.`
-                    )
-                  : '';
-              const headerOwnerWa = isAdminOrOwner
-                ? resolveOwnerWhatsAppHref(
-                    ownerPricingRules,
-                    `Hello EDUGAP System Owner, I am the administrator for ${currentSchool.name} (${currentSchool.schoolCode}). I need assistance.`
+              const showSchoolDirectWa = isStudentRole || isStaffRole || isParentRole;
+              const headerSchoolWa = showSchoolDirectWa
+                ? resolveSchoolWhatsAppHref(
+                    currentSchool,
+                    `Hello ${currentSchool.name}, I am reaching out from the school portal.`
                   )
                 : '';
-              if (headerSchoolWa) {
+              const headerStaffGroupWa = isStaffRole
+                ? resolveSchoolStaffGroupHref(currentSchool)
+                : '';
+              const headerParentGroupWa = isParentRole
+                ? resolveSchoolParentGroupHref(currentSchool)
+                : '';
+              const headerCeoWa = isProprietorOrSchoolAdmin
+                ? resolveOwnerWhatsAppHref(
+                    ownerPricingRules,
+                    `Hello CEO of EduGap, I am the ${effectiveRole === 'School Proprietor' ? 'School Proprietor' : 'School Administrator'} for ${currentSchool.name} (${currentSchool.schoolCode}). I need assistance.`
+                  )
+                : '';
+              if (headerSchoolWa || headerStaffGroupWa || headerParentGroupWa) {
                 return (
-                  <WhatsAppButton
-                    href={headerSchoolWa}
-                    label="School WhatsApp"
-                    size="xs"
-                    className="hidden sm:inline-flex"
-                    title={`Send a WhatsApp message to ${currentSchool.name}`}
-                  />
+                  <div className="hidden sm:inline-flex items-center gap-1.5">
+                    {headerSchoolWa && (
+                      <WhatsAppButton
+                        href={headerSchoolWa}
+                        label="School WhatsApp"
+                        size="xs"
+                        title={`Send a WhatsApp message to ${currentSchool.name}`}
+                      />
+                    )}
+                    {headerStaffGroupWa && (
+                      <WhatsAppButton
+                        href={headerStaffGroupWa}
+                        label="Staff Group"
+                        size="xs"
+                        variant="soft"
+                        title={`Join ${currentSchool.name} Staff WhatsApp Group`}
+                      />
+                    )}
+                    {headerParentGroupWa && (
+                      <WhatsAppButton
+                        href={headerParentGroupWa}
+                        label="Parents Group"
+                        size="xs"
+                        variant="soft"
+                        title={`Join ${currentSchool.name} Parents' WhatsApp Group`}
+                      />
+                    )}
+                  </div>
                 );
               }
-              if (headerOwnerWa) {
+              if (headerCeoWa) {
                 return (
                   <WhatsAppButton
-                    href={headerOwnerWa}
-                    label="Owner WhatsApp"
+                    href={headerCeoWa}
+                    label="Chat CEO"
                     size="xs"
                     className="hidden md:inline-flex"
-                    title="Contact EDUGAP System Owner on WhatsApp"
+                    title="Chat with the CEO of EduGap on WhatsApp"
                   />
                 );
               }
@@ -2560,6 +2606,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               onOpenTopUp={() => setTopUpOpen(true)}
               onNavigate={(nav) => setActiveNav(nav as NavKey)}
               ownerPricingRules={ownerPricingRules}
+              canChatCeo={isProprietorOrSchoolAdmin}
             />
           )}
 
@@ -2607,6 +2654,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
               actorUid={actorUid}
               actorEmail={actorEmail}
               onNavigate={(nav) => setActiveNav(nav as NavKey)}
+              onOpenPopulateCurriculum={isAdminOrOwner ? () => setPopulateCurriculumOpen(true) : undefined}
             />
           )}
 
@@ -3236,6 +3284,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
         actorEmail={actorEmail}
         onSchoolUpdated={(updated) => setLiveSchool(updated)}
         onGoToDepartments={() => setActiveNav('academics')}
+        onGoToClasses={() => setActiveNav('classes')}
       />
     </div>
   );

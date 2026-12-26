@@ -509,7 +509,7 @@ async function provisionStaffAuthWithTempPassword(params: {
   if (cleanEmail === getPlatformOwnerEmail()) {
     return {
       accountStatus: 'existing_protected',
-      detail: 'Platform Owner account retains its existing credentials.',
+      detail: 'CEO of EduGap account retains its existing credentials.',
     };
   }
 
@@ -1801,7 +1801,7 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
     if (cleanEmail === getPlatformOwnerEmail()) {
-      return res.status(403).json({ error: 'This email address is reserved for the Platform Owner. Use Owner Sign-In.' });
+      return res.status(403).json({ error: 'This email address is reserved for the CEO of EduGap. Use CEO Sign-In.' });
     }
     if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
       return res.status(400).json({ error: 'Please enter a valid phone number (e.g. 0556804408 or +233556804408).' });
@@ -1938,7 +1938,7 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
     if (cleanEmail === getPlatformOwnerEmail()) {
-      return res.status(403).json({ error: 'This email address is reserved for the Platform Owner.' });
+      return res.status(403).json({ error: 'This email address is reserved for the CEO of EduGap.' });
     }
     if (normalizedPhone.length < 9 || normalizedPhone.length > 16) {
       return res.status(400).json({ error: 'Please enter a valid phone number.' });
@@ -3356,7 +3356,7 @@ export function registerSupabaseRoutes(
       id: '/platform',
       name: 'EDUGAP — School Management System',
       short_name: 'EDUGAP',
-      description: 'EDUGAP platform owner and school management console.',
+      description: 'EDUGAP CEO of EduGap and school management console.',
       start_url: '/?portal=owner',
       scope: '/',
       display: 'standalone',
@@ -4443,7 +4443,7 @@ export function registerSupabaseRoutes(
 
     const adminAllowed = await verifySchoolAdminAccess(adminClient, schoolId, user.id, isPlatformAdmin);
     if (!adminAllowed) {
-      return res.status(403).json({ error: 'Only School Administrators or the Platform Owner may issue portal invitations.' });
+      return res.status(403).json({ error: 'Only School Administrators or the CEO of EduGap may issue portal invitations.' });
     }
 
     try {
@@ -4839,7 +4839,7 @@ export function registerSupabaseRoutes(
 
     const adminAllowed = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
     if (!adminAllowed) {
-      return res.status(403).json({ error: 'Only School Administrators or the Platform Owner may dispatch portal invitations.' });
+      return res.status(403).json({ error: 'Only School Administrators or the CEO of EduGap may dispatch portal invitations.' });
     }
 
     const { data: inv } = await ctx.adminClient
@@ -4899,7 +4899,7 @@ export function registerSupabaseRoutes(
 
     const adminAllowed = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
     if (!adminAllowed) {
-      return res.status(403).json({ error: 'Only School Administrators or the Platform Owner may link guardians to students.' });
+      return res.status(403).json({ error: 'Only School Administrators or the CEO of EduGap may link guardians to students.' });
     }
 
     try {
@@ -6599,7 +6599,7 @@ export function registerSupabaseRoutes(
       .eq('user_id', uid)
       .maybeSingle();
     if (ownerRow) {
-      return res.status(403).json({ error: 'The System Owner account cannot be suspended.' });
+      return res.status(403).json({ error: 'The CEO of EduGap account cannot be suspended.' });
     }
     const { error } = await ctx.adminClient.from('users_profile').update({ status }).eq('uid', uid);
     if (error) return res.status(500).json({ error: error.message });
@@ -6626,7 +6626,7 @@ export function registerSupabaseRoutes(
       .eq('user_id', targetUid)
       .maybeSingle();
     if (ownerRow) {
-      return res.status(403).json({ error: 'The System Owner account cannot be deleted.' });
+      return res.status(403).json({ error: 'The CEO of EduGap account cannot be deleted.' });
     }
 
     try {
@@ -6638,7 +6638,7 @@ export function registerSupabaseRoutes(
       const targetEmail = String(prof?.email || req.body?.email || '').trim().toLowerCase();
 
       if (targetEmail && targetEmail === getPlatformOwnerEmail()) {
-        return res.status(403).json({ error: 'The System Owner account cannot be deleted.' });
+        return res.status(403).json({ error: 'The CEO of EduGap account cannot be deleted.' });
       }
 
       const result = await deleteUserCompletelyFromSupabase({
@@ -6698,7 +6698,7 @@ export function registerSupabaseRoutes(
     }
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'CEO of EduGap privileges required.' });
     const { adminClient } = ctx;
 
     const snapshot = (req.body || {}) as {
@@ -6870,7 +6870,7 @@ export function registerSupabaseRoutes(
   app.get('/api/admin/gateway-settings', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'CEO of EduGap privileges required.' });
 
     try {
       const [smsCreds, billingCreds] = await Promise.all([
@@ -6897,7 +6897,7 @@ export function registerSupabaseRoutes(
   app.post('/api/admin/gateway-settings', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
-    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'Platform Owner privileges required.' });
+    if (!ctx.isPlatformAdmin) return res.status(403).json({ error: 'CEO of EduGap privileges required.' });
 
     const body = (req.body || {}) as Partial<StoredPlatformSecrets> & { clearFields?: string[] };
     const allowedClear = new Set([
@@ -6970,7 +6970,7 @@ export function registerSupabaseRoutes(
         action: 'PLATFORM_GATEWAYS_UPDATED',
         target_type: 'platform',
         target_id: 'gateway_secrets',
-        summary: 'Platform Owner updated encrypted SMS / platform billing gateway credentials.',
+        summary: 'CEO of EduGap updated encrypted SMS / platform billing gateway credentials.',
       });
 
       const [smsCreds, billingCreds] = await Promise.all([
@@ -15172,7 +15172,7 @@ export function registerSupabaseRoutes(
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can view and manage the platform team.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap can view and manage the platform team.' });
     }
     try {
       const members = await readPlatformTeamMembers(ctx.adminClient);
@@ -15187,7 +15187,7 @@ export function registerSupabaseRoutes(
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can employ platform team members.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap can employ platform team members.' });
     }
 
     const body = (req.body || {}) as {
@@ -15214,7 +15214,7 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'A valid email address is required.' });
     }
     if (email === getPlatformOwnerEmail()) {
-      return res.status(400).json({ error: 'This email belongs to the System Owner.' });
+      return res.status(400).json({ error: 'This email belongs to the CEO of EduGap.' });
     }
     if (!VALID_PLATFORM_STAFF_ROLES.has(role)) {
       return res.status(400).json({ error: 'Role must be System Administrator, Sales Manager, or Technical Support.' });
@@ -15246,7 +15246,7 @@ export function registerSupabaseRoutes(
           .eq('uid', existingAuth.id)
           .maybeSingle();
         if (existingOwnerRow) {
-          return res.status(400).json({ error: 'This account belongs to the System Owner and cannot be added as a team member.' });
+          return res.status(400).json({ error: 'This account belongs to the CEO of EduGap and cannot be added as a team member.' });
         }
         targetUserId = existingAuth.id;
         if (password && password.length < 8) {
@@ -15364,7 +15364,7 @@ export function registerSupabaseRoutes(
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can update platform team members.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap can update platform team members.' });
     }
 
     const userId = String(req.params.userId || '').trim();
@@ -15387,7 +15387,7 @@ export function registerSupabaseRoutes(
         .eq('uid', userId)
         .maybeSingle();
       if (ownerRow) {
-        return res.status(403).json({ error: 'System Owner accounts cannot be modified here.' });
+        return res.status(403).json({ error: 'CEO of EduGap accounts cannot be modified here.' });
       }
       if (typeof body.newPassword === 'string' && body.newPassword.trim().length > 0 && body.newPassword.trim().length < 8) {
         return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
@@ -15464,7 +15464,7 @@ export function registerSupabaseRoutes(
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can remove platform team members.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap can remove platform team members.' });
     }
 
     const userId = String(req.params.userId || '').trim();
@@ -15743,7 +15743,7 @@ export function registerSupabaseRoutes(
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the System Owner can clear all activity logs.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap can clear all activity logs.' });
     }
     try {
       const { error } = await ctx.adminClient.from('platform_activities').delete().neq('id', '');
@@ -15784,8 +15784,8 @@ export function registerSupabaseRoutes(
         return res.status(403).json({
           error:
             body.section === 'landing'
-              ? 'Only the Platform Owner or authorized team members can edit the home page.'
-              : 'Only the Platform Owner can update owner contact settings.',
+              ? 'Only the CEO of EduGap or authorized team members can edit the home page.'
+              : 'Only the CEO of EduGap can update contact settings.',
         });
       }
     } else if (!hasPlatformPermission(ctx, requiredPerm)) {

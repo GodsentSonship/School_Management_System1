@@ -351,7 +351,7 @@ app.get('/api/sms/balance', async (_req, res) => {
       missingEnv: ['ARKESEL_API_KEY'],
       error: smsCreds.schemaMissing
         ? 'Platform Arkesel SMS API Key is not configured yet: run supabase/migrations/002_gateway_secrets_and_sms_topup.sql in Supabase and save the key in Super Admin → Gateways (or set ARKESEL_API_KEY on this server).'
-        : 'Platform Arkesel SMS API Key is not configured by the Platform Owner yet.',
+        : 'Platform Arkesel SMS API Key is not configured by the CEO of EduGap yet.',
     });
   }
   try {
@@ -483,7 +483,7 @@ app.post('/api/sms/topup/initiate', async (req, res) => {
       schoolCode: String(sch.school_code || 'EDUGAP'),
       description: `EDUGAP SMS Package: ${chosenPkg.name} (${String(sch.name)})`,
       baseOrigin: getSafeBaseOrigin(req),
-      missingPrefix: 'Platform Owner SMS Top-Up billing gateway is not configured yet',
+      missingPrefix: 'CEO of EduGap SMS Top-Up billing gateway is not configured yet',
     });
 
     if (initRes.httpStatus !== 200) {
@@ -835,7 +835,7 @@ app.post('/api/sms/sender-status', async (req, res) => {
   const { schoolId, senderId } = (req.body || {}) as { schoolId?: string; senderId?: string };
   if (!schoolId) {
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'schoolId is required unless authenticated as Platform Owner.' });
+      return res.status(403).json({ error: 'schoolId is required unless authenticated as CEO of EduGap.' });
     }
   } else {
     const memberRes = await verifySchoolMemberAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
@@ -943,7 +943,7 @@ app.post('/api/sms/sender-register', async (req, res) => {
 
   const allowed = await verifySchoolAdminAccess(ctx.adminClient, schoolId, ctx.user.id, ctx.isPlatformAdmin);
   if (!allowed) {
-    return res.status(403).json({ error: 'Only School Administrators or the Platform Owner can register Sender IDs.' });
+    return res.status(403).json({ error: 'Only School Administrators or the CEO of EduGap can register Sender IDs.' });
   }
 
   const cleanSender = sanitizeSenderId(senderId);
@@ -1022,7 +1022,7 @@ app.post('/api/sms/send', async (req, res) => {
     const ctx = await authenticateBearer(req, res);
     if (!ctx) return;
     if (!ctx.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Only the Platform Owner may send platform-level SMS without a schoolId.' });
+      return res.status(403).json({ error: 'Only the CEO of EduGap may send platform-level SMS without a schoolId.' });
     }
   } else {
     // Public onboarding receipt confirmation only when tied to a newly created school_applications reference
@@ -1122,7 +1122,7 @@ app.post('/api/sms/send', async (req, res) => {
     return res.status(412).json({
       configured: false,
       missingEnv: ['ARKESEL_API_KEY'],
-      error: 'Platform Arkesel SMS API Key is not configured yet. Ask the Platform Owner to configure it in Gateways.',
+      error: 'Platform Arkesel SMS API Key is not configured yet. Ask the CEO of EduGap to configure it in Gateways.',
     });
   }
 

@@ -15,7 +15,7 @@ export const DEFAULT_LANDING_PAGE_CONTENT: LandingPageContent = {
   heroLoginButtonLabel: 'Portal Login',
   heroRegisterButtonLabel: 'Register Your School',
   heroAboutButtonLabel: 'About EDUGAP',
-  heroWhatsAppButtonLabel: 'WhatsApp Owner',
+  heroWhatsAppButtonLabel: 'Chat CEO of EduGap',
 
   // Ticker Strip
   tickerBadgeLabel: 'Latest Updates',
@@ -94,7 +94,7 @@ export const DEFAULT_LANDING_PAGE_CONTENT: LandingPageContent = {
         'Update personal profile details, register for school reopening before deadlines, access online lessons, timetables, grades, and ID cards.',
     },
     {
-      title: 'Central Platform Owner',
+      title: 'CEO of EduGap Console',
       description:
         'Approve school applications, manage per-student and per-module subscription pricing rules, and broadcast platform announcements.',
     },
@@ -108,7 +108,7 @@ export const DEFAULT_LANDING_PAGE_CONTENT: LandingPageContent = {
   trackAppEyebrow: 'Track Your School Application',
   trackAppHeading: 'Check School Registration Status',
   trackAppSubtitle:
-    'Enter your Application Reference Number (e.g. APP-EDG-123456) to check Platform Owner approval and activation link delivery.',
+    'Enter your Application Reference Number (e.g. APP-EDG-123456) to check CEO of EduGap approval and activation link delivery.',
 
   // About Section
   aboutEyebrow: 'About EDUGAP',
@@ -118,7 +118,7 @@ export const DEFAULT_LANDING_PAGE_CONTENT: LandingPageContent = {
   aboutHoursLabel: 'Mon – Sat · Application review & school activation',
   aboutApplyButtonLabel: 'Apply for Your School',
   aboutQuoteButtonLabel: 'Request Setup / Quote',
-  aboutWhatsAppButtonLabel: 'WhatsApp System Owner',
+  aboutWhatsAppButtonLabel: 'Chat CEO of EduGap',
 
   // FAQ Section
   faqEyebrow: 'Frequently Asked Questions',
@@ -126,7 +126,7 @@ export const DEFAULT_LANDING_PAGE_CONTENT: LandingPageContent = {
   faqs: [
     {
       q: 'How does school approval work on EDUGAP?',
-      a: 'Schools submit an application using Register Your School and receive a reference number (APP-EDG-...). Once the Platform Owner approves the school, its isolated tenant, unique School ID, and School Administrator activation link are issued automatically.',
+      a: 'Schools submit an application using Register Your School and receive a reference number (APP-EDG-...). Once the CEO of EduGap approves the school, its isolated tenant, unique School ID, and School Administrator activation link are issued automatically.',
     },
     {
       q: 'How do teachers and non-teaching staff join their school?',

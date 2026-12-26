@@ -429,7 +429,7 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
         setTopUpTriggerReason(msg);
         setTopUpOpen(true);
       } else {
-        setErrorNotice(result.error || 'SMS could not be delivered. Contact Platform Owner to verify the central Arkesel SMS API key.');
+        setErrorNotice(result.error || 'SMS could not be delivered. Contact the CEO of EduGap to verify the central Arkesel SMS API key.');
       }
     } finally {
       setSendingSms(false);
@@ -556,7 +556,7 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
           <div>
             <strong>{school.smsCredits <= 0 ? 'SMS Quota Reached' : 'Low SMS Balance Warning'}:</strong>{' '}
             Your school has <strong className="font-mono">{school.smsCredits}</strong> of{' '}
-            <strong className="font-mono">{school.smsLimit ?? 100}</strong> SMS credits remaining. Top up an SMS package at Platform Owner rates to avoid interruptions.
+            <strong className="font-mono">{school.smsLimit ?? 100}</strong> SMS credits remaining. Top up an SMS package at CEO of EduGap rates to avoid interruptions.
           </div>
           <Button
             size="sm"
@@ -576,7 +576,7 @@ export const CommunicationAttendanceModule: React.FC<CommunicationAttendanceModu
           <div className="space-y-0.5">
             <div className="font-semibold">Platform Arkesel SMS Gateway Not Configured on This Server</div>
             <p>
-              Ask the Platform Owner to save the central Arkesel API key in <strong>Super Admin → Gateways</strong> (requires running <code className="font-mono font-semibold">002_gateway_secrets_and_sms_topup.sql</code> in Supabase) or set <code className="font-mono font-semibold">ARKESEL_API_KEY</code> in this deployment&apos;s server environment secrets.
+              Ask the CEO of EduGap to save the central Arkesel API key in <strong>CEO Console → Gateways</strong> (requires running <code className="font-mono font-semibold">002_gateway_secrets_and_sms_topup.sql</code> in Supabase) or set <code className="font-mono font-semibold">ARKESEL_API_KEY</code> in this deployment&apos;s server environment secrets.
             </p>
           </div>
           <Button size="sm" variant="outline" disabled={arkeselStatus.testing} onClick={handleTestArkeselGateway}>

@@ -105,7 +105,7 @@ Your information is used solely to authenticate portal logins, generate academic
 Portal access is strictly scoped by role. Teachers access only their assigned classes and subjects; Parents view only their admitted wards; Students access their personal academic records and reopening registration; School Administrators govern their own school settings and staff approvals.
 
 5. Data Retention & Inquiries
-Authorized School Administrators and the Platform Owner maintain immutable audit logs for transparency. For privacy questions, account updates, or data removal requests, contact G’GAP Business Enterprise at godsentbuz@gmail.com.`;
+Authorized School Administrators and the CEO of EduGap maintain immutable audit logs for transparency. For privacy questions, account updates, or data removal requests, contact G’GAP Business Enterprise at godsentbuz@gmail.com.`;
 
 export const DEFAULT_SECURITY_AGREEMENT_TITLE =
   'EDUGAP Security, Acknowledgement & Agreement Note';
@@ -115,14 +115,14 @@ export const DEFAULT_SECURITY_AGREEMENT_TEXT = `Please read this Security, Ackno
 1. Account & Credential Security
 - You are responsible for maintaining the confidentiality of your login email, password, and SMS verification codes (OTP). Never share your OTP or password with unauthorized persons.
 - All user accounts are verified via SMS OTP sent to your registered mobile phone number. You must provide an accurate, active phone number belonging to you or your authorized institution representative.
-- Any suspicious activity, unauthorized login, or suspected compromise must be reported immediately to the System Owner (godsentbuz@gmail.com).
+- Any suspicious activity, unauthorized login, or suspected compromise must be reported immediately to the CEO of EduGap (godsentbuz@gmail.com).
 
 2. Multi-Tenant Data Isolation & Acceptable Use
 - Every approved school operates in a strictly isolated tenant workspace. You agree not to attempt unauthorized access to another school's records, platform settings, or administrative endpoints.
 - You agree to enter accurate and lawful institutional, staff, parent, and student data in compliance with applicable data protection laws (including Ghana Data Protection Act, 2012 – Act 843 where applicable).
 
 3. School Registration, Review & Approval
-- Creating an account does not automatically approve or activate a school tenant. After sign-up, you must submit your school registration details for review by the System Owner.
+- Creating an account does not automatically approve or activate a school tenant. After sign-up, you must submit your school registration details for review by the CEO of EduGap.
 - Once approved, you will receive an SMS containing your school's unique portal link (/school/<school-name>), which you will use to sign in with your verified signup email and password.
 
 4. SMS Sender ID, Credits & Subscription Acknowledgement
@@ -710,7 +710,7 @@ export async function checkOwnerInitAllowed(email?: string, accessCode?: string)
       ownerAccountExists: Boolean(payload.ownerAccountExists),
       error:
         payload.error ||
-        'An application owner already exists. Creating another owner account is permanently disabled.',
+        'A CEO of EduGap account already exists. Creating another CEO account is permanently disabled.',
     };
   }
   return { allowed: true, ownerAccountExists: false };
@@ -1081,7 +1081,7 @@ export async function sendSchoolSmsDispatch(params: {
       dispatchNotice = payload.notice;
     } else {
       logStatus = payload.configured === false ? 'requires_credentials' : 'failed';
-      errorMsg = payload.error || 'SMS requires Platform Owner Arkesel API key configuration.';
+      errorMsg = payload.error || 'SMS requires CEO of EduGap Arkesel API key configuration.';
     }
   } catch (err) {
     logStatus = 'failed';

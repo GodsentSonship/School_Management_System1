@@ -452,6 +452,8 @@ export interface School {
     updatedBy?: string;
   };
   parentWhatsAppUrl?: string;
+  parentWhatsAppGroupUrl?: string;
+  staffWhatsAppGroupUrl?: string;
   parentSupportPhone?: string;
   schoolWhatsAppPhone?: string;
   schoolWhatsAppUrl?: string;
@@ -817,6 +819,21 @@ export interface Employee {
   ssnitNumber?: string;
   leaveBalanceDays: number;
   lastAppraisalScore?: number;
+  lastAppraisalNote?: string;
+  lastAppraisalDate?: string;
+  lastAppraisalBy?: string;
+  appraisalHistory?: {
+    id: string;
+    score: number;
+    rating: string;
+    strengths?: string;
+    improvements?: string;
+    note?: string;
+    classId?: string;
+    className?: string;
+    reviewedBy: string;
+    reviewedAt: string;
+  }[];
 }
 
 export interface Exam {

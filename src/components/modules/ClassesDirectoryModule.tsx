@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Award,
   BookMarked,
@@ -8,19 +9,23 @@ import {
   Calendar,
   CalendarCheck,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   CreditCard,
   FileDown,
+  FileWarning,
+  Layers,
   LayoutGrid,
   List,
   Mail,
+  MessageCircle,
   Pencil,
   Phone,
   Plus,
   Search,
+  Star,
   UserCheck,
   Users,
-  AlertCircle,
 } from 'lucide-react';
 import type {
   AcademicYear,
@@ -32,14 +37,21 @@ import type {
   Invoice,
   PaymentRecord,
   School,
+  StaffQuery,
+  StaffQueryCategory,
+  StaffQuerySeverity,
   Student,
   StudentMark,
   Subject,
   Term,
   TimetableSlot,
+  WeeklyLessonPlan,
 } from '../../types/edugap';
 import {
   createTenantRecord,
+  fetchStaffQueries,
+  fetchWeeklyLessonPlans,
+  issueStaffQuery,
   logAuditEvent,
   updateTenantRecord,
 } from '../../services/edugapService';
@@ -49,7 +61,7 @@ import {
   inferDepartmentForClass,
 } from '../../lib/departmentUtils';
 import { exportToExcel, formatMoney, getInitials } from '../../lib/utils';
-import { Button, Card, Input, Modal, Select } from '../ui/Primitives';
+import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
 
 interface ClassesDirectoryModuleProps {
   school: School;
@@ -69,9 +81,49 @@ interface ClassesDirectoryModuleProps {
   actorUid: string;
   actorEmail: string;
   onNavigate?: (nav: string) => void;
+  onOpenPopulateCurriculum?: () => void;
 }
 
-type DetailTabKey = 'overview' | 'subjects' | 'students' | 'timetable' | 'fees_books' | 'attendance_marks';
+type DetailTabKey =
+  | 'overview'
+  | 'performance'
+  | 'subjects'
+  | 'students'
+  | 'timetable'
+  | 'fees_books'
+  | 'attendance_marks';
+
+function ratingForScore(score: number): { label: string; colorCls: string } {
+  if (score >= 85) {
+    return {
+      label: 'Excellent',
+      colorCls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
+    };
+  }
+  if (score >= 70) {
+    return {
+      label: 'Good',
+      colorCls: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800',
+    };
+  }
+  if (score >= 55) {
+    return {
+      label: 'Satisfactory',
+      colorCls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+    };
+  }
+  return {
+    label: 'Needs Support',
+    colorCls: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800',
+  };
+}
+
+function normalizeWhatsAppPhone(phone?: string): string {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0') && digits.length === 10) return `233${digits.slice(1)}`;
+  return digits;
+}
 
 const DAY_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -184,6 +236,7 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
   actorUid,
   actorEmail,
   onNavigate,
+  onOpenPopulateCurriculum,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
@@ -196,6 +249,45 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
   const [timetableArmFilter, setTimetableArmFilter] = useState('all');
   const [notice, setNotice] = useState('');
   const [savingAction, setSavingAction] = useState(false);
+
+  // Live lesson plans & staff queries for Class Teacher performance reviews
+  const [lessonPlans, setLessonPlans] = useState<WeeklyLessonPlan[]>([]);
+  const [staffQueries, setStaffQueries] = useState<StaffQuery[]>([]);
+  const [loadingPerfData, setLoadingPerfData] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingPerfData(true);
+    Promise.all([
+      fetchWeeklyLessonPlans(school.id).catch(() => [] as WeeklyLessonPlan[]),
+      fetchStaffQueries(school.id).catch(() => [] as StaffQuery[]),
+    ])
+      .then(([plans, queries]) => {
+        if (!active) return;
+        setLessonPlans(plans);
+        setStaffQueries(queries);
+      })
+      .finally(() => {
+        if (active) setLoadingPerfData(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [school.id]);
+
+  // Class Teacher Appraisal form state
+  const [appraisalScore, setAppraisalScore] = useState('80');
+  const [appraisalStrengths, setAppraisalStrengths] = useState('');
+  const [appraisalImprovements, setAppraisalImprovements] = useState('');
+  const [appraisalNote, setAppraisalNote] = useState('');
+
+  // Send Query modal state
+  const [queryModalTeacher, setQueryModalTeacher] = useState<Employee | null>(null);
+  const [querySubject, setQuerySubject] = useState('');
+  const [queryCategory, setQueryCategory] = useState<StaffQueryCategory>('Academic Performance');
+  const [querySeverity, setQuerySeverity] = useState<StaffQuerySeverity>('warning');
+  const [queryMessage, setQueryMessage] = useState('');
+  const [queryDueDate, setQueryDueDate] = useState('');
 
   // Add / Edit class modal
   const [classModalOpen, setClassModalOpen] = useState(false);
@@ -300,6 +392,90 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
 
         const arms = Array.isArray(cls.arms) && cls.arms.length > 0 ? cls.arms : ['A'];
 
+        // Class Teacher Performance metrics (computed from live Supabase data)
+        const primaryTeacher = teachers[0];
+        const teacherIds = new Set(teachers.map((t) => t.id));
+        const teacherEmails = new Set(teachers.map((t) => (t.email || '').toLowerCase()).filter(Boolean));
+
+        const teacherStaffAtt = attendance.filter(
+          (a) => a.type === 'staff' && teacherIds.has(a.targetId)
+        );
+        const teacherPresent = teacherStaffAtt.filter((a) => a.status === 'present').length;
+        const teacherLate = teacherStaffAtt.filter((a) => a.status === 'late').length;
+        const teacherAbsent = teacherStaffAtt.filter((a) => a.status === 'absent').length;
+        const staffAttendanceRate =
+          teacherStaffAtt.length > 0
+            ? Math.round(((teacherPresent + teacherLate) / teacherStaffAtt.length) * 100)
+            : null;
+
+        const teacherLessonPlans = lessonPlans.filter(
+          (lp) =>
+            lp.classId === cls.id ||
+            (lp.teacherEmployeeId && teacherIds.has(lp.teacherEmployeeId)) ||
+            (lp.teacherEmail && teacherEmails.has(lp.teacherEmail.toLowerCase()))
+        );
+        const lpApproved = teacherLessonPlans.filter((lp) => lp.status === 'approved').length;
+        const lpNeedsRevision = teacherLessonPlans.filter((lp) => lp.status === 'needs_revision').length;
+        const lpSubmitted = teacherLessonPlans.filter((lp) => lp.status === 'submitted').length;
+        const lpApprovalRate =
+          teacherLessonPlans.length > 0
+            ? Math.round((lpApproved / teacherLessonPlans.length) * 100)
+            : null;
+
+        const teacherQueries = staffQueries.filter((q) => teacherIds.has(q.targetEmployeeId));
+        const openQueries = teacherQueries.filter((q) => q.status === 'open').length;
+        const respondedQueries = teacherQueries.filter((q) => q.status === 'responded').length;
+        const closedQueries = teacherQueries.filter((q) => q.status === 'closed').length;
+
+        const subjectsWithMarks = new Set(classMarks.map((m) => m.subjectId).filter(Boolean)).size;
+        const marksCoveragePct =
+          classSubjects.length > 0
+            ? Math.min(100, Math.round((subjectsWithMarks / classSubjects.length) * 100))
+            : null;
+
+        const passRate =
+          classMarks.length > 0
+            ? Math.round(
+                (classMarks.filter((m) => Number(m.totalScore || 0) >= 50).length / classMarks.length) * 100
+              )
+            : null;
+
+        // Weighted composite index from whichever real signals exist
+        const scoreParts: { value: number; weight: number }[] = [];
+        if (staffAttendanceRate !== null) scoreParts.push({ value: staffAttendanceRate, weight: 25 });
+        if (attendanceRate !== null) scoreParts.push({ value: attendanceRate, weight: 20 });
+        if (avgScore !== null) scoreParts.push({ value: avgScore, weight: 25 });
+        if (marksCoveragePct !== null && classMarks.length > 0) scoreParts.push({ value: marksCoveragePct, weight: 15 });
+        if (lpApprovalRate !== null) scoreParts.push({ value: lpApprovalRate, weight: 15 });
+        const totalWeight = scoreParts.reduce((s, p) => s + p.weight, 0);
+        const compositeScore =
+          totalWeight > 0
+            ? Math.round(scoreParts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight)
+            : primaryTeacher?.lastAppraisalScore ?? null;
+
+        const teacherPerf = {
+          primaryTeacher,
+          staffAttendanceRate,
+          teacherPresent,
+          teacherLate,
+          teacherAbsent,
+          staffAttendanceTotal: teacherStaffAtt.length,
+          teacherLessonPlans,
+          lpApproved,
+          lpNeedsRevision,
+          lpSubmitted,
+          lpApprovalRate,
+          teacherQueries,
+          openQueries,
+          respondedQueries,
+          closedQueries,
+          subjectsWithMarks,
+          marksCoveragePct,
+          passRate,
+          compositeScore,
+          appraisalScore: primaryTeacher?.lastAppraisalScore ?? null,
+        };
+
         return {
           cls,
           arms,
@@ -330,6 +506,7 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
           classPaymentsCount,
           classMarks,
           avgScore,
+          teacherPerf,
         };
       });
   }, [
@@ -345,6 +522,8 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
     attendance,
     invoices,
     payments,
+    lessonPlans,
+    staffQueries,
   ]);
 
   const filteredClasses = useMemo(() => {
@@ -785,6 +964,7 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
           {(
             [
               { key: 'overview', label: 'Overview', icon: Building2 },
+              { key: 'performance', label: 'Teacher Performance', icon: ClipboardCheck },
               { key: 'subjects', label: `Subjects (${classSubjects.length})`, icon: BookOpen },
               { key: 'students', label: `Students (${activeStudents.length})`, icon: Users },
               { key: 'timetable', label: `Timetable (${classTimetables.length})`, icon: Calendar },
@@ -1612,6 +1792,465 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
           </div>
         )}
 
+        {/* Detail Tab: Teacher Performance & Direct Access */}
+        {detailTab === 'performance' && (() => {
+          const perf = selectedEntry.teacherPerf;
+          const primaryTeacher = perf.primaryTeacher;
+          const waPhone = normalizeWhatsAppPhone(primaryTeacher?.phone);
+          const numericScore = Math.max(0, Math.min(100, Number(appraisalScore) || 0));
+          const scoreMeta = ratingForScore(numericScore);
+          const compositeMeta = perf.compositeScore !== null ? ratingForScore(perf.compositeScore) : null;
+
+          const handleSaveAppraisal = async (e: React.FormEvent) => {
+            e.preventDefault();
+            if (!primaryTeacher) return;
+            setSavingAction(true);
+            try {
+              const nowIso = new Date().toISOString();
+              const reviewEntry = {
+                id: `rev_${Date.now().toString(36)}`,
+                score: numericScore,
+                rating: scoreMeta.label,
+                ...(appraisalStrengths.trim() ? { strengths: appraisalStrengths.trim() } : {}),
+                ...(appraisalImprovements.trim() ? { improvements: appraisalImprovements.trim() } : {}),
+                ...(appraisalNote.trim() ? { note: appraisalNote.trim() } : {}),
+                classId: cls.id,
+                className: cls.name,
+                reviewedBy: actorEmail,
+                reviewedAt: nowIso,
+              };
+              const nextHistory = [reviewEntry, ...(primaryTeacher.appraisalHistory || [])].slice(0, 20);
+              await updateTenantRecord(school.id, 'employees', primaryTeacher.id, {
+                lastAppraisalScore: numericScore,
+                lastAppraisalNote: appraisalNote.trim() || appraisalStrengths.trim() || '',
+                lastAppraisalDate: nowIso,
+                lastAppraisalBy: actorEmail,
+                appraisalHistory: nextHistory,
+              });
+              await logAuditEvent(
+                school.id,
+                actorUid,
+                actorEmail,
+                'CLASS_TEACHER_APPRAISED',
+                'employees',
+                primaryTeacher.id,
+                `Appraised ${primaryTeacher.fullName} (${cls.name}): ${numericScore}/100 (${scoreMeta.label})`
+              );
+              setAppraisalStrengths('');
+              setAppraisalImprovements('');
+              setAppraisalNote('');
+              setNotice(`Saved performance appraisal for ${primaryTeacher.fullName} (${numericScore}/100 · ${scoreMeta.label}).`);
+            } catch (err) {
+              setNotice(err instanceof Error ? err.message : 'Unable to save performance appraisal.');
+            } finally {
+              setSavingAction(false);
+            }
+          };
+
+          if (!primaryTeacher) {
+            return (
+              <Card className="p-8 text-center space-y-3">
+                <UserCheck className="h-10 w-10 text-amber-400 mx-auto" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  No Class Teacher Assigned to {cls.name}
+                </h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Assign a class teacher to review their attendance, lesson plans, exam outcomes, queries, and submit formal appraisals.
+                </p>
+                <Button type="button" size="sm" onClick={() => openEditClassModal(cls)}>
+                  <Plus className="h-3.5 w-3.5" /> Assign Class Teacher
+                </Button>
+              </Card>
+            );
+          }
+
+          return (
+            <div className="space-y-5">
+              {/* Direct Access Bar */}
+              <Card className="p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  {primaryTeacher.photoUrl ? (
+                    <img
+                      src={primaryTeacher.photoUrl}
+                      alt={primaryTeacher.fullName}
+                      className="h-14 w-14 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="h-14 w-14 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 flex items-center justify-center font-bold text-lg shrink-0">
+                      {getInitials(primaryTeacher.fullName)}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white truncate">
+                        {primaryTeacher.fullName}
+                      </h3>
+                      {compositeMeta && perf.compositeScore !== null && (
+                        <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${compositeMeta.colorCls}`}>
+                          {perf.compositeScore}/100 · {compositeMeta.label}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 truncate">
+                      {primaryTeacher.roleTitle || 'Class Teacher'} · {cls.name} ({department})
+                      {primaryTeacher.employeeCode ? ` · ${primaryTeacher.employeeCode}` : ''}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                      {primaryTeacher.phone && <span>{primaryTeacher.phone}</span>}
+                      {primaryTeacher.email && <span>{primaryTeacher.email}</span>}
+                      {primaryTeacher.qualification && <span>{primaryTeacher.qualification}</span>}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {primaryTeacher.phone && (
+                    <a
+                      href={`tel:${primaryTeacher.phone}`}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" /> Call
+                    </a>
+                  )}
+                  {waPhone && (
+                    <a
+                      href={`https://wa.me/${waPhone}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                    </a>
+                  )}
+                  {primaryTeacher.email && (
+                    <a
+                      href={`mailto:${primaryTeacher.email}`}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Mail className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" /> Email
+                    </a>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setQueryModalTeacher(primaryTeacher);
+                      setQuerySubject(`${cls.name} — Performance Follow-up`);
+                      setQueryCategory('Academic Performance');
+                      setQuerySeverity('warning');
+                      setQueryMessage('');
+                      setQueryDueDate('');
+                    }}
+                  >
+                    <FileWarning className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" /> Send Query
+                  </Button>
+                  {onNavigate && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => onNavigate('hr_payroll')}>
+                      Staff Record
+                    </Button>
+                  )}
+                </div>
+              </Card>
+
+              {/* Performance Scorecard KPIs */}
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Composite Index</div>
+                  <div className="mt-1 text-xl font-bold text-emerald-700 dark:text-emerald-400">
+                    {perf.compositeScore !== null ? `${perf.compositeScore}%` : '—'}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {compositeMeta ? compositeMeta.label : 'No signals yet'}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Teacher Attendance</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                    {perf.staffAttendanceRate !== null ? `${perf.staffAttendanceRate}%` : '—'}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {perf.staffAttendanceTotal > 0
+                      ? `${perf.teacherPresent}P · ${perf.teacherLate}L · ${perf.teacherAbsent}A`
+                      : 'No staff logs'}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Class Attendance</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                    {attendanceRate !== null ? `${attendanceRate}%` : '—'}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {classAttendance.length > 0 ? `${attendanceSessions.length} session(s)` : 'No logs yet'}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Student Avg / Pass</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                    {avgScore !== null ? `${avgScore}%` : '—'}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {perf.passRate !== null ? `${perf.passRate}% pass (≥50%)` : 'No marks yet'}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Lesson Plans</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                    {perf.lpApproved} / {perf.teacherLessonPlans.length}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {loadingPerfData
+                      ? 'Loading...'
+                      : `${perf.lpSubmitted} pending · ${perf.lpNeedsRevision} rev.`}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-medium text-slate-500">Staff Queries</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                    {perf.teacherQueries.length}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {loadingPerfData
+                      ? 'Loading...'
+                      : `${perf.openQueries} open · ${perf.respondedQueries} replied`}
+                  </div>
+                </Card>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Appraisal Form */}
+                <Card className="p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Star className="h-4 w-4 text-amber-500" />
+                      Assess / Appraise Class Teacher
+                    </h3>
+                    {primaryTeacher.lastAppraisalScore !== undefined && (
+                      <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${ratingForScore(primaryTeacher.lastAppraisalScore).colorCls}`}>
+                        Last: {primaryTeacher.lastAppraisalScore}/100
+                      </span>
+                    )}
+                  </div>
+                  <form onSubmit={handleSaveAppraisal} className="space-y-3.5">
+                    <div>
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <label className="font-semibold text-slate-700 dark:text-slate-300">
+                          Appraisal Score (0–100)
+                        </label>
+                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${scoreMeta.colorCls}`}>
+                          {numericScore}/100 · {scoreMeta.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={numericScore}
+                          onChange={(e) => setAppraisalScore(e.target.value)}
+                          className="flex-1 accent-emerald-700"
+                        />
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={appraisalScore}
+                          onChange={(e) => setAppraisalScore(e.target.value)}
+                          className="w-20 h-9 text-xs text-center font-bold"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Strengths Observed
+                      </label>
+                      <Input
+                        value={appraisalStrengths}
+                        onChange={(e) => setAppraisalStrengths(e.target.value)}
+                        placeholder="e.g. Punctual, strong classroom control, timely marks..."
+                        className="text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Areas for Improvement
+                      </label>
+                      <Input
+                        value={appraisalImprovements}
+                        onChange={(e) => setAppraisalImprovements(e.target.value)}
+                        placeholder="e.g. Submit lesson plans earlier, follow up absentees..."
+                        className="text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Overall Review Notes
+                      </label>
+                      <Textarea
+                        value={appraisalNote}
+                        onChange={(e) => setAppraisalNote(e.target.value)}
+                        placeholder="Summary recommendation or comments for this teacher..."
+                        className="text-xs min-h-[70px]"
+                      />
+                    </div>
+                    <Button type="submit" size="sm" disabled={savingAction}>
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      {savingAction ? 'Saving Appraisal...' : 'Save Appraisal Score'}
+                    </Button>
+                  </form>
+                </Card>
+
+                {/* Appraisal History + Lesson Plans + Queries */}
+                <div className="space-y-5">
+                  <Card className="p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Appraisal History ({primaryTeacher.appraisalHistory?.length || 0})
+                    </h3>
+                    {!primaryTeacher.appraisalHistory || primaryTeacher.appraisalHistory.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No formal appraisal reviews recorded yet. Submit your first review using the form.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+                        {primaryTeacher.appraisalHistory.map((rev) => {
+                          const rMeta = ratingForScore(rev.score);
+                          return (
+                            <div
+                              key={rev.id}
+                              className="rounded-xl border border-slate-200 p-3 text-xs space-y-1 dark:border-slate-800"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${rMeta.colorCls}`}>
+                                  {rev.score}/100 · {rev.rating}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {new Date(rev.reviewedAt).toLocaleDateString()}
+                                </span>
+                              </div>
+                              {rev.strengths && (
+                                <div className="text-slate-700 dark:text-slate-300">
+                                  <strong>Strengths:</strong> {rev.strengths}
+                                </div>
+                              )}
+                              {rev.improvements && (
+                                <div className="text-slate-700 dark:text-slate-300">
+                                  <strong>Improve:</strong> {rev.improvements}
+                                </div>
+                              )}
+                              {rev.note && <div className="text-slate-600 dark:text-slate-400">{rev.note}</div>}
+                              <div className="text-[10px] text-slate-400">
+                                Reviewed by {rev.reviewedBy}
+                                {rev.className ? ` · ${rev.className}` : ''}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </Card>
+
+                  <Card className="p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Weekly Lesson Plans ({perf.teacherLessonPlans.length})
+                      </h3>
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('headmaster_desk')}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400 cursor-pointer"
+                        >
+                          Headmaster Desk
+                        </button>
+                      )}
+                    </div>
+                    {perf.teacherLessonPlans.length === 0 ? (
+                      <p className="text-xs text-slate-500">No weekly lesson plans submitted yet.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                        {perf.teacherLessonPlans.slice(0, 6).map((lp) => (
+                          <div key={lp.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                {lp.topic}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {lp.weekLabel} · {lp.subjectName || lp.className}
+                              </div>
+                            </div>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-semibold capitalize shrink-0 ${
+                                lp.status === 'approved'
+                                  ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : lp.status === 'needs_revision'
+                                    ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              }`}
+                            >
+                              {lp.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+
+                  <Card className="p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Queries Sent ({perf.teacherQueries.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQueryModalTeacher(primaryTeacher);
+                          setQuerySubject(`${cls.name} — Follow-up`);
+                          setQueryCategory('Academic Performance');
+                          setQuerySeverity('normal');
+                          setQueryMessage('');
+                          setQueryDueDate('');
+                        }}
+                        className="text-[11px] font-semibold text-amber-700 hover:underline dark:text-amber-400 cursor-pointer"
+                      >
+                        + Send Query
+                      </button>
+                    </div>
+                    {perf.teacherQueries.length === 0 ? (
+                      <p className="text-xs text-slate-500">No queries issued to this teacher.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                        {perf.teacherQueries.slice(0, 6).map((q) => (
+                          <div key={q.id} className="py-2 flex items-start justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                {q.subject}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {q.category} · {new Date(q.issuedAt).toLocaleDateString()}
+                              </div>
+                            </div>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-semibold capitalize shrink-0 ${
+                                q.status === 'closed'
+                                  ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : q.status === 'responded'
+                                    ? 'bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300'
+                                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              }`}
+                            >
+                              {q.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Link Subject Modal */}
         <Modal
           open={linkSubjectModalOpen}
@@ -1776,6 +2415,114 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
             </div>
           </form>
         </Modal>
+
+        {/* Send Staff Query Modal */}
+        <Modal
+          open={Boolean(queryModalTeacher)}
+          onClose={() => setQueryModalTeacher(null)}
+          title={queryModalTeacher ? `Send Query · ${queryModalTeacher.fullName}` : 'Send Query'}
+          subtitle="Issue a formal query that appears in the teacher's My Queries panel for response."
+          maxWidth="max-w-lg"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!queryModalTeacher || !querySubject.trim() || !queryMessage.trim()) return;
+              setSavingAction(true);
+              try {
+                const created = await issueStaffQuery(school.id, {
+                  targetEmployeeId: queryModalTeacher.id,
+                  subject: querySubject.trim(),
+                  category: queryCategory,
+                  severity: querySeverity,
+                  message: queryMessage.trim(),
+                  ...(queryDueDate ? { dueDate: queryDueDate } : {}),
+                });
+                setStaffQueries((prev) => [created, ...prev]);
+                setNotice(`Query sent to ${queryModalTeacher.fullName}.`);
+                setQueryModalTeacher(null);
+              } catch (err) {
+                setNotice(err instanceof Error ? err.message : 'Unable to send query.');
+              } finally {
+                setSavingAction(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Subject <span className="text-rose-500">*</span>
+              </label>
+              <Input
+                required
+                value={querySubject}
+                onChange={(e) => setQuerySubject(e.target.value)}
+                placeholder="e.g. Late submission of weekly lesson plans"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Category
+                </label>
+                <Select
+                  value={queryCategory}
+                  onChange={(e) => setQueryCategory(e.target.value as StaffQueryCategory)}
+                >
+                  <option value="Academic Performance">Academic Performance</option>
+                  <option value="Lesson Plan">Lesson Plan</option>
+                  <option value="Punctuality & Attendance">Punctuality &amp; Attendance</option>
+                  <option value="Conduct">Conduct</option>
+                  <option value="Administrative">Administrative</option>
+                  <option value="General">General</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Severity
+                </label>
+                <Select
+                  value={querySeverity}
+                  onChange={(e) => setQuerySeverity(e.target.value as StaffQuerySeverity)}
+                >
+                  <option value="normal">Normal</option>
+                  <option value="warning">Warning</option>
+                  <option value="urgent">Urgent</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Due Date
+                </label>
+                <Input
+                  type="date"
+                  value={queryDueDate}
+                  onChange={(e) => setQueryDueDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Query Details <span className="text-rose-500">*</span>
+              </label>
+              <Textarea
+                required
+                value={queryMessage}
+                onChange={(e) => setQueryMessage(e.target.value)}
+                placeholder="Clearly describe the observation and expected response..."
+                className="min-h-[96px]"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setQueryModalTeacher(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingAction}>
+                {savingAction ? 'Sending...' : 'Send Query'}
+              </Button>
+            </div>
+          </form>
+        </Modal>
       </div>
     );
   }
@@ -1799,6 +2546,11 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
           <Button type="button" size="sm" variant="outline" onClick={handleExportClasses} disabled={classes.length === 0}>
             <FileDown className="h-3.5 w-3.5" /> Export Excel
           </Button>
+          {onOpenPopulateCurriculum && (
+            <Button type="button" size="sm" variant="outline" onClick={onOpenPopulateCurriculum}>
+              <Layers className="h-3.5 w-3.5" /> Populate Classes &amp; Subjects
+            </Button>
+          )}
           {onNavigate && (
             <Button type="button" size="sm" variant="outline" onClick={() => onNavigate('academics')}>
               <BookOpen className="h-3.5 w-3.5" /> Academics Setup
@@ -1957,8 +2709,13 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             Add your first class to view its class teacher, subjects, student roster, weekly timetable, attendance, and fees in one place.
           </p>
-          <div className="flex items-center justify-center gap-2 pt-2">
-            <Button type="button" size="sm" onClick={openAddClassModal}>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            {onOpenPopulateCurriculum && (
+              <Button type="button" size="sm" onClick={onOpenPopulateCurriculum}>
+                <Layers className="h-3.5 w-3.5" /> Populate Classes &amp; Subjects
+              </Button>
+            )}
+            <Button type="button" size="sm" variant={onOpenPopulateCurriculum ? 'outline' : 'primary'} onClick={openAddClassModal}>
               <Plus className="h-3.5 w-3.5" /> Create First Class
             </Button>
             {onNavigate && (
@@ -2034,10 +2791,21 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
                     </button>
                   </div>
 
-                  {/* Class Teacher Block */}
-                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-                      Class Teacher{teachers.length > 1 ? 's' : ''}
+                  {/* Class Teacher Block + Direct Access & Performance */}
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 space-y-2.5 dark:border-slate-800 dark:bg-slate-900/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        Class Teacher{teachers.length > 1 ? 's' : ''}
+                      </span>
+                      {item.teacherPerf.compositeScore !== null && (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                            ratingForScore(item.teacherPerf.compositeScore).colorCls
+                          }`}
+                        >
+                          {item.teacherPerf.compositeScore}% Perf
+                        </span>
+                      )}
                     </div>
                     {teachers.length === 0 ? (
                       <div className="flex items-center justify-between gap-2">
@@ -2077,6 +2845,37 @@ export const ClassesDirectoryModule: React.FC<ClassesDirectoryModuleProps> = ({
                             </div>
                           </div>
                         ))}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                          {teachers[0]?.phone && (
+                            <a
+                              href={`tel:${teachers[0].phone}`}
+                              title="Call Class Teacher"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <Phone className="h-3 w-3 text-emerald-700 dark:text-emerald-400" /> Call
+                            </a>
+                          )}
+                          {teachers[0]?.email && (
+                            <a
+                              href={`mailto:${teachers[0].email}`}
+                              title="Email Class Teacher"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <Mail className="h-3 w-3 text-sky-600 dark:text-sky-400" /> Email
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedClassId(cls.id);
+                              setDetailTab('performance');
+                              setAppraisalScore(String(teachers[0]?.lastAppraisalScore ?? 80));
+                            }}
+                            className="ml-auto inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300 cursor-pointer"
+                          >
+                            <ClipboardCheck className="h-3 w-3" /> Review Teacher
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

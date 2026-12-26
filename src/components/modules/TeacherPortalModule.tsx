@@ -67,7 +67,11 @@ import {
 import { downloadReportCardPdf } from '../../lib/pdfService';
 import { computeStudentAttendanceSummary } from '../../lib/reportCardTheme';
 import { formatDate, getInitials } from '../../lib/utils';
-import { resolveSchoolWhatsAppHref, WhatsAppButton } from '../../lib/whatsapp';
+import {
+  resolveSchoolStaffGroupHref,
+  resolveSchoolWhatsAppHref,
+  WhatsAppButton,
+} from '../../lib/whatsapp';
 import { convertPdfToSlidePages } from '../../lib/pdfCanvasRenderer';
 import { convertPptxToSlideImageFiles } from '../../lib/officeDocumentRenderer';
 import { Button, Card, Input, Modal, Select, Textarea } from '../ui/Primitives';
@@ -1074,14 +1078,28 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                     school,
                     `Hello ${school.name}, I am ${activeTeacher?.fullName || actorEmail} from the Teacher Portal.`
                   );
-                  return schoolWa ? (
-                    <WhatsAppButton
-                      href={schoolWa}
-                      label="School WhatsApp"
-                      size="sm"
-                      title={`Send a WhatsApp message to ${school.name}`}
-                    />
-                  ) : null;
+                  const staffGroupWa = resolveSchoolStaffGroupHref(school);
+                  return (
+                    <>
+                      {schoolWa && (
+                        <WhatsAppButton
+                          href={schoolWa}
+                          label="School WhatsApp"
+                          size="sm"
+                          title={`Send a WhatsApp message to ${school.name}`}
+                        />
+                      )}
+                      {staffGroupWa && (
+                        <WhatsAppButton
+                          href={staffGroupWa}
+                          label="Staff Group"
+                          size="sm"
+                          variant="soft"
+                          title={`Join ${school.name} Staff WhatsApp Group`}
+                        />
+                      )}
+                    </>
+                  );
                 })()}
               </div>
             </div>
@@ -1244,13 +1262,27 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                   school,
                   `Hello ${school.name}, I am ${activeTeacher?.fullName || actorEmail} from the Teacher Portal.`
                 );
-                return schoolWa ? (
-                  <WhatsAppButton
-                    href={schoolWa}
-                    label="Message School"
-                    size="sm"
-                    title={`Send a WhatsApp message to ${school.name}`}
-                  />
+                const staffGroupWa = resolveSchoolStaffGroupHref(school);
+                return schoolWa || staffGroupWa ? (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {schoolWa && (
+                      <WhatsAppButton
+                        href={schoolWa}
+                        label="Message School"
+                        size="sm"
+                        title={`Send a WhatsApp message to ${school.name}`}
+                      />
+                    )}
+                    {staffGroupWa && (
+                      <WhatsAppButton
+                        href={staffGroupWa}
+                        label="Staff Group"
+                        size="sm"
+                        variant="soft"
+                        title={`Join ${school.name} Staff WhatsApp Group`}
+                      />
+                    )}
+                  </div>
                 ) : null;
               })()}
             </div>

@@ -26,6 +26,7 @@ import { formatDate } from '../../lib/utils';
 import {
   buildWhatsAppHref,
   isValidWhatsAppInput,
+  resolveSchoolParentGroupHref,
   resolveSchoolWhatsAppHref,
   WhatsAppButton,
   WhatsAppIcon,
@@ -352,12 +353,14 @@ export const AdminFeedingMenuEditorCard: React.FC<AdminFeedingMenuEditorCardProp
       await updateSchoolProfile(school.id, {
         weeklyFeedingMenu: nextMenu,
         parentWhatsAppUrl: trimmedWa || '',
+        parentWhatsAppGroupUrl: trimmedWa || '',
         parentSupportPhone: parentSupportPhone.trim() || '',
       });
       const updatedSchool: School = {
         ...school,
         weeklyFeedingMenu: nextMenu,
         parentWhatsAppUrl: trimmedWa || '',
+        parentWhatsAppGroupUrl: trimmedWa || '',
         parentSupportPhone: parentSupportPhone.trim() || '',
       };
       onSchoolUpdated?.(updatedSchool);
@@ -524,26 +527,42 @@ export const SchoolWhatsAppEditorCard: React.FC<SchoolWhatsAppEditorCardProps> =
   onSaved,
 }) => {
   const [waPhone, setWaPhone] = useState(school.schoolWhatsAppPhone || '');
-  const [waUrl, setWaUrl] = useState(school.schoolWhatsAppUrl || school.parentWhatsAppUrl || '');
+  const [waUrl, setWaUrl] = useState(school.schoolWhatsAppUrl || '');
+  const [staffGroupUrl, setStaffGroupUrl] = useState(school.staffWhatsAppGroupUrl || '');
+  const [parentGroupUrl, setParentGroupUrl] = useState(
+    school.parentWhatsAppGroupUrl || school.parentWhatsAppUrl || ''
+  );
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
-  const previewHref =
+  const previewDirectHref =
     buildWhatsAppHref(waUrl, `Hello ${school.name}, I am reaching out from the school portal.`) ||
     buildWhatsAppHref(waPhone, `Hello ${school.name}, I am reaching out from the school portal.`);
+  const previewStaffGroupHref = buildWhatsAppHref(staffGroupUrl);
+  const previewParentGroupHref = buildWhatsAppHref(parentGroupUrl);
 
   const handleSave = async () => {
     setError('');
     setFeedback('');
     const trimmedPhone = waPhone.trim();
     const trimmedUrl = waUrl.trim();
+    const trimmedStaffGroup = staffGroupUrl.trim();
+    const trimmedParentGroup = parentGroupUrl.trim();
     if (trimmedPhone && !buildWhatsAppHref(trimmedPhone)) {
       setError('Enter a valid school WhatsApp phone number (e.g. +233 24 123 4567 or 024 123 4567).');
       return;
     }
     if (trimmedUrl && !isValidWhatsAppInput(trimmedUrl)) {
-      setError('WhatsApp link must be a valid https://wa.me/..., https://chat.whatsapp.com/..., or WhatsApp channel URL.');
+      setError('School WhatsApp link must be a valid https://wa.me/..., https://chat.whatsapp.com/..., or WhatsApp channel URL.');
+      return;
+    }
+    if (trimmedStaffGroup && !isValidWhatsAppInput(trimmedStaffGroup)) {
+      setError('Staff WhatsApp group link must be a valid https://chat.whatsapp.com/... or WhatsApp URL.');
+      return;
+    }
+    if (trimmedParentGroup && !isValidWhatsAppInput(trimmedParentGroup)) {
+      setError("Parents' WhatsApp group link must be a valid https://chat.whatsapp.com/... or WhatsApp URL.");
       return;
     }
     setSaving(true);
@@ -551,14 +570,16 @@ export const SchoolWhatsAppEditorCard: React.FC<SchoolWhatsAppEditorCardProps> =
       const updates: Partial<School> = {
         schoolWhatsAppPhone: trimmedPhone,
         schoolWhatsAppUrl: trimmedUrl,
-        parentWhatsAppUrl: trimmedUrl || '',
+        staffWhatsAppGroupUrl: trimmedStaffGroup,
+        parentWhatsAppGroupUrl: trimmedParentGroup,
+        parentWhatsAppUrl: trimmedParentGroup,
       };
       await updateSchoolProfile(school.id, updates);
       onSchoolUpdated?.({ ...school, ...updates });
       const msg =
-        trimmedPhone || trimmedUrl
-          ? 'School WhatsApp button updated for students, teachers, and parents.'
-          : 'School WhatsApp button cleared.';
+        trimmedPhone || trimmedUrl || trimmedStaffGroup || trimmedParentGroup
+          ? 'School WhatsApp chat and separate Staff/Parent group links updated.'
+          : 'School WhatsApp settings cleared.';
       setFeedback(msg);
       onSaved?.(msg);
     } catch (err) {
@@ -577,10 +598,10 @@ export const SchoolWhatsAppEditorCard: React.FC<SchoolWhatsAppEditorCardProps> =
           </div>
           <div>
             <h3 className="font-display text-base font-bold text-slate-950 dark:text-white">
-              School WhatsApp Button
+              School WhatsApp Chat &amp; Group Links
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-              Let students, teachers, and parents tap a green WhatsApp button right inside their portal to message your school&apos;s WhatsApp number, group, or page.
+              Configure your school&apos;s direct WhatsApp chat button (for staff, parents, and students) plus separate invite links for the <strong>Staff WhatsApp Group</strong> and <strong>Parents&apos; WhatsApp Group</strong>.
             </p>
           </div>
         </div>
@@ -606,45 +627,90 @@ export const SchoolWhatsAppEditorCard: React.FC<SchoolWhatsAppEditorCardProps> =
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
         <div>
-          <label className="block font-semibold mb-1">School WhatsApp Phone Number</label>
+          <label className="block font-semibold mb-1">School WhatsApp Phone Number (Direct Chat)</label>
           <Input
             placeholder="e.g. +233 24 123 4567 or 024 123 4567"
             value={waPhone}
             onChange={(e) => setWaPhone(e.target.value)}
           />
           <p className="mt-1 text-[11px] text-slate-500">
-            Users will open a direct chat to this number.
+            Staff, parents, and students tap to send a direct WhatsApp message to the school.
           </p>
         </div>
         <div>
-          <label className="block font-semibold mb-1">School WhatsApp Link / Page / Group (Optional)</label>
+          <label className="block font-semibold mb-1">School WhatsApp Direct Link / Page (Optional)</label>
           <Input
             type="url"
-            placeholder="https://wa.me/... or https://chat.whatsapp.com/..."
+            placeholder="https://wa.me/233..."
             value={waUrl}
             onChange={(e) => setWaUrl(e.target.value)}
           />
           <p className="mt-1 text-[11px] text-slate-500">
-            If filled, this link takes priority over the phone number.
+            Optional direct wa.me or channel link. Overrides the phone number if filled.
+          </p>
+        </div>
+        <div>
+          <label className="block font-semibold mb-1">Staff WhatsApp Group Link (Staff Only)</label>
+          <Input
+            type="url"
+            placeholder="https://chat.whatsapp.com/..."
+            value={staffGroupUrl}
+            onChange={(e) => setStaffGroupUrl(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-slate-500">
+            Visible only to teachers and school staff inside their portals.
+          </p>
+        </div>
+        <div>
+          <label className="block font-semibold mb-1">Parents&apos; WhatsApp Group Link (Parents Only)</label>
+          <Input
+            type="url"
+            placeholder="https://chat.whatsapp.com/..."
+            value={parentGroupUrl}
+            onChange={(e) => setParentGroupUrl(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-slate-500">
+            Visible only to parents/guardians inside the Parent Portal.
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/25">
         <span className="text-slate-700 dark:text-slate-300">
-          {previewHref
-            ? 'Live preview (shown to Students, Teachers & Parents):'
-            : 'Enter a phone number or link above to enable the WhatsApp button.'}
+          {previewDirectHref || previewStaffGroupHref || previewParentGroupHref
+            ? 'Live previews:'
+            : 'Enter a phone number or group link above to enable WhatsApp buttons.'}
         </span>
-        {previewHref && (
-          <WhatsAppButton
-            href={previewHref}
-            label="Message School on WhatsApp"
-            size="sm"
-          />
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {previewDirectHref && (
+            <WhatsAppButton
+              href={previewDirectHref}
+              label="School WhatsApp"
+              size="xs"
+              title="Direct chat shown to staff, parents, and students"
+            />
+          )}
+          {previewStaffGroupHref && (
+            <WhatsAppButton
+              href={previewStaffGroupHref}
+              label="Staff Group"
+              size="xs"
+              variant="soft"
+              title="Group link shown only to staff"
+            />
+          )}
+          {previewParentGroupHref && (
+            <WhatsAppButton
+              href={previewParentGroupHref}
+              label="Parents Group"
+              size="xs"
+              variant="outline"
+              title="Group link shown only to parents"
+            />
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -680,6 +746,7 @@ export const ParentSettingsTab: React.FC<ParentSettingsTabProps> = ({
     school,
     `Hello ${school.name}, I am a parent reaching out from the Parent Portal.`
   );
+  const safeParentGroupUrl = resolveSchoolParentGroupHref(school);
   const primaryGuardianName = scopedStudents[0]?.guardianName || actorEmail.split('@')[0] || 'Parent';
   const primaryGuardianPhone = scopedStudents[0]?.guardianPhone || '';
 
@@ -920,6 +987,15 @@ export const ParentSettingsTab: React.FC<ParentSettingsTabProps> = ({
               href={safeWaUrl}
               label="Message School on WhatsApp"
               size="sm"
+            />
+          )}
+          {safeParentGroupUrl && (
+            <WhatsAppButton
+              href={safeParentGroupUrl}
+              label="Join Parents' WhatsApp Group"
+              size="sm"
+              variant="soft"
+              title="Open the Parents' WhatsApp Group"
             />
           )}
         </div>

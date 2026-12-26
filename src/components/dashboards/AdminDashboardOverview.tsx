@@ -105,6 +105,7 @@ interface AdminDashboardOverviewProps {
   onOpenTopUp: () => void;
   onNavigate: (nav: string) => void;
   ownerPricingRules?: PlatformPricingRules;
+  canChatCeo?: boolean;
 }
 
 interface AdminLedgerRow {
@@ -148,10 +149,11 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   onOpenTopUp,
   onNavigate,
   ownerPricingRules,
+  canChatCeo = false,
 }) => {
   const ownerWhatsAppHref = resolveOwnerWhatsAppHref(
     ownerPricingRules,
-    `Hello EDUGAP System Owner, I am the administrator for ${school.name} (${school.schoolCode}). I need assistance.`
+    `Hello CEO of EduGap, I am contacting you regarding ${school.name} (${school.schoolCode}). I need assistance.`
   );
   const [cashflowTab, setCashflowTab] = useState<CashflowPoolTab>('all');
   const [ledgerIdQuery, setLedgerIdQuery] = useState('');
@@ -486,13 +488,13 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
             <UserPlus className="h-3.5 w-3.5" /> New Admission
           </button>
 
-          {isAdminOrOwner && ownerWhatsAppHref && (
+          {canChatCeo && ownerWhatsAppHref && (
             <WhatsAppButton
               href={ownerWhatsAppHref}
-              label="WhatsApp Owner"
+              label="Chat CEO of EduGap"
               size="sm"
               className="rounded-xl shadow-sm"
-              title="Contact EDUGAP System Owner via WhatsApp"
+              title="Chat with the CEO of EduGap via WhatsApp"
             />
           )}
         </div>
@@ -1152,7 +1154,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                 </span>
               </button>
             ))}
-            {isAdminOrOwner && ownerWhatsAppHref && (
+            {canChatCeo && ownerWhatsAppHref && (
               <a
                 href={ownerWhatsAppHref}
                 target="_blank"
@@ -1161,7 +1163,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
               >
                 <WhatsAppIcon className="h-5 w-5 text-[#16a34a] dark:text-emerald-400" />
                 <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 whitespace-nowrap">
-                  WhatsApp Owner
+                  Chat CEO of EduGap
                 </span>
               </a>
             )}
