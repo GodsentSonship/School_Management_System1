@@ -124,6 +124,8 @@ export function getEffectiveSchoolDepartments(
       headName: d.headName ?? base?.headName,
       headEmail: d.headEmail ?? base?.headEmail,
       headPhone: d.headPhone ?? base?.headPhone,
+      teachingMode: d.teachingMode ?? base?.teachingMode,
+      timetablePeriods: d.timetablePeriods ?? base?.timetablePeriods,
       order: typeof d.order === 'number' ? d.order : base?.order ?? idx + 10,
     });
   });

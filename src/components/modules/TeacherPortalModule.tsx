@@ -95,6 +95,12 @@ import {
   getHeadedDepartmentsForEmployee,
   normalizeDepartmentName,
 } from '../../lib/departmentUtils';
+import {
+  doesTeacherTeachSubjectInClass,
+  getSubjectColor,
+  getTeacherColor,
+  getShortInitials,
+} from '../../lib/timetableColors';
 import { CalendarDays } from 'lucide-react';
 
 export type TeacherTab =
@@ -377,6 +383,10 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
         sub.teacherId === activeTeacher.id ||
         sub.teacherIds?.includes(activeTeacher.id) ||
         activeTeacher.subjectIds?.includes(sub.id) ||
+        Boolean(
+          sub.classTeacherMap &&
+            Object.values(sub.classTeacherMap).includes(activeTeacher.id)
+        ) ||
         teacherTimetables.some((slot) => slot.subjectId === sub.id)
     );
 
@@ -393,14 +403,42 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
         .filter((slot) => slot.subjectId === sub.id)
         .map((slot) => slot.classId);
 
-      const explicitClassIds = Array.from(
-        new Set([...(sub.classIds || []), ...timetableClassIds])
+      const mappedClassIds = sub.classTeacherMap
+        ? Object.entries(sub.classTeacherMap)
+            .filter(([, tid]) => tid === activeTeacher.id)
+            .map(([cid]) => cid)
+        : [];
+
+      const isExplicitlyOnEmp = Boolean(activeTeacher.subjectIds?.includes(sub.id));
+
+      const candidateClassIds = Array.from(
+        new Set([...(sub.classIds || []), ...mappedClassIds, ...timetableClassIds])
       );
 
-      if (explicitClassIds.length > 0) {
-        explicitClassIds.forEach((cid) => addSubjectToClass(cid, sub));
+      if (candidateClassIds.length > 0) {
+        candidateClassIds.forEach((cid) => {
+          const explicitOther =
+            sub.classTeacherMap?.[cid] && sub.classTeacherMap[cid] !== activeTeacher.id;
+          const matchesTimetable = timetableClassIds.includes(cid);
+          const matchesMap = mappedClassIds.includes(cid);
+          if (
+            matchesTimetable ||
+            matchesMap ||
+            (!explicitOther &&
+              (doesTeacherTeachSubjectInClass(sub, activeTeacher.id, cid) ||
+                isExplicitlyOnEmp))
+          ) {
+            addSubjectToClass(cid, sub);
+          }
+        });
       } else if (activeTeacher.assignedClassIds && activeTeacher.assignedClassIds.length > 0) {
-        activeTeacher.assignedClassIds.forEach((cid) => addSubjectToClass(cid, sub));
+        activeTeacher.assignedClassIds.forEach((cid) => {
+          const explicitOther =
+            sub.classTeacherMap?.[cid] && sub.classTeacherMap[cid] !== activeTeacher.id;
+          if (!explicitOther) {
+            addSubjectToClass(cid, sub);
+          }
+        });
       }
     });
 
@@ -1308,6 +1346,7 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
             canEditAllDepartments={allowTeacherSwitch}
             onSlotSaved={onTimetableSlotSaved}
             onSlotDeleted={onTimetableSlotDeleted}
+            onSchoolUpdated={onSchoolUpdated}
           />
         </div>
       ) : tab === 'dept_teachers' ? (
@@ -1532,12 +1571,18 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                     const count = students.filter(
                       (s) => s.classId === entry.classRoom.id && s.status === 'active'
                     ).length;
+                    const subNames = entry.taughtSubjects
+                      .map((s) => s.code || s.name)
+                      .slice(0, 2)
+                      .join(', ');
                     const subLabel =
-                      entry.taughtSubjects.length > 0
-                        ? entry.taughtSubjects.map((s) => s.code || s.name).slice(0, 2).join(', ')
+                      entry.isHomeroom && entry.taughtSubjects.length > 0
+                        ? `Homeroom + ${subNames}`
                         : entry.isHomeroom
                           ? 'Homeroom'
-                          : `${count} students`;
+                          : entry.taughtSubjects.length > 0
+                            ? subNames
+                            : `${count} students`;
                     return (
                       <button
                         key={entry.classRoom.id}
@@ -2264,18 +2309,44 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
                       No timetable periods assigned yet. Periods prepared by your Departmental Head appear here.
                     </p>
                   ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                      {teacherTimetableSlots.map((slot) => (
-                        <div key={slot.id} className="flex items-center justify-between py-2.5">
-                          <div>
-                            <div className="font-semibold">
-                              {classes.find((c) => c.id === slot.classId)?.name || 'Class'} ({slot.arm}) ·{' '}
-                              {subjects.find((s) => s.id === slot.subjectId)?.name || 'Subject'}
+                    <div className="space-y-2 text-xs">
+                      {teacherTimetableSlots.map((slot) => {
+                        const subj = subjects.find((s) => s.id === slot.subjectId);
+                        const cls = classes.find((c) => c.id === slot.classId);
+                        const subColor = getSubjectColor(subj?.id || subj?.name || slot.subjectId, subj?.color);
+                        const tchColor = getTeacherColor(activeTeacher?.id || activeTeacher?.fullName || 'me');
+                        return (
+                          <div
+                            key={slot.id}
+                            className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${subColor.bg} ${subColor.border}`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="h-3 w-3 rounded-full shrink-0 ring-2 ring-white/70 dark:ring-slate-900/70"
+                                style={{ backgroundColor: subColor.swatch }}
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                <div className={`font-semibold truncate ${subColor.text}`}>
+                                  {subj?.name || 'Subject'}
+                                  <span className="font-normal opacity-80">
+                                    {' '}· {cls?.name || 'Class'} ({slot.arm})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] opacity-80 tabular-nums font-mono">
+                                  {slot.day} · {slot.startTime}–{slot.endTime}
+                                </div>
+                              </div>
                             </div>
-                            <div className="text-slate-500">{slot.day} · {slot.startTime}–{slot.endTime}</div>
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${tchColor.solidBg}`}
+                              title={activeTeacher?.fullName || 'Assigned Teacher'}
+                            >
+                              {getShortInitials(activeTeacher?.fullName || 'T')}
+                            </span>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </Card>

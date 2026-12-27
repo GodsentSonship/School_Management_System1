@@ -5612,6 +5612,81 @@ export async function deleteDepartmentTimetableSlot(schoolId: string, slotId: st
   }
 }
 
+export async function bulkSaveDepartmentTimetableSlots(
+  schoolId: string,
+  payload: {
+    department: string;
+    conflictMode: 'skip' | 'replace';
+    slots: Array<{
+      classId: string;
+      arm: string;
+      day: string;
+      startTime: string;
+      endTime: string;
+      subjectId: string;
+      teacherId?: string;
+      room?: string;
+    }>;
+  }
+): Promise<{
+  savedSlots: import('../types/edugap').TimetableSlot[];
+  replacedSlotIds: string[];
+  skipped: Array<{ index: number; reason: string }>;
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/department-timetable/bulk`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    savedSlots?: import('../types/edugap').TimetableSlot[];
+    replacedSlotIds?: string[];
+    skipped?: Array<{ index: number; reason: string }>;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to import timetable periods (HTTP ${res.status}).`);
+  }
+  return {
+    savedSlots: data.savedSlots || [],
+    replacedSlotIds: data.replacedSlotIds || [],
+    skipped: data.skipped || [],
+  };
+}
+
+export async function saveDepartmentTimetableConfig(
+  schoolId: string,
+  departmentName: string,
+  payload: {
+    teachingMode?: import('../types/edugap').TeachingMode;
+    timetablePeriods?: import('../types/edugap').TimetablePeriodTemplate[];
+  }
+): Promise<{
+  school?: School;
+  department: import('../types/edugap').AcademicDepartmentConfig;
+}> {
+  const res = await authenticatedFetch(
+    `/api/schools/${encodeURIComponent(schoolId)}/departments/${encodeURIComponent(departmentName)}/timetable-config`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    school?: School;
+    department?: import('../types/edugap').AcademicDepartmentConfig;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.department) {
+    throw new Error(data.error || `Failed to update department timetable settings (HTTP ${res.status}).`);
+  }
+  return { school: data.school, department: data.department };
+}
+
 export async function submitTeacherAssignmentRequest(
   schoolId: string,
   payload: {

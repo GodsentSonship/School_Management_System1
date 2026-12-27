@@ -1062,18 +1062,27 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     timetables
       .filter((slot) => slot.teacherId === matchedTeacherEmp.id)
       .forEach((slot) => assignedClassIds.add(slot.classId));
-    subjects
-      .filter(
-        (sub) =>
-          sub.teacherId === matchedTeacherEmp.id ||
-          sub.teacherIds?.includes(matchedTeacherEmp.id) ||
-          matchedTeacherEmp.subjectIds?.includes(sub.id)
-      )
-      .forEach((sub) => {
-        if (sub.classIds && sub.classIds.length > 0) {
-          sub.classIds.forEach((cid) => assignedClassIds.add(cid));
-        }
-      });
+    subjects.forEach((sub) => {
+      const mappedClassIds = sub.classTeacherMap
+        ? Object.entries(sub.classTeacherMap)
+            .filter(([, tid]) => tid === matchedTeacherEmp.id)
+            .map(([cid]) => cid)
+        : [];
+      const isGeneralTeacher =
+        sub.teacherId === matchedTeacherEmp.id ||
+        sub.teacherIds?.includes(matchedTeacherEmp.id) ||
+        matchedTeacherEmp.subjectIds?.includes(sub.id);
+
+      mappedClassIds.forEach((cid) => assignedClassIds.add(cid));
+      if (isGeneralTeacher && sub.classIds && sub.classIds.length > 0) {
+        sub.classIds.forEach((cid) => {
+          const explicitOther = sub.classTeacherMap?.[cid];
+          if (!explicitOther || explicitOther === matchedTeacherEmp.id) {
+            assignedClassIds.add(cid);
+          }
+        });
+      }
+    });
     return Array.from(assignedClassIds).sort();
   }, [isTeacherRole, matchedTeacherEmp, headedDepartments, currentSchool, classes, timetables, subjects]);
 
@@ -1194,7 +1203,11 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
       (sub) =>
         sub.teacherId === matchedTeacherEmp.id ||
         sub.teacherIds?.includes(matchedTeacherEmp.id) ||
-        matchedTeacherEmp.subjectIds?.includes(sub.id)
+        matchedTeacherEmp.subjectIds?.includes(sub.id) ||
+        Boolean(
+          sub.classTeacherMap &&
+            Object.values(sub.classTeacherMap).includes(matchedTeacherEmp.id)
+        )
     );
     const empSubjectIds = new Set(empSubjects.map((s) => s.id));
     const filteredClasses = classes.filter((c) => assignedClassIds.has(c.id));

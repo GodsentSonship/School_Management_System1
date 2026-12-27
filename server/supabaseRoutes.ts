@@ -10444,10 +10444,29 @@ export function registerSupabaseRoutes(
       (subRows || []).forEach((sub) => {
         const d = (sub.data && typeof sub.data === 'object' ? sub.data : {}) as Record<string, unknown>;
         const tIds = Array.isArray(d.teacherIds) ? (d.teacherIds as unknown[]).map(String) : [];
-        if (String(d.teacherId || '') === empId || tIds.includes(empId)) {
+        const rawMap =
+          d.classTeacherMap && typeof d.classTeacherMap === 'object' && !Array.isArray(d.classTeacherMap)
+            ? (d.classTeacherMap as Record<string, unknown>)
+            : {};
+        const mappedClassIds = Object.entries(rawMap)
+          .filter(([, tid]) => String(tid || '') === empId)
+          .map(([cid]) => cid);
+        const isGeneralTeacher =
+          String(d.teacherId || '') === empId ||
+          tIds.includes(empId) ||
+          subjectSet.has(String(sub.id));
+
+        if (mappedClassIds.length > 0 || isGeneralTeacher) {
           subjectSet.add(String(sub.id));
-          if (Array.isArray(d.classIds)) {
-            (d.classIds as unknown[]).forEach((cid) => assignedClassSet.add(String(cid)));
+          mappedClassIds.forEach((cid) => assignedClassSet.add(cid));
+          if (isGeneralTeacher && Array.isArray(d.classIds)) {
+            (d.classIds as unknown[]).forEach((cid) => {
+              const cidStr = String(cid);
+              const explicitOther = rawMap[cidStr] ? String(rawMap[cidStr]) : '';
+              if (!explicitOther || explicitOther === empId) {
+                assignedClassSet.add(cidStr);
+              }
+            });
           }
         }
       });
@@ -14325,8 +14344,44 @@ export function registerSupabaseRoutes(
         description?: string;
         headEmployeeId?: string;
         order?: number;
+        teachingMode?: string;
+        timetablePeriods?: Array<{
+          id?: string;
+          label?: string;
+          startTime?: string;
+          endTime?: string;
+          isBreak?: boolean;
+        }>;
       }[];
       classDepartments?: Record<string, string>;
+    };
+
+    const VALID_TEACHING_MODES = new Set(['class_teacher', 'subject_based', 'hybrid']);
+    const sanitizeTimetablePeriods = (rawPeriods: unknown) => {
+      if (!Array.isArray(rawPeriods)) return undefined;
+      const cleaned = rawPeriods
+        .filter((p) => p && typeof p === 'object')
+        .slice(0, 20)
+        .map((p, idx) => {
+          const item = p as Record<string, unknown>;
+          const startTime = String(item.startTime || '').trim();
+          const endTime = String(item.endTime || '').trim();
+          const label = String(item.label || '').trim().slice(0, 60) || `Period ${idx + 1}`;
+          return {
+            id: String(item.id || `p_${idx + 1}`).trim().slice(0, 40),
+            label,
+            startTime,
+            endTime,
+            ...(item.isBreak ? { isBreak: true } : {}),
+          };
+        })
+        .filter(
+          (p) =>
+            /^\d{2}:\d{2}$/.test(p.startTime) &&
+            /^\d{2}:\d{2}$/.test(p.endTime) &&
+            p.startTime < p.endTime
+        );
+      return cleaned.length > 0 ? cleaned : undefined;
     };
 
     if (!Array.isArray(body.academicDepartments) || body.academicDepartments.length === 0) {
@@ -14352,12 +14407,27 @@ export function registerSupabaseRoutes(
         empMap.set(String(e.id), (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>);
       });
 
+      const prevDataForDepts = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const existingDeptsArr = Array.isArray(prevDataForDepts.academicDepartments)
+        ? (prevDataForDepts.academicDepartments as Record<string, unknown>[])
+        : [];
+
       const normalizedDepts = body.academicDepartments
         .filter((d) => String(d.name || '').trim().length > 0)
         .map((d, idx) => {
           const cleanName = normServerDept(d.name);
           const empId = d.headEmployeeId ? String(d.headEmployeeId).trim() : '';
           const emp = empId ? empMap.get(empId) : undefined;
+          const existingMatch = existingDeptsArr.find(
+            (ex) =>
+              (d.id && String(ex.id || '') === String(d.id)) ||
+              normServerDept(String(ex.name || '')).toLowerCase() === cleanName.toLowerCase()
+          );
+          const rawMode = String(d.teachingMode || existingMatch?.teachingMode || '').trim();
+          const validMode = VALID_TEACHING_MODES.has(rawMode) ? rawMode : undefined;
+          const sanitizedPeriods =
+            sanitizeTimetablePeriods(d.timetablePeriods) ||
+            sanitizeTimetablePeriods(existingMatch?.timetablePeriods);
           return {
             id: String(d.id || `dept_${idx + 1}`).trim(),
             name: cleanName,
@@ -14371,6 +14441,8 @@ export function registerSupabaseRoutes(
                   headPhone: String(emp.phone || ''),
                 }
               : {}),
+            ...(validMode ? { teachingMode: validMode } : {}),
+            ...(sanitizedPeriods ? { timetablePeriods: sanitizedPeriods } : {}),
             order: typeof d.order === 'number' ? d.order : idx + 1,
           };
         });
@@ -14429,6 +14501,154 @@ export function registerSupabaseRoutes(
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to save academic departments.',
+      });
+    }
+  });
+
+  // Scoped HOD / Admin endpoint to update ONLY a single department's teachingMode and timetablePeriods
+  app.patch('/api/schools/:schoolId/departments/:departmentName/timetable-config', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    const rawDeptName = decodeURIComponent(String(req.params.departmentName || '')).trim();
+    const targetDeptName = normServerDept(rawDeptName);
+    if (!schoolId || !targetDeptName) {
+      return res.status(400).json({ error: 'schoolId and departmentName are required.' });
+    }
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const authCheck = await canManageDepartmentTimetable({
+      adminClient: ctx.adminClient,
+      schoolId,
+      uid: ctx.user.id,
+      userEmail: ctx.user.email || '',
+      isPlatformAdmin: ctx.isPlatformAdmin,
+      targetDepartment: targetDeptName,
+    });
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        error: `You do not have permission to update timetable settings for the ${targetDeptName} department.`,
+      });
+    }
+
+    const body = (req.body || {}) as {
+      teachingMode?: string;
+      timetablePeriods?: unknown;
+    };
+
+    const VALID_MODES = new Set(['class_teacher', 'subject_based', 'hybrid']);
+    let nextMode: string | undefined;
+    if (body.teachingMode !== undefined) {
+      const m = String(body.teachingMode || '').trim();
+      if (!VALID_MODES.has(m)) {
+        return res.status(400).json({ error: 'teachingMode must be class_teacher, subject_based, or hybrid.' });
+      }
+      nextMode = m;
+    }
+
+    let nextPeriods: Array<{ id: string; label: string; startTime: string; endTime: string; isBreak?: boolean }> | undefined;
+    if (body.timetablePeriods !== undefined) {
+      if (!Array.isArray(body.timetablePeriods)) {
+        return res.status(400).json({ error: 'timetablePeriods must be an array.' });
+      }
+      const cleaned = body.timetablePeriods
+        .filter((p) => p && typeof p === 'object')
+        .slice(0, 20)
+        .map((p, idx) => {
+          const item = p as Record<string, unknown>;
+          return {
+            id: String(item.id || `p_${idx + 1}`).trim().slice(0, 40),
+            label: String(item.label || '').trim().slice(0, 60) || `Period ${idx + 1}`,
+            startTime: String(item.startTime || '').trim(),
+            endTime: String(item.endTime || '').trim(),
+            ...(item.isBreak ? { isBreak: true } : {}),
+          };
+        })
+        .filter(
+          (p) =>
+            /^\d{2}:\d{2}$/.test(p.startTime) &&
+            /^\d{2}:\d{2}$/.test(p.endTime) &&
+            p.startTime < p.endTime
+        );
+      if (cleaned.length === 0) {
+        return res.status(400).json({ error: 'Provide at least one valid period with HH:MM start and end times.' });
+      }
+      nextPeriods = cleaned;
+    }
+
+    if (nextMode === undefined && nextPeriods === undefined) {
+      return res.status(400).json({ error: 'Provide teachingMode or timetablePeriods to update.' });
+    }
+
+    try {
+      const { data: schRow, error: schErr } = await ctx.adminClient
+        .from('schools')
+        .select('*')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (schErr) throw schErr;
+      if (!schRow) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
+      const existingDepts: Record<string, unknown>[] = Array.isArray(prevData.academicDepartments)
+        ? (prevData.academicDepartments as Record<string, unknown>[])
+        : [
+            { id: 'dept_preschool', name: 'Pre School', shortCode: 'PRE', order: 1 },
+            { id: 'dept_lower_primary', name: 'Lower Primary', shortCode: 'LP', order: 2 },
+            { id: 'dept_upper_primary', name: 'Upper Primary', shortCode: 'UP', order: 3 },
+            { id: 'dept_junior_high', name: 'Junior High', shortCode: 'JHS', order: 4 },
+          ];
+
+      const targetNorm = targetDeptName.toLowerCase();
+      let found = false;
+      let updatedDeptObj: Record<string, unknown> | null = null;
+      const nextDepts = existingDepts.map((dept) => {
+        const dName = normServerDept(String(dept.name || '')).toLowerCase();
+        if (dName !== targetNorm) return dept;
+        found = true;
+        updatedDeptObj = {
+          ...dept,
+          ...(nextMode !== undefined ? { teachingMode: nextMode } : {}),
+          ...(nextPeriods !== undefined ? { timetablePeriods: nextPeriods } : {}),
+        };
+        return updatedDeptObj;
+      });
+
+      if (!found) {
+        updatedDeptObj = {
+          id: `dept_${targetNorm.replace(/[^a-z0-9]+/g, '_')}`,
+          name: targetDeptName,
+          shortCode: targetDeptName.slice(0, 3).toUpperCase(),
+          order: nextDepts.length + 1,
+          ...(nextMode !== undefined ? { teachingMode: nextMode } : {}),
+          ...(nextPeriods !== undefined ? { timetablePeriods: nextPeriods } : {}),
+        };
+        nextDepts.push(updatedDeptObj);
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: updatedSch, error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({
+          data: {
+            ...prevData,
+            academicDepartments: nextDepts,
+          },
+          updated_at: nowIso,
+        })
+        .eq('id', schoolId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      return res.json({
+        ok: true,
+        department: updatedDeptObj,
+        school: mapSchoolRowToModel(updatedSch as Record<string, unknown>),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update department timetable configuration.',
       });
     }
   });
@@ -14859,15 +15079,61 @@ export function registerSupabaseRoutes(
           if (!subRow) return res.status(404).json({ error: 'Target subject no longer exists.' });
           const sData = (subRow.data && typeof subRow.data === 'object' ? subRow.data : {}) as Record<string, unknown>;
           const prevTeacherId = String(sData.teacherId || '').trim();
+          const prevTeacherIds = Array.isArray(sData.teacherIds)
+            ? (sData.teacherIds as unknown[]).map((v) => String(v || '')).filter(Boolean)
+            : [];
           const prevClassIds = Array.isArray(sData.classIds) ? (sData.classIds as string[]) : [];
+          const prevClassTeacherMap: Record<string, string> =
+            sData.classTeacherMap && typeof sData.classTeacherMap === 'object' && !Array.isArray(sData.classTeacherMap)
+              ? Object.fromEntries(
+                  Object.entries(sData.classTeacherMap as Record<string, unknown>)
+                    .filter(([, v]) => Boolean(v))
+                    .map(([k, v]) => [k, String(v)])
+                )
+              : {};
+
+          const nextClassTeacherMap: Record<string, string> = { ...prevClassTeacherMap };
+          let nextTeacherId = prevTeacherId;
+          let nextTeacherIds: string[];
+
+          if (classId) {
+            if (action === 'assign' && teacherId) {
+              nextClassTeacherMap[classId] = teacherId;
+            } else if (action === 'unassign') {
+              delete nextClassTeacherMap[classId];
+            }
+            const remainingMappedTeachers = Object.values(nextClassTeacherMap).filter(Boolean);
+            const mergedSet = new Set<string>(remainingMappedTeachers);
+            if (action === 'assign' && teacherId) mergedSet.add(teacherId);
+            // Keep prior primary teacher if still mapped or if unassigning only one class while no other map exists
+            if (prevTeacherId && remainingMappedTeachers.includes(prevTeacherId)) {
+              mergedSet.add(prevTeacherId);
+            }
+            if (action === 'unassign' && Object.keys(nextClassTeacherMap).length === 0) {
+              nextTeacherId = '';
+              nextTeacherIds = [];
+            } else {
+              nextTeacherIds = Array.from(
+                new Set([
+                  ...prevTeacherIds.filter((tid) => tid !== (action === 'unassign' ? prevClassTeacherMap[classId] || prevTeacherId : '') || remainingMappedTeachers.includes(tid)),
+                  ...Array.from(mergedSet),
+                ])
+              );
+              nextTeacherId = action === 'assign' && teacherId && !prevTeacherId ? teacherId : (nextTeacherIds[0] || '');
+            }
+          } else {
+            nextTeacherId = action === 'assign' ? teacherId : '';
+            nextTeacherIds = action === 'assign' && teacherId ? [teacherId] : [];
+          }
 
           await ctx.adminClient
             .from('subjects')
             .update({
               data: {
                 ...sData,
-                teacherId: action === 'assign' ? teacherId : '',
-                teacherIds: action === 'assign' && teacherId ? [teacherId] : [],
+                teacherId: nextTeacherId,
+                teacherIds: nextTeacherIds,
+                classTeacherMap: nextClassTeacherMap,
                 ...(classId ? { classIds: Array.from(new Set([...prevClassIds, classId])) } : {}),
               },
               updated_at: nowIso,
@@ -14900,27 +15166,30 @@ export function registerSupabaseRoutes(
                 .eq('school_id', schoolId)
                 .eq('id', teacherId);
             }
-          } else if (action === 'unassign' && prevTeacherId) {
-            const { data: prevEmpRow } = await ctx.adminClient
-              .from('employees')
-              .select('id, data')
-              .eq('school_id', schoolId)
-              .eq('id', prevTeacherId)
-              .maybeSingle();
-            if (prevEmpRow) {
-              const peData = (prevEmpRow.data && typeof prevEmpRow.data === 'object' ? prevEmpRow.data : {}) as Record<string, unknown>;
-              const prevSubs = Array.isArray(peData.subjectIds) ? (peData.subjectIds as string[]) : [];
-              await ctx.adminClient
+          } else if (action === 'unassign') {
+            const removedTeacherId = (classId && prevClassTeacherMap[classId]) || prevTeacherId;
+            if (removedTeacherId && !nextTeacherIds.includes(removedTeacherId)) {
+              const { data: prevEmpRow } = await ctx.adminClient
                 .from('employees')
-                .update({
-                  data: {
-                    ...peData,
-                    subjectIds: prevSubs.filter((id) => id !== subjectId),
-                  },
-                  updated_at: nowIso,
-                })
+                .select('id, data')
                 .eq('school_id', schoolId)
-                .eq('id', prevTeacherId);
+                .eq('id', removedTeacherId)
+                .maybeSingle();
+              if (prevEmpRow) {
+                const peData = (prevEmpRow.data && typeof prevEmpRow.data === 'object' ? prevEmpRow.data : {}) as Record<string, unknown>;
+                const prevSubs = Array.isArray(peData.subjectIds) ? (peData.subjectIds as string[]) : [];
+                await ctx.adminClient
+                  .from('employees')
+                  .update({
+                    data: {
+                      ...peData,
+                      subjectIds: prevSubs.filter((id) => id !== subjectId),
+                    },
+                    updated_at: nowIso,
+                  })
+                  .eq('school_id', schoolId)
+                  .eq('id', removedTeacherId);
+              }
             }
           }
         }
@@ -15246,6 +15515,274 @@ export function registerSupabaseRoutes(
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to save department timetable slot.',
+      });
+    }
+  });
+
+  // Bulk timetable import endpoint (Excel / Word uploads) strictly scoped per department
+  app.post('/api/schools/:schoolId/department-timetable/bulk', async (req, res) => {
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+
+    const body = (req.body || {}) as {
+      department?: string;
+      conflictMode?: 'skip' | 'replace';
+      slots?: Array<{
+        classId?: string;
+        arm?: string;
+        day?: string;
+        startTime?: string;
+        endTime?: string;
+        subjectId?: string;
+        teacherId?: string;
+        room?: string;
+      }>;
+    };
+
+    const rawSlots = Array.isArray(body.slots) ? body.slots : [];
+    if (rawSlots.length === 0) {
+      return res.status(400).json({ error: 'At least one timetable period is required.' });
+    }
+    if (rawSlots.length > 250) {
+      return res.status(400).json({ error: 'Maximum of 250 periods can be imported per upload.' });
+    }
+
+    const conflictMode: 'skip' | 'replace' = body.conflictMode === 'replace' ? 'replace' : 'skip';
+    const requestedDepartment = normServerDept(String(body.department || ''));
+    const VALID_DAYS = new Set(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']);
+    const TIME_RE = /^\d{2}:\d{2}$/;
+    const overlap = (aStart: string, aEnd: string, bStart: string, bEnd: string) => aStart < bEnd && bStart < aEnd;
+
+    try {
+      const [{ data: schRow }, { data: clsRows }, { data: subRows }, { data: existingSlotsRes }] = await Promise.all([
+        ctx.adminClient.from('schools').select('school_type').eq('id', schoolId).maybeSingle(),
+        ctx.adminClient.from('classes').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient.from('subjects').select('id, data').eq('school_id', schoolId),
+        ctx.adminClient.from('timetables').select('id, data').eq('school_id', schoolId),
+      ]);
+
+      const schoolType = String(schRow?.school_type || '');
+      const classMap = new Map<string, { name: string; dept: string }>();
+      (clsRows || []).forEach((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        const name = String(d.name || '');
+        const dept = normServerDept(String(d.department || '')) || inferServerClassDept(name, schoolType);
+        classMap.set(String(r.id), { name, dept });
+      });
+
+      const validSubjectIds = new Set((subRows || []).map((r) => String(r.id)));
+      const deptAuthCache = new Map<string, { allowed: boolean; isAdmin: boolean; role?: string }>();
+      const checkDeptAuth = async (dept: string) => {
+        const key = dept.toLowerCase();
+        const cached = deptAuthCache.get(key);
+        if (cached) return cached;
+        const result = await canManageDepartmentTimetable({
+          adminClient: ctx.adminClient,
+          schoolId,
+          uid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          isPlatformAdmin: ctx.isPlatformAdmin,
+          targetDepartment: dept,
+        });
+        deptAuthCache.set(key, result);
+        return result;
+      };
+
+      // Working list of active timetable entries used for clash checks
+      const workingSlots: Array<{ id: string; dept: string; data: Record<string, unknown> }> = (
+        existingSlotsRes || []
+      ).map((r) => {
+        const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+        const clsInfo = classMap.get(String(d.classId || ''));
+        return {
+          id: String(r.id),
+          dept: clsInfo?.dept || normServerDept(String(d.department || '')),
+          data: d,
+        };
+      });
+
+      const toInsert: Array<{ id: string; school_id: string; data: Record<string, unknown> }> = [];
+      const savedSlots: Array<Record<string, unknown>> = [];
+      const toDeleteIds = new Set<string>();
+      const skipped: Array<{ index: number; reason: string }> = [];
+
+      for (let i = 0; i < rawSlots.length; i += 1) {
+        const item = rawSlots[i] || {};
+        const classId = String(item.classId || '').trim();
+        const subjectId = String(item.subjectId || '').trim();
+        const day = String(item.day || '').trim();
+        const startTime = String(item.startTime || '').trim();
+        const endTime = String(item.endTime || '').trim();
+        const arm = String(item.arm || 'A').trim().slice(0, 20) || 'A';
+        const teacherId = String(item.teacherId || '').trim();
+        const room = item.room ? String(item.room).trim().slice(0, 40) : '';
+
+        const clsInfo = classMap.get(classId);
+        if (!clsInfo) {
+          skipped.push({ index: i, reason: 'Class not found for this school.' });
+          continue;
+        }
+        if (!validSubjectIds.has(subjectId)) {
+          skipped.push({ index: i, reason: 'Subject not found for this school.' });
+          continue;
+        }
+        if (!VALID_DAYS.has(day.toLowerCase())) {
+          skipped.push({ index: i, reason: `Invalid day "${day}".` });
+          continue;
+        }
+        if (!TIME_RE.test(startTime) || !TIME_RE.test(endTime) || startTime >= endTime) {
+          skipped.push({ index: i, reason: `Invalid time range "${startTime}–${endTime}".` });
+          continue;
+        }
+
+        const authCheck = await checkDeptAuth(clsInfo.dept);
+        if (!authCheck.allowed) {
+          skipped.push({
+            index: i,
+            reason: `Not authorized to schedule classes in ${clsInfo.dept}.`,
+          });
+          continue;
+        }
+        if (
+          !authCheck.isAdmin &&
+          authCheck.role !== 'Examination Officer' &&
+          requestedDepartment &&
+          requestedDepartment.toLowerCase() !== clsInfo.dept.toLowerCase()
+        ) {
+          skipped.push({
+            index: i,
+            reason: 'Class belongs to another department.',
+          });
+          continue;
+        }
+
+        // Check class conflicts
+        const classConflicts = workingSlots.filter((ws) => {
+          if (toDeleteIds.has(ws.id)) return false;
+          const d = ws.data;
+          return (
+            String(d.day || '').trim().toLowerCase() === day.toLowerCase() &&
+            String(d.classId || '') === classId &&
+            String(d.arm || 'A').trim().toLowerCase() === arm.toLowerCase() &&
+            overlap(startTime, endTime, String(d.startTime || ''), String(d.endTime || ''))
+          );
+        });
+
+        const newlyInsertedClash = classConflicts.some((ws) => ws.id.startsWith('tt_bulk_'));
+        if (classConflicts.length > 0) {
+          if (conflictMode === 'replace' && !newlyInsertedClash) {
+            // Only remove existing DB slots within caller's authorized department
+            for (const c of classConflicts) {
+              const cAuth = await checkDeptAuth(c.dept);
+              if (cAuth.allowed) {
+                toDeleteIds.add(c.id);
+              }
+            }
+          } else {
+            skipped.push({
+              index: i,
+              reason: `${clsInfo.name} (${arm}) already has a lesson on ${day} ${startTime}–${endTime}.`,
+            });
+            continue;
+          }
+        }
+
+        // Check teacher conflicts (after removing replaced slots)
+        if (teacherId) {
+          const teacherConflict = workingSlots.find((ws) => {
+            if (toDeleteIds.has(ws.id)) return false;
+            const d = ws.data;
+            return (
+              String(d.day || '').trim().toLowerCase() === day.toLowerCase() &&
+              String(d.teacherId || '') === teacherId &&
+              overlap(startTime, endTime, String(d.startTime || ''), String(d.endTime || ''))
+            );
+          });
+          if (teacherConflict) {
+            skipped.push({
+              index: i,
+              reason: `Teacher already scheduled on ${day} ${String(teacherConflict.data.startTime || '')}–${String(teacherConflict.data.endTime || '')}.`,
+            });
+            continue;
+          }
+        }
+
+        const finalId = `tt_bulk_${genId('').replace(/^_/, '')}`;
+        const slotPayload: Record<string, unknown> = {
+          id: finalId,
+          schoolId,
+          department: clsInfo.dept,
+          classId,
+          arm,
+          day,
+          startTime,
+          endTime,
+          subjectId,
+          teacherId,
+          ...(room ? { room } : {}),
+        };
+
+        toInsert.push({
+          id: finalId,
+          school_id: schoolId,
+          data: slotPayload,
+        });
+        savedSlots.push(slotPayload);
+        workingSlots.push({
+          id: finalId,
+          dept: clsInfo.dept,
+          data: slotPayload,
+        });
+      }
+
+      if (toInsert.length === 0) {
+        return res.status(409).json({
+          ok: false,
+          error: skipped[0]?.reason || 'No timetable periods were imported because all rows conflicted or were invalid.',
+          skipped,
+        });
+      }
+
+      const replacedSlotIds = Array.from(toDeleteIds);
+      if (replacedSlotIds.length > 0) {
+        const { error: delErr } = await ctx.adminClient
+          .from('timetables')
+          .delete()
+          .eq('school_id', schoolId)
+          .in('id', replacedSlotIds);
+        if (delErr) throw delErr;
+      }
+
+      const { error: insErr } = await ctx.adminClient.from('timetables').insert(toInsert);
+      if (insErr) throw insErr;
+
+      await ctx.adminClient.from('audit_logs').insert({
+        id: genId('aud'),
+        school_id: schoolId,
+        data: {
+          userUid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          action: 'TIMETABLE_BULK_IMPORTED',
+          entity: 'timetables',
+          recordId: schoolId,
+          summary: `Imported ${savedSlots.length} timetable period(s)${requestedDepartment ? ` for ${requestedDepartment}` : ''}${
+            replacedSlotIds.length ? ` (replaced ${replacedSlotIds.length})` : ''
+          }${skipped.length ? ` · skipped ${skipped.length}` : ''}`,
+        },
+      });
+
+      return res.json({
+        ok: true,
+        savedSlots,
+        replacedSlotIds,
+        skipped,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to bulk import timetable periods.',
       });
     }
   });

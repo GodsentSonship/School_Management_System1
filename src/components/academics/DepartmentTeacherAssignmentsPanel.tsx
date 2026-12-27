@@ -25,6 +25,7 @@ import {
   getEffectiveSchoolDepartments,
   normalizeDepartmentName,
 } from '../../lib/departmentUtils';
+import { getSubjectTeacherForClass } from '../../lib/timetableColors';
 import {
   cancelTeacherAssignmentRequest,
   reviewTeacherAssignmentRequest,
@@ -388,7 +389,12 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
               const currentTeacherName =
                 reqItem.assignmentType === 'class_teacher'
                   ? empById.get(classes.find((c) => c.id === reqItem.classId)?.classTeacherId || '')?.fullName || 'Unassigned'
-                  : empById.get(subjects.find((s) => s.id === reqItem.subjectId)?.teacherId || '')?.fullName || 'Unassigned';
+                  : empById.get(
+                      getSubjectTeacherForClass(
+                        subjects.find((s) => s.id === reqItem.subjectId),
+                        reqItem.classId
+                      )
+                    )?.fullName || 'Unassigned';
 
               return (
                 <div key={reqItem.id} className="py-3.5 space-y-2.5 text-xs">
@@ -674,7 +680,9 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[540px] overflow-y-auto pr-1">
               {deptSubjects.map((sub) => {
-                const currentEmp = sub.teacherId ? empById.get(sub.teacherId) : undefined;
+                const linkedClassId = (sub.classIds || []).find((cid) => deptClassIdSet.has(cid));
+                const currentEmpId = getSubjectTeacherForClass(sub, linkedClassId);
+                const currentEmp = currentEmpId ? empById.get(currentEmpId) : undefined;
                 const pendingReq = pendingBySubjectId.get(sub.id);
                 const linkedClassNames = (sub.classIds || [])
                   .filter((cid) => canManageAllDepartments || deptClassIdSet.has(cid))

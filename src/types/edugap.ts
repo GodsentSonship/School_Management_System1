@@ -316,6 +316,16 @@ export interface FinancialTemplateConfig {
   footerNote: string;
 }
 
+export type TeachingMode = 'class_teacher' | 'subject_based' | 'hybrid';
+
+export interface TimetablePeriodTemplate {
+  id: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  isBreak?: boolean;
+}
+
 export interface AcademicDepartmentConfig {
   id: string;
   name: string;
@@ -325,6 +335,8 @@ export interface AcademicDepartmentConfig {
   headName?: string;
   headEmail?: string;
   headPhone?: string;
+  teachingMode?: TeachingMode;
+  timetablePeriods?: TimetablePeriodTemplate[];
   order: number;
 }
 
@@ -436,6 +448,8 @@ export interface School {
     updatedAt?: string;
   };
   academicDepartments?: AcademicDepartmentConfig[];
+  defaultTeachingMode?: TeachingMode;
+  timetablePeriods?: TimetablePeriodTemplate[];
   weeklyFeedingMenu?: {
     title?: string;
     effectiveWeek?: string;
@@ -574,6 +588,10 @@ export interface Subject {
   teacherId?: string;
   teacherIds?: string[];
   classIds?: string[];
+  /** Optional per-class teacher mapping (classId -> employeeId) for subject-based schools. */
+  classTeacherMap?: Record<string, string>;
+  /** Optional preferred color key for timetable visualization. */
+  color?: string;
 }
 
 export interface TimetableSlot {

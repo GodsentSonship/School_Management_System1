@@ -45,6 +45,11 @@ import {
   parseMultiSheetClassesAndSubjects,
   type ParsedClassSubjectsSheet,
 } from '../../lib/departmentUtils';
+import {
+  TEACHING_MODE_OPTIONS,
+  TIMETABLE_PALETTE,
+  getSubjectColor,
+} from '../../lib/timetableColors';
 import { Button, Card, Input, Select } from '../ui/Primitives';
 import { SmsTopUpModal } from '../modals/SmsTopUpModal';
 import { ReportCardPreviewModal } from '../modals/ReportCardPreviewModal';
@@ -170,6 +175,8 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
 
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
   const [editSubTeacherIds, setEditSubTeacherIds] = useState<string[]>([]);
+  const [editSubClassTeacherMap, setEditSubClassTeacherMap] = useState<Record<string, string>>({});
+  const [editSubColor, setEditSubColor] = useState<string>('');
   const [editSubClassIds, setEditSubClassIds] = useState<string[]>([]);
 
   const [showAddSlotPage, setShowAddSlotPage] = useState(false);
@@ -1018,6 +1025,21 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
   }
 
   if (editingSubject) {
+    const selectedClassesSorted = classes.filter((c) => editSubClassIds.includes(c.id));
+    const currentSubColor = getSubjectColor(editingSubject.id || editingSubject.name, editSubColor || editingSubject.color);
+
+    const handleApplyPrimaryToAll = () => {
+      const primaryId = editSubTeacherIds[0];
+      if (!primaryId || selectedClassesSorted.length === 0) return;
+      setEditSubClassTeacherMap((prev) => {
+        const next = { ...prev };
+        selectedClassesSorted.forEach((cls) => {
+          next[cls.id] = primaryId;
+        });
+        return next;
+      });
+    };
+
     return (
       <div className="space-y-6 max-w-4xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
@@ -1029,11 +1051,16 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
             >
               <ArrowLeft className="h-3.5 w-3.5" /> Back to Classes &amp; Subjects
             </button>
-            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-              Assign Subject · {editingSubject.name} ({editingSubject.code})
+            <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
+              <span
+                className="h-4 w-4 rounded-full shrink-0 ring-2 ring-slate-200 dark:ring-slate-700"
+                style={{ backgroundColor: currentSubColor.swatch }}
+                aria-hidden="true"
+              />
+              <span>Assign Subject · {editingSubject.name} ({editingSubject.code})</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Teachers assigned to this subject automatically gain access to the selected classes in the Teacher Portal.
+              Assign a teacher across multiple classes (e.g., Ghanaian Language from Basic 4 to JHS 3) or set a different specialist teacher per class. Any subject teacher can also serve as a Class Teacher and keeps access to both.
             </p>
           </div>
           <Button type="button" variant="outline" onClick={() => setEditingSubject(null)}>
@@ -1043,8 +1070,43 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
 
         <Card className="p-6 space-y-4">
           <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Assigned Subject Teacher(s)</h3>
-            <p className="text-xs text-slate-500">Select one or more teaching staff members responsible for instructing this subject.</p>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">01. Timetable Color</h3>
+            <p className="text-xs text-slate-500">Choose a color so Departmental Heads, teachers, and students spot this subject instantly on the timetable.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {TIMETABLE_PALETTE.map((token) => {
+              const isActive = (editSubColor || currentSubColor.key) === token.key;
+              return (
+                <button
+                  key={token.key}
+                  type="button"
+                  onClick={() => setEditSubColor(token.key)}
+                  title={token.key}
+                  className={`flex h-7 w-7 items-center justify-center rounded-full border-2 transition-transform cursor-pointer ${
+                    isActive
+                      ? 'scale-110 border-slate-900 dark:border-white'
+                      : 'border-transparent hover:scale-105'
+                  }`}
+                  style={{ backgroundColor: token.swatch }}
+                >
+                  {isActive && <Check className="h-3.5 w-3.5 text-white" />}
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Default Subject Teacher(s)</h3>
+              <p className="text-xs text-slate-500">Select one or more teaching staff members who instruct this subject.</p>
+            </div>
+            {editSubTeacherIds.length > 0 && selectedClassesSorted.length > 0 && (
+              <Button type="button" size="sm" variant="outline" onClick={handleApplyPrimaryToAll}>
+                Apply {employees.find((e) => e.id === editSubTeacherIds[0])?.fullName.split(' ')[0] || 'primary teacher'} to all {selectedClassesSorted.length} classes
+              </Button>
+            )}
           </div>
           {teachingStaff.length === 0 ? (
             <p className="text-xs text-slate-500">No teaching staff registered yet. Add teachers in HR &amp; Payroll first.</p>
@@ -1075,27 +1137,70 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
 
         <Card className="p-6 space-y-4">
           <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">02. Classes Offering This Subject</h3>
-            <p className="text-xs text-slate-500">Leave unchecked to grant access across all classes in the school, or pick specific classes.</p>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">03. Classes Offering This Subject &amp; Teacher per Class</h3>
+            <p className="text-xs text-slate-500">
+              Check every class taking {editingSubject.name} (even across departments). Optionally override which specialist teacher handles each specific class.
+            </p>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {classes.map((c) => {
               const checked = editSubClassIds.includes(c.id);
+              const mappedTeacher = editSubClassTeacherMap[c.id] || '';
               return (
-                <label key={c.id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs cursor-pointer dark:border-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(e) =>
-                      setEditSubClassIds(
-                        e.target.checked
-                          ? [...editSubClassIds, c.id]
-                          : editSubClassIds.filter((id) => id !== c.id)
-                      )
-                    }
-                  />
-                  <span className="font-medium">{c.name}</span>
-                </label>
+                <div
+                  key={c.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                    checked
+                      ? 'border-emerald-300 bg-emerald-50/40 dark:border-emerald-800/70 dark:bg-emerald-950/20'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setEditSubClassIds([...editSubClassIds, c.id]);
+                        } else {
+                          setEditSubClassIds(editSubClassIds.filter((id) => id !== c.id));
+                          setEditSubClassTeacherMap((prev) => {
+                            if (!(c.id in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[c.id];
+                            return next;
+                          });
+                        }
+                      }}
+                    />
+                    <span className="font-semibold text-slate-900 dark:text-white">{c.name}</span>
+                  </label>
+                  {checked && teachingStaff.length > 0 && (
+                    <Select
+                      className="h-7 w-44 text-[11px]"
+                      value={mappedTeacher}
+                      onChange={(e) => {
+                        const tid = e.target.value;
+                        setEditSubClassTeacherMap((prev) => {
+                          const next = { ...prev };
+                          if (tid) {
+                            next[c.id] = tid;
+                          } else {
+                            delete next[c.id];
+                          }
+                          return next;
+                        });
+                      }}
+                    >
+                      <option value="">Use default teacher</option>
+                      {teachingStaff.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -1108,14 +1213,26 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
           <Button
             type="button"
             onClick={async () => {
+              const cleanedMap: Record<string, string> = {};
+              editSubClassIds.forEach((cid) => {
+                if (editSubClassTeacherMap[cid]) {
+                  cleanedMap[cid] = editSubClassTeacherMap[cid];
+                }
+              });
+              const unionTeacherIds = Array.from(
+                new Set([...editSubTeacherIds, ...Object.values(cleanedMap)].filter(Boolean))
+              );
+              const primaryTeacherId = editSubTeacherIds[0] || unionTeacherIds[0] || '';
               await updateTenantRecord(school.id, 'subjects', editingSubject.id, {
-                teacherId: editSubTeacherIds[0] || '',
-                teacherIds: editSubTeacherIds,
+                teacherId: primaryTeacherId,
+                teacherIds: unionTeacherIds,
                 classIds: editSubClassIds,
+                classTeacherMap: cleanedMap,
+                ...(editSubColor ? { color: editSubColor } : {}),
               });
               for (const emp of teachingStaff) {
                 const existingSubjs = new Set<string>(emp.subjectIds || []);
-                if (editSubTeacherIds.includes(emp.id)) {
+                if (unionTeacherIds.includes(emp.id)) {
                   if (!existingSubjs.has(editingSubject.id)) {
                     existingSubjs.add(editingSubject.id);
                     await updateTenantRecord(school.id, 'employees', emp.id, {
@@ -1129,7 +1246,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                   });
                 }
               }
-              setNotice(`Updated teacher & class allocations for ${editingSubject.name}.`);
+              setNotice(`Updated teacher, per-class specialist map & color for ${editingSubject.name}.`);
               setEditingSubject(null);
             }}
           >
@@ -1841,6 +1958,31 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                         ))}
                       </Select>
                     </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Teaching Mode
+                      </label>
+                      <Select
+                        className="h-8 text-xs"
+                        value={dept.teachingMode || school.defaultTeachingMode || 'hybrid'}
+                        onChange={(e) => {
+                          const modeVal = e.target.value as 'class_teacher' | 'subject_based' | 'hybrid';
+                          setDeptConfigs((prev) =>
+                            prev.map((item) =>
+                              item.id === dept.id
+                                ? { ...item, teachingMode: modeVal }
+                                : item
+                            )
+                          );
+                        }}
+                      >
+                        {TEACHING_MODE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.shortLabel}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
                     {assignedEmp ? (
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                         <UserCheck className="h-3.5 w-3.5 shrink-0" />
@@ -2170,24 +2312,35 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
                   {subjects.map((s) => {
+                    const mappedTeacherIds = s.classTeacherMap ? Object.values(s.classTeacherMap) : [];
                     const assignedTeacherNames = Array.from(
-                      new Set([...(s.teacherIds || []), ...(s.teacherId ? [s.teacherId] : [])])
+                      new Set([...(s.teacherIds || []), ...(s.teacherId ? [s.teacherId] : []), ...mappedTeacherIds])
                     )
                       .map((tid) => employees.find((e) => e.id === tid)?.fullName)
                       .filter(Boolean);
                     const assignedClassNames = (s.classIds || [])
                       .map((cid) => classes.find((c) => c.id === cid)?.name)
                       .filter(Boolean);
+                    const subColor = getSubjectColor(s.id || s.name, s.color);
+                    const mappedCount = s.classTeacherMap ? Object.keys(s.classTeacherMap).length : 0;
 
                     return (
                       <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                        <div>
-                          <div className="font-medium text-sm">
-                            <span className="font-mono text-xs text-slate-500 mr-2">{s.code}</span>
-                            {s.name}
-                          </div>
-                          <div className="text-slate-500">
-                            {s.department} · Teachers: {assignedTeacherNames.length ? assignedTeacherNames.join(', ') : 'Unassigned'} · Classes: {assignedClassNames.length ? assignedClassNames.join(', ') : 'All Classes'}
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className="mt-1 h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: subColor.swatch }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-medium text-sm">
+                              <span className="font-mono text-xs text-slate-500 mr-2">{s.code}</span>
+                              {s.name}
+                            </div>
+                            <div className="text-slate-500">
+                              {s.department} · Teachers: {assignedTeacherNames.length ? assignedTeacherNames.join(', ') : 'Unassigned'} · Classes: {assignedClassNames.length ? assignedClassNames.join(', ') : 'All Classes'}
+                              {mappedCount > 0 ? ` · ${mappedCount} per-class map${mappedCount === 1 ? '' : 's'}` : ''}
+                            </div>
                           </div>
                         </div>
                         <Button
@@ -2199,6 +2352,8 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
                             if (s.teacherId) tIds.add(s.teacherId);
                             setEditSubTeacherIds(Array.from(tIds));
                             setEditSubClassIds(s.classIds || []);
+                            setEditSubClassTeacherMap(s.classTeacherMap ? { ...s.classTeacherMap } : {});
+                            setEditSubColor(s.color || '');
                           }}
                         >
                           Assign Teacher &amp; Classes
@@ -2223,6 +2378,7 @@ export const AcademicsExamsModule: React.FC<AcademicsExamsModuleProps> = ({
           canEditAllDepartments={true}
           onSlotSaved={onTimetableSlotSaved}
           onSlotDeleted={onTimetableSlotDeleted}
+          onSchoolUpdated={onSchoolUpdated}
         />
       )}
 
