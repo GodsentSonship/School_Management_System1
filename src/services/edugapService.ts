@@ -6166,4 +6166,88 @@ export async function clearSchoolPwaIcons(schoolId: string): Promise<boolean> {
   }
 }
 
+export async function listRecruitmentApplicants(): Promise<
+  import('../types/edugap').RecruitmentApplicant[]
+> {
+  const res = await authenticatedFetch('/api/admin/recruitment');
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    applicants?: import('../types/edugap').RecruitmentApplicant[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to load recruitment applicants (HTTP ${res.status}).`);
+  }
+  return Array.isArray(data.applicants) ? data.applicants : [];
+}
 
+export async function createRecruitmentApplicant(payload: {
+  fullName: string;
+  phone: string;
+  email?: string;
+  position: string;
+  department?: string;
+  qualification?: string;
+  notes?: string;
+}): Promise<import('../types/edugap').RecruitmentApplicant> {
+  const res = await authenticatedFetch('/api/admin/recruitment', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    applicant?: import('../types/edugap').RecruitmentApplicant;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.applicant) {
+    throw new Error(data.error || `Failed to add applicant (HTTP ${res.status}).`);
+  }
+  return data.applicant;
+}
+
+export async function updateRecruitmentApplicant(
+  applicantId: string,
+  payload: {
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    position?: string;
+    department?: string;
+    qualification?: string;
+    notes?: string;
+    stage?: import('../types/edugap').RecruitmentStage;
+    interviewDate?: string;
+    interviewTime?: string;
+    interviewVenue?: string;
+    interviewNotes?: string;
+    sendSms?: boolean;
+  }
+): Promise<{
+  applicant: import('../types/edugap').RecruitmentApplicant;
+  sms?: { status: string; detail?: string };
+}> {
+  const res = await authenticatedFetch(`/api/admin/recruitment/${encodeURIComponent(applicantId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    applicant?: import('../types/edugap').RecruitmentApplicant;
+    sms?: { status: string; detail?: string };
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.applicant) {
+    throw new Error(data.error || `Failed to update applicant (HTTP ${res.status}).`);
+  }
+  return { applicant: data.applicant, sms: data.sms };
+}
+
+export async function deleteRecruitmentApplicant(applicantId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/admin/recruitment/${encodeURIComponent(applicantId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Failed to delete applicant (HTTP ${res.status}).`);
+  }
+}

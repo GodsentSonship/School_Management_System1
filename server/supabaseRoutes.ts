@@ -100,6 +100,8 @@ function isMissingSchemaError(err: unknown): boolean {
   );
 }
 
+let cachedAdminClient: { key: string; client: SupabaseClient; url: string } | null = null;
+
 export function getSupabaseAdminClient(): {
   ok: boolean;
   client?: SupabaseClient;
@@ -114,9 +116,14 @@ export function getSupabaseAdminClient(): {
       error: 'Supabase server configuration requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets.',
     };
   }
+  const cacheKey = `${url}|${serviceKey.slice(-16)}`;
+  if (cachedAdminClient && cachedAdminClient.key === cacheKey) {
+    return { ok: true, client: cachedAdminClient.client, url: cachedAdminClient.url };
+  }
   const client = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  cachedAdminClient = { key: cacheKey, client, url };
   return { ok: true, client, url };
 }
 
@@ -825,7 +832,8 @@ async function dispatchPortalLinkEmail(params: {
 export type ServerPlatformStaffRole =
   | 'System Administrator'
   | 'Sales Manager'
-  | 'Technical Support';
+  | 'Technical Support'
+  | 'Hiring Officer';
 
 export type ServerPlatformPermissionKey =
   | 'view_overview'
@@ -839,6 +847,7 @@ export type ServerPlatformPermissionKey =
   | 'manage_tickets'
   | 'manage_announcements'
   | 'manage_privacy'
+  | 'manage_recruitment'
   | 'view_activities'
   | 'manage_gateways'
   | 'manage_migration'
@@ -866,6 +875,7 @@ const VALID_PLATFORM_STAFF_ROLES = new Set<ServerPlatformStaffRole>([
   'System Administrator',
   'Sales Manager',
   'Technical Support',
+  'Hiring Officer',
 ]);
 
 const ASSIGNABLE_PLATFORM_PERMS = new Set<ServerPlatformPermissionKey>([
@@ -880,6 +890,7 @@ const ASSIGNABLE_PLATFORM_PERMS = new Set<ServerPlatformPermissionKey>([
   'manage_tickets',
   'manage_announcements',
   'manage_privacy',
+  'manage_recruitment',
   'view_activities',
 ]);
 
@@ -940,6 +951,7 @@ async function writePlatformTeamMembers(
     [],
     actorEmail || 'platform-owner'
   );
+  invalidatePlatformAuthCache();
 }
 
 export interface AuthContext {
@@ -963,6 +975,75 @@ export function hasPlatformPermission(
   return ctx.platformPermissions.includes(perm);
 }
 
+const BEARER_USER_CACHE_TTL_MS = 25_000;
+const BEARER_USER_CACHE_MAX = 400;
+const PLATFORM_AUTH_META_TTL_MS = 20_000;
+
+const bearerUserCache = new Map<string, { user: User; expiresAt: number }>();
+let platformAuthMetaCache: {
+  activeAdminIds: Set<string>;
+  teamMembers: StoredPlatformTeamMember[];
+  expiresAt: number;
+} | null = null;
+
+export function invalidatePlatformAuthCache(): void {
+  platformAuthMetaCache = null;
+}
+
+export function invalidateBearerUserCache(targetUid?: string): void {
+  if (!targetUid) {
+    bearerUserCache.clear();
+    return;
+  }
+  for (const [k, entry] of bearerUserCache.entries()) {
+    if (entry.user.id === targetUid) {
+      bearerUserCache.delete(k);
+    }
+  }
+}
+
+function readJwtExpMs(token: string): number {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return 0;
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(payloadJson) as { exp?: number };
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function getPlatformAuthMeta(adminClient: SupabaseClient): Promise<{
+  activeAdminIds: Set<string>;
+  teamMembers: StoredPlatformTeamMember[];
+}> {
+  const now = Date.now();
+  if (platformAuthMetaCache && platformAuthMetaCache.expiresAt > now) {
+    return {
+      activeAdminIds: platformAuthMetaCache.activeAdminIds,
+      teamMembers: platformAuthMetaCache.teamMembers,
+    };
+  }
+  const [{ data: activeAdmins }, teamMembers] = await Promise.all([
+    adminClient
+      .from('platform_admins')
+      .select('user_id, status')
+      .eq('status', 'active')
+      .limit(5),
+    readPlatformTeamMembers(adminClient),
+  ]);
+  const activeAdminIds = new Set<string>(
+    (activeAdmins || []).map((row) => String(row.user_id)).filter(Boolean)
+  );
+  platformAuthMetaCache = {
+    activeAdminIds,
+    teamMembers,
+    expiresAt: now + PLATFORM_AUTH_META_TTL_MS,
+  };
+  return { activeAdminIds, teamMembers };
+}
+
 export async function authenticateBearer(
   req: express.Request,
   res: express.Response
@@ -978,28 +1059,52 @@ export async function authenticateBearer(
     res.status(401).json({ error: 'Authentication Bearer token is required.' });
     return null;
   }
-  const { data, error } = await adminRes.client.auth.getUser(token);
-  if (error || !data.user) {
-    res.status(401).json({ error: error?.message || 'Invalid or expired Supabase session.' });
-    return null;
+
+  const now = Date.now();
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const cachedUserEntry = bearerUserCache.get(tokenHash);
+  let verifiedUser: User | null =
+    cachedUserEntry && cachedUserEntry.expiresAt > now ? cachedUserEntry.user : null;
+
+  let authMetaPromise: Promise<{
+    activeAdminIds: Set<string>;
+    teamMembers: StoredPlatformTeamMember[];
+  }> | null = null;
+
+  if (!verifiedUser) {
+    // Run platform metadata lookup in parallel with auth.getUser to shave a full RTT
+    authMetaPromise = getPlatformAuthMeta(adminRes.client);
+    const { data, error } = await adminRes.client.auth.getUser(token);
+    if (error || !data.user) {
+      bearerUserCache.delete(tokenHash);
+      res.status(401).json({ error: error?.message || 'Invalid or expired Supabase session.' });
+      return null;
+    }
+    verifiedUser = data.user;
+    const jwtExpMs = readJwtExpMs(token);
+    const cacheExpiry =
+      jwtExpMs > now ? Math.min(now + BEARER_USER_CACHE_TTL_MS, jwtExpMs - 2_000) : now + 10_000;
+    if (cacheExpiry > now) {
+      if (bearerUserCache.size >= BEARER_USER_CACHE_MAX) {
+        const oldestKey = bearerUserCache.keys().next().value;
+        if (oldestKey) bearerUserCache.delete(oldestKey);
+      }
+      bearerUserCache.set(tokenHash, { user: verifiedUser, expiresAt: cacheExpiry });
+    }
   }
-  if (!data.user.email_confirmed_at) {
+
+  if (!verifiedUser.email_confirmed_at) {
     res.status(403).json({ error: 'Please verify your email address before continuing.' });
     return null;
   }
 
-  const email = (data.user.email || '').toLowerCase();
-  const isOwnerEmail = email === getPlatformOwnerEmail();
-  const { data: activeAdmins } = await adminRes.client
-    .from('platform_admins')
-    .select('user_id, status')
-    .eq('status', 'active')
-    .limit(5);
-
-  const hasRegisteredOwner = Boolean(activeAdmins && activeAdmins.length > 0);
-  const matchesRegisteredOwner = Boolean(
-    activeAdmins?.some((row) => String(row.user_id) === data.user.id)
+  const { activeAdminIds, teamMembers } = await (
+    authMetaPromise || getPlatformAuthMeta(adminRes.client)
   );
+  const email = (verifiedUser.email || '').toLowerCase();
+  const isOwnerEmail = email === getPlatformOwnerEmail();
+  const hasRegisteredOwner = activeAdminIds.size > 0;
+  const matchesRegisteredOwner = activeAdminIds.has(verifiedUser.id);
   // Single-owner guarantee: if an owner is already registered in platform_admins, ONLY that user_id is owner.
   const isPlatformAdmin = hasRegisteredOwner ? matchesRegisteredOwner : isOwnerEmail;
 
@@ -1008,9 +1113,8 @@ export async function authenticateBearer(
   let platformPermissions: ServerPlatformPermissionKey[] = isPlatformAdmin ? ALL_PLATFORM_PERMS : [];
 
   if (!isPlatformAdmin) {
-    const teamMembers = await readPlatformTeamMembers(adminRes.client);
     const matched = teamMembers.find(
-      (m) => m.status === 'active' && (m.userId === data.user.id || m.email === email)
+      (m) => m.status === 'active' && (m.userId === verifiedUser!.id || m.email === email)
     );
     if (matched) {
       isPlatformStaff = true;
@@ -1020,7 +1124,7 @@ export async function authenticateBearer(
   }
 
   return {
-    user: data.user,
+    user: verifiedUser,
     isPlatformAdmin,
     isPlatformStaff,
     platformRole,
@@ -2449,32 +2553,38 @@ export function registerSupabaseRoutes(
       'EDUGAP User';
 
     try {
+      const [ownerCheckRes, profRes, memberRes, ownedRes] = await Promise.all([
+        isPlatformAdmin && email.toLowerCase() === getPlatformOwnerEmail()
+          ? adminClient.from('platform_admins').select('user_id, status').eq('status', 'active').limit(5)
+          : Promise.resolve({ data: null }),
+        adminClient.from('users_profile').select('*').eq('uid', user.id).maybeSingle(),
+        adminClient.from('school_members').select('*').eq('uid', user.id),
+        isPlatformAdmin
+          ? adminClient.from('schools').select('*').order('created_at', { ascending: false })
+          : adminClient.from('schools').select('*').eq('owner_uid', user.id),
+      ]);
+
       let grantOwnerRole = false;
       if (isPlatformAdmin && email.toLowerCase() === getPlatformOwnerEmail()) {
-        const { data: existingOwners } = await adminClient
-          .from('platform_admins')
-          .select('user_id, status')
-          .eq('status', 'active')
-          .limit(5);
+        const existingOwners = ownerCheckRes.data as { user_id: string }[] | null;
         const otherActiveOwner = existingOwners?.some((row) => String(row.user_id) !== user.id);
+        const alreadyRegistered = existingOwners?.some((row) => String(row.user_id) === user.id);
         if (!otherActiveOwner) {
           grantOwnerRole = true;
-          await adminClient.from('platform_admins').upsert({
-            user_id: user.id,
-            email,
-            display_name: displayName || 'Platform Super Admin',
-            role: 'Platform Super Admin',
-            status: 'active',
-          });
+          if (!alreadyRegistered) {
+            await adminClient.from('platform_admins').upsert({
+              user_id: user.id,
+              email,
+              display_name: displayName || 'Platform Super Admin',
+              role: 'Platform Super Admin',
+              status: 'active',
+            });
+            invalidatePlatformAuthCache();
+          }
         }
       }
 
-      const { data: existingProf, error: profSelErr } = await adminClient
-        .from('users_profile')
-        .select('*')
-        .eq('uid', user.id)
-        .maybeSingle();
-
+      const { data: existingProf, error: profSelErr } = profRes;
       if (profSelErr) {
         if (isMissingSchemaError(profSelErr)) {
           return res.status(503).json({
@@ -2528,38 +2638,26 @@ export function registerSupabaseRoutes(
         profileRow = updated;
       }
 
-      // Fetch memberships and accessible schools
-      const { data: memberRows } = await adminClient
-        .from('school_members')
-        .select('*')
-        .eq('uid', user.id);
-
+      const memberRows = memberRes.data || [];
       let schoolRows: Record<string, unknown>[] = [];
       if (isPlatformAdmin) {
-        const { data: allSch } = await adminClient
-          .from('schools')
-          .select('*')
-          .order('created_at', { ascending: false });
-        schoolRows = (allSch || []) as Record<string, unknown>[];
+        schoolRows = (ownedRes.data || []) as Record<string, unknown>[];
       } else {
-        const memberSchoolIds = (memberRows || []).map((m) => String(m.school_id));
+        const memberSchoolIds = memberRows.map((m) => String(m.school_id));
         const profileSchoolId = String(profileRow.school_id || '');
-        if (profileSchoolId && profileSchoolId !== 'platform' && !memberSchoolIds.includes(profileSchoolId)) {
+        if (profileSchoolId && profileSchoolId !== 'platform' && profileSchoolId !== 'platform_staff' && !memberSchoolIds.includes(profileSchoolId)) {
           memberSchoolIds.push(profileSchoolId);
         }
-        const { data: owned } = await adminClient
-          .from('schools')
-          .select('*')
-          .eq('owner_uid', user.id);
         const byId = new Map<string, Record<string, unknown>>();
-        for (const r of (owned || []) as Record<string, unknown>[]) {
+        for (const r of (ownedRes.data || []) as Record<string, unknown>[]) {
           byId.set(String(r.id), r);
         }
-        if (memberSchoolIds.length > 0) {
+        const missingIds = memberSchoolIds.filter((id) => !byId.has(id));
+        if (missingIds.length > 0) {
           const { data: memberSchools } = await adminClient
             .from('schools')
             .select('*')
-            .in('id', memberSchoolIds);
+            .in('id', missingIds);
           for (const r of (memberSchools || []) as Record<string, unknown>[]) {
             byId.set(String(r.id), r);
           }
@@ -3033,21 +3131,71 @@ export function registerSupabaseRoutes(
     return null;
   }
 
+  const portalSlugIdCache = new Map<string, { schoolId: string; expiresAt: number }>();
+
   async function findSchoolByPortalSlug(
     adminClient: NonNullable<ReturnType<typeof getSupabaseAdminClient>['client']>,
     rawSlug: string,
     selectCols: string
   ): Promise<Record<string, unknown> | undefined> {
-    const { data: rows, error } = await adminClient.from('schools').select(selectCols);
-    if (error) throw error;
-    return (rows || []).find((row) => {
-      const r = row as unknown as { name?: string; school_code?: string; data?: Record<string, unknown> };
-      const storedSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
-      if (storedSlug && storedSlug === rawSlug) return true;
-      if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
-      if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
-      return false;
-    }) as Record<string, unknown> | undefined;
+    const now = Date.now();
+    const cached = portalSlugIdCache.get(rawSlug);
+    if (cached && cached.expiresAt > now) {
+      const { data: byId } = await adminClient
+        .from('schools')
+        .select(selectCols)
+        .eq('id', cached.schoolId)
+        .maybeSingle();
+      if (byId) return byId as unknown as Record<string, unknown>;
+      portalSlugIdCache.delete(rawSlug);
+    }
+
+    // Lightweight index scan without pulling heavy base64 logo data for every school
+    let matchedId = '';
+    const { data: lightRows, error: lightErr } = await adminClient
+      .from('schools')
+      .select('id, name, school_code, portal_slug:data->>portalSlug');
+    if (!lightErr && Array.isArray(lightRows)) {
+      const hit = lightRows.find((row) => {
+        const r = row as unknown as {
+          id?: string;
+          name?: string;
+          school_code?: string;
+          portal_slug?: string | null;
+        };
+        const storedSlug = String(r.portal_slug || '').trim().toLowerCase();
+        if (storedSlug && storedSlug === rawSlug) return true;
+        if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
+        if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
+        return false;
+      }) as { id?: string } | undefined;
+      if (hit?.id) matchedId = String(hit.id);
+    } else {
+      const { data: rows, error } = await adminClient.from('schools').select(selectCols);
+      if (error) throw error;
+      const found = (rows || []).find((row) => {
+        const r = row as unknown as { name?: string; school_code?: string; data?: Record<string, unknown> };
+        const storedSlug = String(r.data?.portalSlug || '').trim().toLowerCase();
+        if (storedSlug && storedSlug === rawSlug) return true;
+        if (slugifySchoolName(String(r.name || '')) === rawSlug) return true;
+        if (slugifySchoolName(String(r.school_code || '')) === rawSlug) return true;
+        return false;
+      }) as Record<string, unknown> | undefined;
+      if (found?.id) {
+        portalSlugIdCache.set(rawSlug, { schoolId: String(found.id), expiresAt: now + 60_000 });
+      }
+      return found;
+    }
+
+    if (!matchedId) return undefined;
+    portalSlugIdCache.set(rawSlug, { schoolId: matchedId, expiresAt: now + 60_000 });
+    const { data: matchedRow, error: matchErr } = await adminClient
+      .from('schools')
+      .select(selectCols)
+      .eq('id', matchedId)
+      .maybeSingle();
+    if (matchErr) throw matchErr;
+    return matchedRow ? (matchedRow as unknown as Record<string, unknown>) : undefined;
   }
 
   function extractSchoolPwaIcons(d: Record<string, unknown>): {
@@ -3246,6 +3394,7 @@ export function registerSupabaseRoutes(
       const pwaIcons = extractSchoolPwaIcons(d);
       const hasCurrentIcons = isPwaIconsCurrent(pwaIcons, logoUrl);
       const expired = isSchoolSubscriptionExpired(matched);
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
       return res.json({
         id: String(matched.id),
         name: String(matched.name || d.name || ''),
@@ -6264,6 +6413,8 @@ export function registerSupabaseRoutes(
       deletedAuthUser = false;
     }
 
+    invalidateBearerUserCache(targetUid);
+    invalidatePlatformAuthCache();
     return { deletedAuthUser, deletedTables };
   };
 
@@ -6627,6 +6778,7 @@ export function registerSupabaseRoutes(
     }
     const { error } = await ctx.adminClient.from('users_profile').update({ status }).eq('uid', uid);
     if (error) return res.status(500).json({ error: error.message });
+    invalidateBearerUserCache(uid);
     return res.json({ ok: true });
   });
 
@@ -15919,7 +16071,7 @@ export function registerSupabaseRoutes(
       return res.status(400).json({ error: 'This email belongs to the CEO of EduGap.' });
     }
     if (!VALID_PLATFORM_STAFF_ROLES.has(role)) {
-      return res.status(400).json({ error: 'Role must be System Administrator, Sales Manager, or Technical Support.' });
+      return res.status(400).json({ error: 'Role must be System Administrator, Sales Manager, Technical Support, or Hiring Officer.' });
     }
 
     const permissions = sanitizeServerPlatformPermissions(body.permissions);
@@ -16210,6 +16362,366 @@ export function registerSupabaseRoutes(
       return res.json({ ok: true, deletedAccount: deleteAccount && !ownerRow });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove team member.' });
+    }
+  });
+
+  // =========================================================================
+  // RECRUITMENT & MANDATORY INTERVIEW SCHEDULING (CEO OF EDUGAP / HIRING OFFICER)
+  // =========================================================================
+  const PLATFORM_RECRUITMENT_SCOPE = 'platform_recruitment_registry';
+  const VALID_RECRUITMENT_STAGES = new Set(['listed', 'interview', 'offered', 'hired', 'rejected']);
+
+  type StoredRecruitmentApplicant = {
+    id: string;
+    fullName: string;
+    email?: string;
+    phone: string;
+    position: string;
+    department?: string;
+    qualification?: string;
+    notes?: string;
+    stage: 'listed' | 'interview' | 'offered' | 'hired' | 'rejected';
+    interviewDate?: string;
+    interviewTime?: string;
+    interviewVenue?: string;
+    interviewNotes?: string;
+    interviewSmsStatus?: string;
+    interviewSmsDetail?: string;
+    interviewScheduledAt?: string;
+    interviewScheduledByEmail?: string;
+    createdByEmail?: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+
+  async function readRecruitmentApplicants(adminClient: SupabaseClient): Promise<StoredRecruitmentApplicant[]> {
+    try {
+      const stored = await readScopeSecrets<{ applicantsJson?: string }>(adminClient, PLATFORM_RECRUITMENT_SCOPE);
+      if (!stored?.applicantsJson) return [];
+      const parsed = JSON.parse(stored.applicantsJson);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (a) => a && typeof a === 'object' && a.id && a.fullName && a.phone
+      ) as StoredRecruitmentApplicant[];
+    } catch {
+      return [];
+    }
+  }
+
+  async function writeRecruitmentApplicants(
+    adminClient: SupabaseClient,
+    applicants: StoredRecruitmentApplicant[],
+    actorEmail: string
+  ): Promise<void> {
+    await writeScopeSecrets<{ applicantsJson: string }>(
+      adminClient,
+      PLATFORM_RECRUITMENT_SCOPE,
+      { applicantsJson: JSON.stringify(applicants) },
+      [],
+      actorEmail || 'platform-owner'
+    );
+  }
+
+  function formatInterviewDateHuman(isoDate: string): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+    if (!m) return isoDate;
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    if (Number.isNaN(d.getTime())) return isoDate;
+    return d.toLocaleDateString('en-GB', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  }
+
+  function formatInterviewTimeHuman(hhmm: string): string {
+    const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+    if (!m) return hhmm;
+    const h24 = Number(m[1]);
+    const mins = m[2];
+    const suffix = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${h12}:${mins} ${suffix}`;
+  }
+
+  app.get('/api/admin/recruitment', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_recruitment')) {
+      return res.status(403).json({ error: 'Permission required: Recruitment & Interviews (CEO of EduGap or Hiring Officer).' });
+    }
+    try {
+      const applicants = await readRecruitmentApplicants(ctx.adminClient);
+      return res.json({ ok: true, applicants });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load recruitment applicants.' });
+    }
+  });
+
+  app.post('/api/admin/recruitment', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_recruitment')) {
+      return res.status(403).json({ error: 'Only the CEO of EduGap or an authorized Hiring Officer can add applicants.' });
+    }
+
+    const body = (req.body || {}) as {
+      fullName?: string;
+      phone?: string;
+      email?: string;
+      position?: string;
+      department?: string;
+      qualification?: string;
+      notes?: string;
+    };
+
+    const fullName = String(body.fullName || '').trim().slice(0, 120);
+    const phone = String(body.phone || '').trim().slice(0, 32);
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
+    const position = String(body.position || '').trim().slice(0, 120);
+    const department = String(body.department || '').trim().slice(0, 80);
+    const qualification = String(body.qualification || '').trim().slice(0, 140);
+    const notes = String(body.notes || '').trim().slice(0, 500);
+
+    if (fullName.length < 2) return res.status(400).json({ error: 'Applicant full name is required.' });
+    if (phone.length < 7) return res.status(400).json({ error: 'A valid phone number is required so SMS alerts can be delivered.' });
+    if (position.length < 2) return res.status(400).json({ error: 'Applied position is required.' });
+
+    try {
+      const existing = await readRecruitmentApplicants(ctx.adminClient);
+      const nowIso = new Date().toISOString();
+      const newApplicant: StoredRecruitmentApplicant = {
+        id: genId('rec'),
+        fullName,
+        phone,
+        ...(email ? { email } : {}),
+        position,
+        ...(department ? { department } : {}),
+        ...(qualification ? { qualification } : {}),
+        ...(notes ? { notes } : {}),
+        stage: 'listed',
+        createdByEmail: ctx.user.email || '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextList = [newApplicant, ...existing];
+      await writeRecruitmentApplicants(ctx.adminClient, nextList, ctx.user.email || '');
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action: 'RECRUITMENT_APPLICANT_ADDED',
+        target_type: 'recruitmentApplicant',
+        target_id: newApplicant.id,
+        summary: `Added applicant ${fullName} for ${position} (Listed).`,
+      });
+
+      return res.json({ ok: true, applicant: newApplicant });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create recruitment applicant.' });
+    }
+  });
+
+  app.patch('/api/admin/recruitment/:applicantId', async (req, res) => {
+    const applicantId = String(req.params.applicantId || '').trim();
+    if (!applicantId) return res.status(400).json({ error: 'applicantId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_recruitment')) {
+      return res.status(403).json({ error: 'Only the CEO of EduGap or an authorized Hiring Officer can update applicants.' });
+    }
+
+    const body = (req.body || {}) as {
+      fullName?: string;
+      phone?: string;
+      email?: string;
+      position?: string;
+      department?: string;
+      qualification?: string;
+      notes?: string;
+      stage?: string;
+      interviewDate?: string;
+      interviewTime?: string;
+      interviewVenue?: string;
+      interviewNotes?: string;
+      sendSms?: boolean;
+    };
+
+    try {
+      const existing = await readRecruitmentApplicants(ctx.adminClient);
+      const idx = existing.findIndex((a) => a.id === applicantId);
+      if (idx === -1) return res.status(404).json({ error: 'Applicant not found.' });
+
+      const current = existing[idx];
+      const targetStageRaw = body.stage !== undefined ? String(body.stage).trim().toLowerCase() : current.stage;
+      if (!VALID_RECRUITMENT_STAGES.has(targetStageRaw)) {
+        return res.status(400).json({ error: 'Stage must be listed, interview, offered, hired, or rejected.' });
+      }
+      const nextStage = targetStageRaw as StoredRecruitmentApplicant['stage'];
+
+      const nextFullName = body.fullName !== undefined ? String(body.fullName).trim().slice(0, 120) : current.fullName;
+      const nextPhone = body.phone !== undefined ? String(body.phone).trim().slice(0, 32) : current.phone;
+      const nextEmail = body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 160) : (current.email || '');
+      const nextPosition = body.position !== undefined ? String(body.position).trim().slice(0, 120) : current.position;
+      const nextDepartment = body.department !== undefined ? String(body.department).trim().slice(0, 80) : (current.department || '');
+      const nextQualification = body.qualification !== undefined ? String(body.qualification).trim().slice(0, 140) : (current.qualification || '');
+      const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 500) : (current.notes || '');
+
+      if (nextFullName.length < 2) return res.status(400).json({ error: 'Applicant full name is required.' });
+      if (nextPhone.length < 7) return res.status(400).json({ error: 'A valid phone number is required.' });
+      if (nextPosition.length < 2) return res.status(400).json({ error: 'Applied position is required.' });
+
+      const interviewDate = body.interviewDate !== undefined ? String(body.interviewDate).trim() : (current.interviewDate || '');
+      const interviewTime = body.interviewTime !== undefined ? String(body.interviewTime).trim() : (current.interviewTime || '');
+      const interviewVenue = body.interviewVenue !== undefined ? String(body.interviewVenue).trim().slice(0, 240) : (current.interviewVenue || '');
+      const interviewNotes = body.interviewNotes !== undefined ? String(body.interviewNotes).trim().slice(0, 320) : (current.interviewNotes || '');
+
+      const movingToInterview = nextStage === 'interview';
+      const scheduleProvided =
+        body.interviewDate !== undefined ||
+        body.interviewTime !== undefined ||
+        body.interviewVenue !== undefined;
+      const scheduleChanged =
+        interviewDate !== (current.interviewDate || '') ||
+        interviewTime !== (current.interviewTime || '') ||
+        interviewVenue !== (current.interviewVenue || '');
+
+      if (movingToInterview) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(interviewDate)) {
+          return res.status(400).json({
+            error: 'Interview date is required (YYYY-MM-DD) when moving an applicant to Interview.',
+          });
+        }
+        if (!/^\d{2}:\d{2}$/.test(interviewTime)) {
+          return res.status(400).json({
+            error: 'Interview time is required (HH:MM) when moving an applicant to Interview.',
+          });
+        }
+        if (interviewVenue.length < 2) {
+          return res.status(400).json({
+            error: 'Interview venue is required when moving an applicant to Interview.',
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      let smsStatus = current.interviewSmsStatus;
+      let smsDetail = current.interviewSmsDetail;
+      let smsResult: { status: string; detail?: string } | undefined;
+
+      const shouldSendInterviewSms =
+        movingToInterview &&
+        body.sendSms !== false &&
+        (current.stage !== 'interview' || scheduleChanged || scheduleProvided || body.sendSms === true);
+
+      if (shouldSendInterviewSms) {
+        const prettyDate = formatInterviewDateHuman(interviewDate);
+        const prettyTime = formatInterviewTimeHuman(interviewTime);
+        const smsText = `EDUGAP RECRUITMENT: Dear ${nextFullName}, you have been invited for an interview for ${nextPosition}. Date: ${prettyDate}. Time: ${prettyTime}. Venue: ${interviewVenue}.${
+          interviewNotes ? ` Note: ${interviewNotes}` : ''
+        } Please arrive 15 minutes early.`;
+
+        smsResult = await sendServerSms({
+          adminClient: ctx.adminClient,
+          senderId: 'EDUGAP',
+          recipient: nextPhone,
+          message: smsText,
+        });
+        smsStatus = smsResult.status;
+        smsDetail = smsResult.detail || '';
+      }
+
+      const updated: StoredRecruitmentApplicant = {
+        ...current,
+        fullName: nextFullName,
+        phone: nextPhone,
+        email: nextEmail || undefined,
+        position: nextPosition,
+        department: nextDepartment || undefined,
+        qualification: nextQualification || undefined,
+        notes: nextNotes || undefined,
+        stage: nextStage,
+        ...(nextStage === 'interview' || current.interviewDate
+          ? {
+              interviewDate: interviewDate || undefined,
+              interviewTime: interviewTime || undefined,
+              interviewVenue: interviewVenue || undefined,
+              interviewNotes: interviewNotes || undefined,
+              interviewSmsStatus: smsStatus,
+              interviewSmsDetail: smsDetail,
+              interviewScheduledAt:
+                shouldSendInterviewSms || scheduleChanged ? nowIso : current.interviewScheduledAt || nowIso,
+              interviewScheduledByEmail:
+                shouldSendInterviewSms || scheduleChanged
+                  ? ctx.user.email || ''
+                  : current.interviewScheduledByEmail,
+            }
+          : {}),
+        updatedAt: nowIso,
+      };
+
+      const nextList = existing.map((a, i) => (i === idx ? updated : a));
+      await writeRecruitmentApplicants(ctx.adminClient, nextList, ctx.user.email || '');
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action:
+          nextStage === 'interview'
+            ? 'RECRUITMENT_INTERVIEW_SCHEDULED'
+            : `RECRUITMENT_STAGE_${nextStage.toUpperCase()}`,
+        target_type: 'recruitmentApplicant',
+        target_id: applicantId,
+        summary:
+          nextStage === 'interview'
+            ? `Scheduled interview for ${nextFullName} (${nextPosition}) on ${interviewDate} at ${interviewTime}, Venue: ${interviewVenue}${
+                smsResult ? ` · SMS: ${smsResult.status}` : ''
+              }.`
+            : `Moved ${nextFullName} (${nextPosition}) from ${current.stage} to ${nextStage}.`,
+      });
+
+      return res.json({ ok: true, applicant: updated, sms: smsResult });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update applicant.' });
+    }
+  });
+
+  app.delete('/api/admin/recruitment/:applicantId', async (req, res) => {
+    const applicantId = String(req.params.applicantId || '').trim();
+    if (!applicantId) return res.status(400).json({ error: 'applicantId is required.' });
+
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_recruitment')) {
+      return res.status(403).json({ error: 'Only the CEO of EduGap or an authorized Hiring Officer can delete applicants.' });
+    }
+
+    try {
+      const existing = await readRecruitmentApplicants(ctx.adminClient);
+      const target = existing.find((a) => a.id === applicantId);
+      if (!target) return res.status(404).json({ error: 'Applicant not found.' });
+
+      const nextList = existing.filter((a) => a.id !== applicantId);
+      await writeRecruitmentApplicants(ctx.adminClient, nextList, ctx.user.email || '');
+
+      await ctx.adminClient.from('platform_activities').insert({
+        id: genId('act'),
+        actor_uid: ctx.user.id,
+        actor_email: ctx.user.email || '',
+        action: 'RECRUITMENT_APPLICANT_DELETED',
+        target_type: 'recruitmentApplicant',
+        target_id: applicantId,
+        summary: `Removed applicant ${target.fullName} (${target.position}) from recruitment.`,
+      });
+
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete applicant.' });
     }
   });
 

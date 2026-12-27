@@ -45,6 +45,8 @@ const ROLE_BADGE_CLASSES: Record<PlatformStaffRole, string> = {
     'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800',
   'Technical Support':
     'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+  'Hiring Officer':
+    'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
 };
 
 const CATEGORIES: Array<'Operations' | 'Growth & Sales' | 'Support' | 'Security & System'> = [

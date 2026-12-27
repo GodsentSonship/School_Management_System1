@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BadgeDollarSign,
+  Briefcase,
   Building2,
   CheckCircle2,
   ClipboardList,
@@ -110,6 +111,7 @@ import {
 import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 import { PlatformTeamManager } from './superadmin/PlatformTeamManager';
 import { LandingPageEditor } from './superadmin/LandingPageEditor';
+import { RecruitmentPanel } from './superadmin/RecruitmentPanel';
 
 interface SuperAdminPortalProps {
   plans: SubscriptionPlanConfig[];
@@ -158,6 +160,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'contact'
     | 'website'
     | 'activities'
+    | 'recruitment'
     | 'team'
     | 'gateways'
     | 'migration'
@@ -1352,6 +1355,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           icon: Activity,
           accentClass: 'text-sky-600 dark:text-sky-400',
           activeClass: 'bg-sky-700 text-white shadow-sm',
+        }]
+      : []),
+    ...(can('manage_recruitment')
+      ? [{
+          key: 'recruitment' as const,
+          label: 'Recruitment',
+          icon: Briefcase,
+          accentClass: 'text-indigo-600 dark:text-indigo-400',
+          activeClass: 'bg-indigo-700 text-white shadow-sm',
         }]
       : []),
     ...(isPlatformOwner
@@ -3625,6 +3637,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </Card>
           </div>
         </div>
+      )}
+
+      {tab === 'recruitment' && can('manage_recruitment') && (
+        <RecruitmentPanel
+          actorEmail={actorEmail}
+          platformRole={platformRole}
+          isPlatformOwner={isPlatformOwner}
+          onNotice={(msg) => setStatusMessage(msg)}
+        />
       )}
 
       {tab === 'team' && isPlatformOwner && (

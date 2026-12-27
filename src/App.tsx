@@ -203,6 +203,12 @@ export default function App() {
   const [reactivateModalInfo, setReactivateModalInfo] = useState<ExpiredSchoolInfo | null>(null);
 
   const hydratingUidRef = useRef<string>('');
+  const hydratingPromiseRef = useRef<{
+    key: string;
+    promise: Promise<OfflineSessionSnapshot | null>;
+  } | null>(null);
+  const manualLoginInProgressRef = useRef<boolean>(false);
+  const lastHydratedKeyRef = useRef<string>('');
   const pendingSignupCredsRef = useRef<{ email: string; password: string; fullName: string } | null>(null);
 
   useEffect(() => {
@@ -370,7 +376,18 @@ export default function App() {
     };
   }, []);
 
-  const hydrateUserSession = async (sbUser: User, preferredSchoolId?: string) => {
+  const hydrateUserSession = async (
+    sbUser: User,
+    preferredSchoolId?: string,
+    opts?: { force?: boolean }
+  ): Promise<OfflineSessionSnapshot> => {
+    const reqKey = `${sbUser.id}:${preferredSchoolId || ''}`;
+    if (!opts?.force && hydratingPromiseRef.current && hydratingPromiseRef.current.key === reqKey) {
+      const existing = await hydratingPromiseRef.current.promise;
+      if (existing) return existing;
+    }
+
+    const runHydrate = async (): Promise<OfflineSessionSnapshot> => {
     const isOwnerEmail = (sbUser.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
     try {
       const session = await hydrateSupabaseSession(getUserDisplayName(sbUser));
@@ -508,6 +525,20 @@ export default function App() {
       }
       throw err;
     }
+    };
+
+    const promise = runHydrate()
+      .then((res) => {
+        lastHydratedKeyRef.current = reqKey;
+        return res;
+      })
+      .finally(() => {
+        if (hydratingPromiseRef.current?.key === reqKey) {
+          hydratingPromiseRef.current = null;
+        }
+      });
+    hydratingPromiseRef.current = { key: reqKey, promise };
+    return promise;
   };
 
   useEffect(() => {
@@ -517,59 +548,85 @@ export default function App() {
     }
 
     let mounted = true;
+    let initialBootResolved = false;
 
     const applySessionUser = async (sbUser: User | null, eventName?: string) => {
       if (!mounted) return;
-      setUser(sbUser);
+
+      // Silent token refresh or metadata update: just refresh user ref, NEVER re-hydrate or reset active view/school.
+      if (eventName === 'TOKEN_REFRESHED' || eventName === 'USER_UPDATED') {
+        if (sbUser) setUser(sbUser);
+        if (mounted) setAuthReady(true);
+        return;
+      }
 
       if (eventName === 'PASSWORD_RECOVERY') {
         setRecoveryOpen(true);
       }
 
+      // If a manual sign-in / invite claim / school portal login is actively running,
+      // let it own hydration and navigation so we don't fire duplicate requests or race on activeSchool.
+      if (sbUser && manualLoginInProgressRef.current && (eventName === 'SIGNED_IN' || eventName === 'INITIAL_SESSION')) {
+        setUser(sbUser);
+        if (mounted) setAuthReady(true);
+        return;
+      }
+
       if (sbUser && isEmailConfirmed(sbUser)) {
+        setUser(sbUser);
         setNeedsEmailVerification(false);
         setPendingVerificationEmail('');
-        if (hydratingUidRef.current !== sbUser.id) {
-          hydratingUidRef.current = sbUser.id;
-          try {
-            const hydrated = await hydrateUserSession(sbUser);
-            if (
-              hydrated?.isSuper &&
-              typeof window !== 'undefined' &&
-              !parseOwnerLoginFromPath() &&
-              (window.location.hash.includes('access_token') ||
-                window.location.search.includes('code=') ||
-                new URLSearchParams(window.location.search).get('portal') === 'owner')
-            ) {
-              try {
-                await verifyPlatformOwnerSession();
-                setIsOwnerRoute(false);
-                setView('super_admin');
-              } catch {
-                // Keep user on /owner-login so passcode / 2FA challenge completes first
-                window.history.pushState({}, '', '/owner-login');
-                setIsOwnerRoute(true);
+        const alreadyHydratedForUser = lastHydratedKeyRef.current.startsWith(`${sbUser.id}:`);
+        if (
+          eventName !== 'SIGNED_IN' ||
+          !alreadyHydratedForUser
+        ) {
+          if (hydratingUidRef.current !== sbUser.id) {
+            hydratingUidRef.current = sbUser.id;
+            try {
+              const hydrated = await hydrateUserSession(sbUser);
+              if (
+                hydrated?.isSuper &&
+                typeof window !== 'undefined' &&
+                !parseOwnerLoginFromPath() &&
+                (window.location.hash.includes('access_token') ||
+                  window.location.search.includes('code=') ||
+                  new URLSearchParams(window.location.search).get('portal') === 'owner')
+              ) {
+                try {
+                  await verifyPlatformOwnerSession();
+                  setIsOwnerRoute(false);
+                  setView('super_admin');
+                } catch {
+                  // Keep user on /owner-login so passcode / 2FA challenge completes first
+                  window.history.pushState({}, '', '/owner-login');
+                  setIsOwnerRoute(true);
+                }
               }
+            } catch (err) {
+              console.error(err);
+              setAuthError(
+                err instanceof Error
+                  ? err.message
+                  : 'Signed in, but could not sync workspace profile yet. Verify Supabase server configuration.'
+              );
+            } finally {
+              hydratingUidRef.current = '';
             }
-          } catch (err) {
-            console.error(err);
-            setAuthError(
-              err instanceof Error
-                ? err.message
-                : 'Signed in, but could not sync workspace profile yet. Verify Supabase server configuration.'
-            );
-          } finally {
-            hydratingUidRef.current = '';
           }
         }
       } else if (sbUser && !isEmailConfirmed(sbUser)) {
+        setUser(sbUser);
         setProfile(null);
         setActiveMember(null);
         setAccessibleSchools([]);
         setActiveSchool(null);
         setNeedsEmailVerification(true);
         setView('landing');
-      } else {
+      } else if (eventName === 'SIGNED_OUT' || !initialBootResolved || eventName === 'INITIAL_SESSION') {
+        lastHydratedKeyRef.current = '';
+        hydratingPromiseRef.current = null;
+        setUser(null);
         setProfile(null);
         setActiveMember(null);
         setAccessibleSchools([]);
@@ -577,6 +634,7 @@ export default function App() {
         setNeedsEmailVerification(false);
         setView('landing');
       }
+      initialBootResolved = true;
       if (mounted) setAuthReady(true);
     };
 
@@ -599,13 +657,6 @@ export default function App() {
       }
     }
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => applySessionUser(data.session?.user ?? null))
-      .catch(() => {
-        if (mounted) setAuthReady(true);
-      });
-
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
         setRecoveryError('');
@@ -616,6 +667,18 @@ export default function App() {
       }
       void applySessionUser(session?.user ?? null, event);
     });
+
+    // Fallback in case INITIAL_SESSION doesn't fire quickly in older environments
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!initialBootResolved) {
+          void applySessionUser(data.session?.user ?? null, 'INITIAL_SESSION');
+        }
+      })
+      .catch(() => {
+        if (mounted) setAuthReady(true);
+      });
 
     return () => {
       mounted = false;
@@ -628,14 +691,17 @@ export default function App() {
       setActiveMember(null);
       return;
     }
+    if (activeMember && activeMember.schoolId === activeSchool.id && activeMember.uid === user.id) {
+      return;
+    }
     let cancelled = false;
     getSchoolMemberProfile(activeSchool.id, user.id).then((mem) => {
-      if (!cancelled) setActiveMember(mem);
+      if (!cancelled && mem) setActiveMember(mem);
     });
     return () => {
       cancelled = true;
     };
-  }, [user?.id, activeSchool?.id]);
+  }, [user?.id, activeSchool?.id, activeMember?.schoolId, activeMember?.uid]);
 
   const handleOpenAuthModal = (role?: PortalLoginRole) => {
     setAuthError('');
@@ -715,11 +781,6 @@ export default function App() {
 
     if (opts.intent === 'claim_invite' && opts.inviteCode) {
       const cleanCode = extractInviteCode(opts.inviteCode);
-      await syncUserProfile({
-        uid: sbUser.id,
-        email: sbUser.email || '',
-        displayName: getUserDisplayName(sbUser),
-      });
       const claimed = await claimPortalInvite({
         inviteId: cleanCode,
         uid: sbUser.id,
@@ -734,11 +795,27 @@ export default function App() {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
 
-      await hydrateUserSession(sbUser, claimed.invite.schoolId);
       if (claimed.school) {
-        setActiveSchool(claimed.school);
+        const claimedSchool = claimed.school;
+        setActiveSchool(claimedSchool);
+        setAccessibleSchools((prev) =>
+          prev.some((s) => s.id === claimedSchool.id) ? prev : [claimedSchool, ...prev]
+        );
       }
       setActiveMember(claimed.member);
+      setProfile((prev) => ({
+        uid: sbUser.id,
+        email: sbUser.email || prev?.email || '',
+        displayName: claimed.member.displayName || getUserDisplayName(sbUser) || prev?.displayName || 'Portal User',
+        role: claimed.member.role || prev?.role || 'Unassigned',
+        schoolId: claimed.invite.schoolId,
+        linkedStudentIds: claimed.member.linkedStudentIds || [],
+        employeeId: claimed.member.employeeId || prev?.employeeId,
+        status: 'active',
+        createdAt: prev?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }));
+      lastHydratedKeyRef.current = `${sbUser.id}:${claimed.invite.schoolId}`;
       setAuthModalOpen(false);
       setSchoolPortalSlug('');
       if (typeof window !== 'undefined') {
@@ -817,6 +894,7 @@ export default function App() {
     }
 
     setAuthModalLoading(true);
+    manualLoginInProgressRef.current = true;
     try {
       const { data: currentSessionData } = await supabase.auth.getSession();
       let sbUser = currentSessionData.session?.user ?? null;
@@ -1016,6 +1094,7 @@ export default function App() {
       }
       setAuthModalError(formatSupabaseAuthError(err));
     } finally {
+      manualLoginInProgressRef.current = false;
       setAuthModalLoading(false);
     }
   };
@@ -1132,6 +1211,9 @@ export default function App() {
     if (isSupabaseConfigured) {
       await supabase.auth.signOut().catch(() => {});
     }
+    lastHydratedKeyRef.current = '';
+    hydratingPromiseRef.current = null;
+    manualLoginInProgressRef.current = false;
     pendingSignupCredsRef.current = null;
     setPendingVerificationEmail('');
     setSetupWarning('');
@@ -1197,27 +1279,60 @@ export default function App() {
     }
   };
 
-  // 30-minute session inactivity timeout for authenticated portal views
+  // 60-minute genuine inactivity timeout (shared across tabs and safe against mobile tab sleep)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!user || !isEmailConfirmed(user) || (view !== 'school_workspace' && view !== 'super_admin')) {
       return;
     }
-    const INACTIVITY_MS = 30 * 60 * 1000;
-    let timer: ReturnType<typeof setTimeout>;
-    const resetTimer = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        handleSignOut();
-        setAuthError('Your session expired after 30 minutes of inactivity. Please sign in again.');
-      }, INACTIVITY_MS);
+    const INACTIVITY_MS = 60 * 60 * 1000;
+    const ACTIVITY_KEY = 'edugap_last_activity_at';
+    const recordActivity = () => {
+      try {
+        window.localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
+      } catch {
+        // ignore storage quota errors
+      }
     };
-    const events: (keyof WindowEventMap)[] = ['mousemove', 'keydown', 'mousedown', 'touchstart'];
-    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
-    resetTimer();
+    let lastWrite = Date.now();
+    recordActivity();
+
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastWrite >= 10_000) {
+        lastWrite = now;
+        recordActivity();
+      }
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'keydown',
+      'mousedown',
+      'pointerdown',
+      'click',
+      'scroll',
+      'touchstart',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+
+    const interval = window.setInterval(() => {
+      let lastSeen = lastWrite;
+      try {
+        const stored = Number(window.localStorage.getItem(ACTIVITY_KEY) || 0);
+        if (stored > lastSeen) lastSeen = stored;
+      } catch {
+        // ignore
+      }
+      if (Date.now() - lastSeen >= INACTIVITY_MS) {
+        handleSignOut();
+        setAuthError('Your session expired after 60 minutes of inactivity. Please sign in again.');
+      }
+    }, 60_000);
+
     return () => {
-      clearTimeout(timer);
-      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+      window.clearInterval(interval);
+      events.forEach((ev) => window.removeEventListener(ev, onActivity));
     };
   }, [user?.id, user?.email_confirmed_at, view, handleSignOut]);
 
@@ -1269,7 +1384,22 @@ export default function App() {
       return setActivePlatformManifest();
     }
     return undefined;
-  }, [view, user, isSuperAdmin, activeSchool, schoolPortalSlug, joinToken]);
+  }, [
+    view,
+    user?.id,
+    isSuperAdmin,
+    activeSchool?.id,
+    activeSchool?.approved,
+    activeSchool?.portalSlug,
+    activeSchool?.name,
+    activeSchool?.schoolCode,
+    activeSchool?.primaryColor,
+    activeSchool?.logoUrl,
+    activeSchool?.pwaIcons?.icon192Path,
+    activeSchool?.pwaIcons?.version,
+    schoolPortalSlug,
+    joinToken,
+  ]);
 
   const isSchoolExpired = Boolean(
     activeSchool && !isSuperAdmin && isSchoolPlanExpired(activeSchool)
@@ -1481,62 +1611,79 @@ export default function App() {
             setAuthModalOpen(true);
           }}
           onAuthenticated={async (sbUser, schoolMeta, invCode) => {
-            setUser(sbUser);
-            if (invCode) {
-              await syncUserProfile({
-                uid: sbUser.id,
-                email: sbUser.email || '',
-                displayName: getUserDisplayName(sbUser),
-              });
-              const claimed = await claimPortalInvite({
-                inviteId: extractInviteCode(invCode),
-                uid: sbUser.id,
-                email: sbUser.email || '',
-                displayName: getUserDisplayName(sbUser) || 'Portal User',
-              });
-              setPendingInviteId('');
-              const hydrated = await hydrateUserSession(sbUser, claimed.invite.schoolId);
-              if (claimed.school) setActiveSchool(claimed.school);
-              setActiveMember(claimed.member);
+            manualLoginInProgressRef.current = true;
+            try {
+              setUser(sbUser);
+              if (invCode) {
+                const claimed = await claimPortalInvite({
+                  inviteId: extractInviteCode(invCode),
+                  uid: sbUser.id,
+                  email: sbUser.email || '',
+                  displayName: getUserDisplayName(sbUser) || 'Portal User',
+                });
+                setPendingInviteId('');
+                if (claimed.school) {
+                  const claimedSchool = claimed.school;
+                  setActiveSchool(claimedSchool);
+                  setAccessibleSchools((prev) =>
+                    prev.some((s) => s.id === claimedSchool.id) ? prev : [claimedSchool, ...prev]
+                  );
+                }
+                setActiveMember(claimed.member);
+                setProfile((prev) => ({
+                  uid: sbUser.id,
+                  email: sbUser.email || prev?.email || '',
+                  displayName: claimed.member.displayName || getUserDisplayName(sbUser) || prev?.displayName || 'Portal User',
+                  role: claimed.member.role || prev?.role || 'Unassigned',
+                  schoolId: claimed.invite.schoolId,
+                  linkedStudentIds: claimed.member.linkedStudentIds || [],
+                  employeeId: claimed.member.employeeId || prev?.employeeId,
+                  status: 'active',
+                  createdAt: prev?.createdAt || new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                }));
+                lastHydratedKeyRef.current = `${sbUser.id}:${claimed.invite.schoolId}`;
+                if (typeof window !== 'undefined') {
+                  window.history.pushState({}, '', '/');
+                }
+                setSchoolPortalSlug('');
+                setView('school_workspace');
+                return;
+              }
+
+              const hydrated = await hydrateUserSession(sbUser, schoolMeta.id);
+              const targetSchool = hydrated.schoolsList.find((s) => s.id === schoolMeta.id) || (await getSchoolById(schoolMeta.id));
+              const belongsToSchool =
+                hydrated.isSuper ||
+                (targetSchool && targetSchool.ownerUid === sbUser.id) ||
+                hydrated.userProf.schoolId === schoolMeta.id ||
+                Boolean(hydrated.member && hydrated.member.schoolId === schoolMeta.id);
+
+              if (!belongsToSchool || !targetSchool) {
+                setActiveSchool(null);
+                setActiveMember(null);
+                throw new Error(
+                  `Your account (${sbUser.email}) is not registered as a member of ${schoolMeta.name}. Sign in with the email you used when registering this school.`
+                );
+              }
+
+              if (!hydrated.isSuper && isSchoolPlanExpired(targetSchool)) {
+                await supabase.auth.signOut().catch(() => {});
+                setUser(null);
+                const expErr = new Error('Your subscription is expired. Reactivate your plan to log in again.') as Error & { code?: string };
+                expErr.code = 'SUBSCRIPTION_EXPIRED';
+                throw expErr;
+              }
+
+              setActiveSchool(targetSchool);
               if (typeof window !== 'undefined') {
                 window.history.pushState({}, '', '/');
               }
               setSchoolPortalSlug('');
               setView('school_workspace');
-              void hydrated;
-              return;
+            } finally {
+              manualLoginInProgressRef.current = false;
             }
-
-            const hydrated = await hydrateUserSession(sbUser, schoolMeta.id);
-            const targetSchool = hydrated.schoolsList.find((s) => s.id === schoolMeta.id) || (await getSchoolById(schoolMeta.id));
-            const belongsToSchool =
-              hydrated.isSuper ||
-              (targetSchool && targetSchool.ownerUid === sbUser.id) ||
-              hydrated.userProf.schoolId === schoolMeta.id ||
-              Boolean(hydrated.member && hydrated.member.schoolId === schoolMeta.id);
-
-            if (!belongsToSchool || !targetSchool) {
-              setActiveSchool(null);
-              setActiveMember(null);
-              throw new Error(
-                `Your account (${sbUser.email}) is not registered as a member of ${schoolMeta.name}. Sign in with the email you used when registering this school.`
-              );
-            }
-
-            if (!hydrated.isSuper && isSchoolPlanExpired(targetSchool)) {
-              await supabase.auth.signOut().catch(() => {});
-              setUser(null);
-              const expErr = new Error('Your subscription is expired. Reactivate your plan to log in again.') as Error & { code?: string };
-              expErr.code = 'SUBSCRIPTION_EXPIRED';
-              throw expErr;
-            }
-
-            setActiveSchool(targetSchool);
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
-            }
-            setSchoolPortalSlug('');
-            setView('school_workspace');
           }}
           onExitHome={() => {
             if (typeof window !== 'undefined') {
@@ -1818,6 +1965,7 @@ export default function App() {
           actorUid={user.id}
           actorEmail={user.email || ''}
           darkMode={darkMode}
+          mustChangePasswordInitial={Boolean(user.user_metadata?.mustChangePassword)}
           showAdminActivationBanner={activateAdminMode}
           ownerPricingRules={pricingRules}
           onToggleDark={() => {

@@ -223,6 +223,7 @@ interface SchoolWorkspaceProps {
   actorUid: string;
   actorEmail: string;
   darkMode: boolean;
+  mustChangePasswordInitial?: boolean;
   showAdminActivationBanner?: boolean;
   ownerPricingRules?: PlatformPricingRules;
   onToggleDark: () => void;
@@ -296,6 +297,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   actorUid,
   actorEmail,
   darkMode,
+  mustChangePasswordInitial,
   showAdminActivationBanner = false,
   ownerPricingRules,
   onToggleDark,
@@ -440,7 +442,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
 
   // Account Password Change Modal
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
-  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(Boolean(mustChangePasswordInitial));
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
@@ -448,6 +450,10 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
   const [passwordSuccess, setPasswordSuccess] = useState('');
 
   useEffect(() => {
+    if (typeof mustChangePasswordInitial === 'boolean') {
+      setMustChangePassword(mustChangePasswordInitial);
+      return;
+    }
     let active = true;
     supabase.auth
       .getUser()
@@ -459,7 +465,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     return () => {
       active = false;
     };
-  }, [actorUid]);
+  }, [actorUid, mustChangePasswordInitial]);
 
   useEffect(() => {
     setLiveSchool(school);

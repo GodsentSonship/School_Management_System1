@@ -76,6 +76,12 @@ export const PLATFORM_PERMISSION_DEFS: PlatformPermissionDef[] = [
     category: 'Operations',
   },
   {
+    key: 'manage_recruitment',
+    label: 'Recruitment & Interviews',
+    description: 'Manage listed job applicants, schedule mandatory interview date/time/venue, and send interview SMS alerts.',
+    category: 'Operations',
+  },
+  {
     key: 'view_activities',
     label: 'Audit & Activity Logs',
     description: 'Inspect platform activity history and security events.',
@@ -129,6 +135,17 @@ export const PLATFORM_STAFF_ROLES: {
       'manage_tickets',
       'manage_announcements',
       'manage_privacy',
+      'manage_recruitment',
+      'view_activities',
+    ],
+  },
+  {
+    role: 'Hiring Officer',
+    tagline: 'Recruitment & Interviews',
+    description: 'Reviews listed applicants, schedules mandatory interview date, time, and venue with automatic SMS notifications, and updates hiring stages.',
+    defaultPermissions: [
+      'view_overview',
+      'manage_recruitment',
       'view_activities',
     ],
   },

@@ -183,6 +183,22 @@ export function handleSupabaseError(
   throw new Error(message);
 }
 
+let inflightRefreshPromise: Promise<string> | null = null;
+
+async function refreshAccessTokenOnce(): Promise<string> {
+  if (!isSupabaseConfigured) return '';
+  if (!inflightRefreshPromise) {
+    inflightRefreshPromise = supabase.auth
+      .refreshSession()
+      .then(({ data }) => data.session?.access_token || '')
+      .catch(() => '')
+      .finally(() => {
+        inflightRefreshPromise = null;
+      });
+  }
+  return inflightRefreshPromise;
+}
+
 export async function getSupabaseAccessToken(): Promise<string> {
   if (!isSupabaseConfigured) return '';
   const { data } = await supabase.auth.getSession();
@@ -196,15 +212,25 @@ export async function authenticatedFetch(
   const target = typeof input === 'string' ? buildApiUrl(input) : input;
   const targetLabel = typeof target === 'string' ? target : target instanceof URL ? target.toString() : target.url;
   const token = await getSupabaseAccessToken();
-  const headers = new Headers(init.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
-    headers.set('Content-Type', 'application/json');
-  }
+  const buildHeaders = (bearer: string) => {
+    const h = new Headers(init.headers || {});
+    if (bearer) {
+      h.set('Authorization', `Bearer ${bearer}`);
+    }
+    if (!h.has('Content-Type') && init.body && typeof init.body === 'string') {
+      h.set('Content-Type', 'application/json');
+    }
+    return h;
+  };
   try {
-    return await fetch(target, { ...init, headers });
+    const res = await fetch(target, { ...init, headers: buildHeaders(token) });
+    if (res.status === 401 && token && isSupabaseConfigured) {
+      const refreshedToken = await refreshAccessTokenOnce();
+      if (refreshedToken && refreshedToken !== token) {
+        return await fetch(target, { ...init, headers: buildHeaders(refreshedToken) });
+      }
+    }
+    return res;
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
     const wrapped = new Error(

@@ -248,59 +248,64 @@ export const PortalAuthModal: React.FC<PortalAuthModalProps> = ({
     }
 
     let active = true;
+    const isInitialFromProp = Boolean(pendingInviteId && inviteInput === pendingInviteId);
     setInviteChecking(true);
     setInviteLookupError('');
-    getPublicInviteMeta(token)
-      .then((meta) => {
-        if (!active) return;
-        if (!meta) {
+
+    const timer = window.setTimeout(() => {
+      getPublicInviteMeta(token)
+        .then((meta) => {
+          if (!active) return;
+          if (!meta) {
+            setInviteMeta(null);
+            setInviteLookupError('Invitation code or link not found. Check the link from your Email or SMS.');
+            setSelectedRole('Owner');
+            return;
+          }
+          if (meta.inviteType === 'staff_join_link') {
+            setInviteMeta(null);
+            setInviteLookupError('This is a staff application form link. Open /join-school/' + meta.id + ' in your browser.');
+            setSelectedRole('Owner');
+            return;
+          }
+          if (meta.status === 'revoked') {
+            setInviteMeta(null);
+            setInviteLookupError('This portal link has been revoked by your School Administrator.');
+            setSelectedRole('Owner');
+            return;
+          }
+          if (
+            meta.status === 'pending' &&
+            meta.expiresAt &&
+            new Date(meta.expiresAt).getTime() < Date.now()
+          ) {
+            setInviteMeta(null);
+            setInviteLookupError('This portal invitation link has expired. Ask your administrator for a fresh link.');
+            setSelectedRole('Owner');
+            return;
+          }
+          setInviteMeta(meta);
+          setInviteLookupError('');
+          setSelectedRole(mapInviteHintToLoginRole(meta.role));
+          if (meta.status === 'claimed') {
+            setEmailMode((prev) => (prev === 'signup' ? 'signin' : prev));
+          }
+        })
+        .catch(() => {
+          if (!active) return;
           setInviteMeta(null);
-          setInviteLookupError('Invitation code or link not found. Check the link from your Email or SMS.');
-          setSelectedRole('Owner');
-          return;
-        }
-        if (meta.inviteType === 'staff_join_link') {
-          setInviteMeta(null);
-          setInviteLookupError('This is a staff application form link. Open /join-school/' + meta.id + ' in your browser.');
-          setSelectedRole('Owner');
-          return;
-        }
-        if (meta.status === 'revoked') {
-          setInviteMeta(null);
-          setInviteLookupError('This portal link has been revoked by your School Administrator.');
-          setSelectedRole('Owner');
-          return;
-        }
-        if (
-          meta.status === 'pending' &&
-          meta.expiresAt &&
-          new Date(meta.expiresAt).getTime() < Date.now()
-        ) {
-          setInviteMeta(null);
-          setInviteLookupError('This portal invitation link has expired. Ask your administrator for a fresh link.');
-          setSelectedRole('Owner');
-          return;
-        }
-        setInviteMeta(meta);
-        setInviteLookupError('');
-        setSelectedRole(mapInviteHintToLoginRole(meta.role));
-        if (meta.status === 'claimed') {
-          setEmailMode((prev) => (prev === 'signup' ? 'signin' : prev));
-        }
-      })
-      .catch(() => {
-        if (!active) return;
-        setInviteMeta(null);
-        setInviteLookupError('Unable to verify portal invitation link right now.');
-      })
-      .finally(() => {
-        if (active) setInviteChecking(false);
-      });
+          setInviteLookupError('Unable to verify portal invitation link right now.');
+        })
+        .finally(() => {
+          if (active) setInviteChecking(false);
+        });
+    }, isInitialFromProp ? 0 : 250);
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [inviteInput]);
+  }, [inviteInput, pendingInviteId]);
 
   useEffect(() => {
     if (!inviteMeta) {

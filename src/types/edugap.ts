@@ -1541,7 +1541,8 @@ export interface ParentWardContextPayload {
 export type PlatformStaffRole =
   | 'System Administrator'
   | 'Sales Manager'
-  | 'Technical Support';
+  | 'Technical Support'
+  | 'Hiring Officer';
 
 export type PlatformPermissionKey =
   | 'view_overview'
@@ -1555,10 +1556,36 @@ export type PlatformPermissionKey =
   | 'manage_tickets'
   | 'manage_announcements'
   | 'manage_privacy'
+  | 'manage_recruitment'
   | 'view_activities'
   | 'manage_gateways'
   | 'manage_migration'
   | 'manage_team';
+
+export type RecruitmentStage = 'listed' | 'interview' | 'offered' | 'hired' | 'rejected';
+
+export interface RecruitmentApplicant {
+  id: string;
+  fullName: string;
+  email?: string;
+  phone: string;
+  position: string;
+  department?: string;
+  qualification?: string;
+  notes?: string;
+  stage: RecruitmentStage;
+  interviewDate?: string;
+  interviewTime?: string;
+  interviewVenue?: string;
+  interviewNotes?: string;
+  interviewSmsStatus?: string;
+  interviewSmsDetail?: string;
+  interviewScheduledAt?: string;
+  interviewScheduledByEmail?: string;
+  createdByEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface PlatformTeamMember {
   userId: string;
