@@ -1225,6 +1225,8 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
     isTeacherRole,
     isTrueAdminOrOwner,
     matchedTeacherEmp,
+    headedDepartments,
+    currentSchool,
     teacherAssignedClassIds,
     classes,
     students,
@@ -2863,7 +2865,7 @@ export const SchoolWorkspace: React.FC<SchoolWorkspaceProps> = ({
                 school={currentSchool}
                 employees={employees}
                 classes={teacherScopedClasses}
-                allSchoolClasses={classes}
+                allSchoolClasses={isTrueAdminOrOwner ? classes : teacherScopedClasses}
                 subjects={subjects}
                 students={teacherScopedStudents}
                 exams={exams}

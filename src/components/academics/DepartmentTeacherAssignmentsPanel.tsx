@@ -78,8 +78,8 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
     ) {
       return selectedDeptName;
     }
-    return manageableDepts[0]?.name || departments[0]?.name || '';
-  }, [selectedDeptName, manageableDepts, departments]);
+    return manageableDepts[0]?.name || '';
+  }, [selectedDeptName, manageableDepts]);
 
   const teachingStaff = useMemo(
     () =>
@@ -110,26 +110,24 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
 
   const activeDeptNorm = normalizeDepartmentName(activeDeptName).toLowerCase();
 
-  const deptClasses = useMemo(
-    () =>
-      classes.filter(
-        (c) => normalizeDepartmentName(getClassDepartment(c, school, departments)).toLowerCase() === activeDeptNorm
-      ),
-    [classes, school, departments, activeDeptNorm]
-  );
+  const deptClasses = useMemo(() => {
+    if (!activeDeptNorm) return [];
+    return classes.filter(
+      (c) => normalizeDepartmentName(getClassDepartment(c, school, departments)).toLowerCase() === activeDeptNorm
+    );
+  }, [classes, school, departments, activeDeptNorm]);
 
   const deptClassIdSet = useMemo(() => new Set(deptClasses.map((c) => c.id)), [deptClasses]);
 
-  const deptSubjects = useMemo(
-    () =>
-      subjects.filter((s) => {
-        const subDept = normalizeDepartmentName(s.department).toLowerCase();
-        if (subDept && subDept === activeDeptNorm) return true;
-        if (Array.isArray(s.classIds) && s.classIds.some((cid) => deptClassIdSet.has(cid))) return true;
-        return false;
-      }),
-    [subjects, activeDeptNorm, deptClassIdSet]
-  );
+  const deptSubjects = useMemo(() => {
+    if (!activeDeptNorm) return [];
+    return subjects.filter((s) => {
+      const subDept = normalizeDepartmentName(s.department).toLowerCase();
+      if (subDept && subDept === activeDeptNorm) return true;
+      if (Array.isArray(s.classIds) && s.classIds.some((cid) => deptClassIdSet.has(cid))) return true;
+      return false;
+    });
+  }, [subjects, activeDeptNorm, deptClassIdSet]);
 
   const pendingByClassId = useMemo(() => {
     const map = new Map<string, TeacherAssignmentRequest>();
@@ -155,6 +153,10 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
     cls: ClassRoom,
     action: 'assign' | 'unassign'
   ) => {
+    if (!activeDeptName || !deptClassIdSet.has(cls.id)) {
+      setNotice({ type: 'err', text: 'You can only nominate teachers for classes in your assigned department.' });
+      return;
+    }
     const teacherId = action === 'assign' ? classDraftTeacher[cls.id] || '' : '';
     if (action === 'assign' && !teacherId) {
       setNotice({ type: 'err', text: `Select a teacher for ${cls.name} before submitting.` });
@@ -176,7 +178,7 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
       setClassDraftTeacher((prev) => ({ ...prev, [cls.id]: '' }));
       setNotice({
         type: 'ok',
-        text: `Submitted ${cls.name} Class Teacher ${action === 'unassign' ? 'removal' : 'nomination'} to the School System Administrator for approval.`,
+        text: `Submitted ${cls.name} Class Teacher ${action === 'unassign' ? 'removal' : 'nomination'} to the School Administrator for approval.`,
       });
     } catch (err) {
       setNotice({
@@ -192,6 +194,10 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
     sub: Subject,
     action: 'assign' | 'unassign'
   ) => {
+    if (!activeDeptName || !deptSubjects.some((s) => s.id === sub.id)) {
+      setNotice({ type: 'err', text: 'You can only nominate teachers for subjects in your assigned department.' });
+      return;
+    }
     const teacherId = action === 'assign' ? subjectDraftTeacher[sub.id] || '' : '';
     if (action === 'assign' && !teacherId) {
       setNotice({ type: 'err', text: `Select a teacher for ${sub.name} before submitting.` });
@@ -215,7 +221,7 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
       setSubjectDraftTeacher((prev) => ({ ...prev, [sub.id]: '' }));
       setNotice({
         type: 'ok',
-        text: `Submitted ${sub.name} Subject Teacher ${action === 'unassign' ? 'removal' : 'nomination'} to the School System Administrator for approval.`,
+        text: `Submitted ${sub.name} Subject Teacher ${action === 'unassign' ? 'removal' : 'nomination'} to the School Administrator for approval.`,
       });
     } catch (err) {
       setNotice({
@@ -228,6 +234,11 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
   };
 
   const handleWithdraw = async (reqItem: TeacherAssignmentRequest) => {
+    const allowedDeptSet = new Set(manageableDepts.map((d) => normalizeDepartmentName(d.name).toLowerCase()));
+    if (!canManageAllDepartments && !allowedDeptSet.has(normalizeDepartmentName(reqItem.department).toLowerCase())) {
+      setNotice({ type: 'err', text: 'You can only withdraw requests from your assigned department.' });
+      return;
+    }
     setBusyKey(`wd_${reqItem.id}`);
     setNotice(null);
     try {
@@ -503,7 +514,7 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
               Select teachers for classes and subjects in your department. Every assignment is submitted to the School System Administrator for approval before taking effect.
             </p>
           </div>
-          {manageableDepts.length > 1 && (
+          {manageableDepts.length > 1 ? (
             <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
               {manageableDepts.map((dept) => (
                 <button
@@ -511,7 +522,7 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
                   type="button"
                   onClick={() => setSelectedDeptName(dept.name)}
                   className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
-                    dept.name.toLowerCase() === activeDeptNorm
+                    normalizeDepartmentName(dept.name).toLowerCase() === activeDeptNorm
                       ? 'bg-white text-emerald-950 shadow-sm dark:bg-slate-800 dark:text-white'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
@@ -520,6 +531,11 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
                 </button>
               ))}
             </div>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/30 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:border-emerald-700/50 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <Building2 className="h-3.5 w-3.5" />
+              {activeDeptName} Department (Locked)
+            </span>
           )}
         </div>
 
@@ -661,6 +677,7 @@ export const DepartmentTeacherAssignmentsPanel: React.FC<DepartmentTeacherAssign
                 const currentEmp = sub.teacherId ? empById.get(sub.teacherId) : undefined;
                 const pendingReq = pendingBySubjectId.get(sub.id);
                 const linkedClassNames = (sub.classIds || [])
+                  .filter((cid) => canManageAllDepartments || deptClassIdSet.has(cid))
                   .map((cid) => classes.find((c) => c.id === cid)?.name)
                   .filter(Boolean)
                   .join(', ');

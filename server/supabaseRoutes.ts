@@ -14278,7 +14278,7 @@ export function registerSupabaseRoutes(
 
     const matchedDept = depts.find((d) => {
       const dName = normServerDept(String(d.name || '')).toLowerCase();
-      if (targetNorm && dName !== targetNorm) return false;
+      if (!targetNorm || dName !== targetNorm) return false;
       if (access.employeeId && String(d.headEmployeeId || '') === access.employeeId) return true;
       if (emailLower && String(d.headEmail || '').trim().toLowerCase() === emailLower) return true;
       return false;
@@ -14466,7 +14466,7 @@ export function registerSupabaseRoutes(
 
     const matchedDept = depts.find((d) => {
       const dName = normServerDept(String(d.name || '')).toLowerCase();
-      if (targetNorm && dName !== targetNorm) return false;
+      if (!targetNorm || dName !== targetNorm) return false;
       if (access.employeeId && String(d.headEmployeeId || '') === access.employeeId) return true;
       if (emailLower && String(d.headEmail || '').trim().toLowerCase() === emailLower) return true;
       return false;
@@ -14570,13 +14570,33 @@ export function registerSupabaseRoutes(
       const subData = (subRow?.data && typeof subRow.data === 'object' ? subRow.data : {}) as Record<string, unknown>;
       const empData = (empRow?.data && typeof empRow.data === 'object' ? empRow.data : {}) as Record<string, unknown>;
 
+      // Always resolve the authoritative department from the database record (never trust body.department to override it)
+      const authoritativeClassDept = classId
+        ? normServerDept(String(clsData.department || '')) ||
+          inferServerClassDept(String(clsData.name || ''), String(schRow.school_type || ''))
+        : '';
+      const authoritativeSubjectDept = subjectId
+        ? normServerDept(String(subData.department || ''))
+        : '';
+
       const resolvedDept =
-        rawDepartment ||
-        (classId
-          ? normServerDept(String(clsData.department || '')) ||
-            inferServerClassDept(String(clsData.name || ''), String(schRow.school_type || ''))
-          : normServerDept(String(subData.department || ''))) ||
-        'General Studies';
+        assignmentType === 'class_teacher'
+          ? authoritativeClassDept
+          : authoritativeClassDept || authoritativeSubjectDept || rawDepartment;
+
+      if (!resolvedDept) {
+        return res.status(400).json({ error: 'Unable to determine department for this assignment.' });
+      }
+
+      if (
+        assignmentType === 'subject_teacher' &&
+        classId &&
+        Array.isArray(subData.classIds) &&
+        subData.classIds.length > 0 &&
+        !subData.classIds.map(String).includes(classId)
+      ) {
+        return res.status(400).json({ error: 'Selected subject is not linked to that class.' });
+      }
 
       const perm = await verifyDepartmentHeadOrAdmin({
         adminClient: ctx.adminClient,
@@ -14591,6 +14611,38 @@ export function registerSupabaseRoutes(
         return res.status(403).json({
           error: `Only the assigned Departmental Head for ${resolvedDept} (or School Administrator) can assign teachers in this department.`,
         });
+      }
+
+      if (
+        !perm.isAdmin &&
+        rawDepartment &&
+        normServerDept(rawDepartment).toLowerCase() !== normServerDept(resolvedDept).toLowerCase()
+      ) {
+        return res.status(403).json({
+          error: 'Departmental Heads cannot submit teacher assignments for another department.',
+        });
+      }
+
+      // If subject has an explicit department different from resolvedDept, require admin or matching headship
+      if (
+        !perm.isAdmin &&
+        assignmentType === 'subject_teacher' &&
+        authoritativeSubjectDept &&
+        authoritativeSubjectDept.toLowerCase() !== resolvedDept.toLowerCase()
+      ) {
+        const subPerm = await verifyDepartmentHeadOrAdmin({
+          adminClient: ctx.adminClient,
+          schoolId,
+          uid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          isPlatformAdmin: ctx.isPlatformAdmin,
+          targetDepartment: authoritativeSubjectDept,
+        });
+        if (!subPerm.allowed) {
+          return res.status(403).json({
+            error: `Only the assigned Departmental Head for ${authoritativeSubjectDept} (or School Administrator) can assign teachers to this subject.`,
+          });
+        }
       }
 
       const prevData = (schRow.data && typeof schRow.data === 'object' ? schRow.data : {}) as Record<string, unknown>;
@@ -14952,13 +15004,31 @@ export function registerSupabaseRoutes(
         return res.status(409).json({ error: 'Only pending requests can be withdrawn.' });
       }
 
+      const targetClassId = String(target.classId || '').trim();
+      let authoritativeTargetDept = normServerDept(String(target.department || ''));
+      if (targetClassId) {
+        const { data: clsRow } = await ctx.adminClient
+          .from('classes')
+          .select('data')
+          .eq('school_id', schoolId)
+          .eq('id', targetClassId)
+          .maybeSingle();
+        if (clsRow?.data && typeof clsRow.data === 'object') {
+          const cData = clsRow.data as Record<string, unknown>;
+          authoritativeTargetDept =
+            normServerDept(String(cData.department || '')) ||
+            inferServerClassDept(String(cData.name || ''), String(schRow.school_type || '')) ||
+            authoritativeTargetDept;
+        }
+      }
+
       const perm = await verifyDepartmentHeadOrAdmin({
         adminClient: ctx.adminClient,
         schoolId,
         uid: ctx.user.id,
         userEmail: ctx.user.email || '',
         isPlatformAdmin: ctx.isPlatformAdmin,
-        targetDepartment: String(target.department || ''),
+        targetDepartment: authoritativeTargetDept,
       });
       if (!perm.allowed) {
         return res.status(403).json({ error: 'You are not authorized to withdraw this request.' });
@@ -15032,11 +15102,12 @@ export function registerSupabaseRoutes(
 
       if (!clsRow) return res.status(404).json({ error: 'Class not found for this school.' });
       const clsData = (clsRow.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
+      // Always derive authoritative department from the database class record (never trust body.department override)
       const resolvedDepartment =
-        normServerDept(body.department) ||
         normServerDept(String(clsData.department || '')) ||
         inferServerClassDept(String(clsData.name || ''), String(schRow?.school_type || ''));
 
+      const requestedDepartment = normServerDept(body.department);
       const authCheck = await canManageDepartmentTimetable({
         adminClient: ctx.adminClient,
         schoolId,
@@ -15052,7 +15123,59 @@ export function registerSupabaseRoutes(
         });
       }
 
+      if (
+        !authCheck.isAdmin &&
+        authCheck.role !== 'Examination Officer' &&
+        requestedDepartment &&
+        requestedDepartment.toLowerCase() !== resolvedDepartment.toLowerCase()
+      ) {
+        return res.status(403).json({
+          error: 'Departmental Heads cannot schedule classes outside their assigned department.',
+        });
+      }
+
       const slotId = body.id ? String(body.id).trim() : '';
+      // When updating an existing slot, verify the caller is also authorized for the existing slot's department
+      if (slotId) {
+        const existingSlotRow = (existingSlotsRes || []).find((row) => String(row.id) === slotId);
+        if (existingSlotRow) {
+          const exData = (existingSlotRow.data && typeof existingSlotRow.data === 'object'
+            ? existingSlotRow.data
+            : {}) as Record<string, unknown>;
+          const exClassId = String(exData.classId || '').trim();
+          let exDept = normServerDept(String(exData.department || ''));
+          if (exClassId && exClassId !== classId) {
+            const { data: exClsRow } = await ctx.adminClient
+              .from('classes')
+              .select('data')
+              .eq('id', exClassId)
+              .eq('school_id', schoolId)
+              .maybeSingle();
+            if (exClsRow?.data && typeof exClsRow.data === 'object') {
+              const exClsData = exClsRow.data as Record<string, unknown>;
+              exDept =
+                normServerDept(String(exClsData.department || '')) ||
+                inferServerClassDept(String(exClsData.name || ''), String(schRow?.school_type || '')) ||
+                exDept;
+            }
+          }
+          if (exDept && exDept.toLowerCase() !== resolvedDepartment.toLowerCase()) {
+            const exAuth = await canManageDepartmentTimetable({
+              adminClient: ctx.adminClient,
+              schoolId,
+              uid: ctx.user.id,
+              userEmail: ctx.user.email || '',
+              isPlatformAdmin: ctx.isPlatformAdmin,
+              targetDepartment: exDept,
+            });
+            if (!exAuth.allowed) {
+              return res.status(403).json({
+                error: 'Departmental Heads cannot modify timetable periods belonging to another department.',
+              });
+            }
+          }
+        }
+      }
       const overlap = (aStart: string, aEnd: string, bStart: string, bEnd: string) => aStart < bEnd && bStart < aEnd;
       for (const row of existingSlotsRes || []) {
         if (slotId && String(row.id) === slotId) continue;
@@ -15152,10 +15275,12 @@ export function registerSupabaseRoutes(
           : Promise.resolve({ data: null }),
       ]);
       const clsData = (clsRow?.data && typeof clsRow.data === 'object' ? clsRow.data : {}) as Record<string, unknown>;
-      const resolvedDepartment =
-        normServerDept(String(slotData.department || '')) ||
-        normServerDept(String(clsData.department || '')) ||
-        inferServerClassDept(String(clsData.name || ''), String(schRow?.school_type || ''));
+      const classDept = clsRow
+        ? normServerDept(String(clsData.department || '')) ||
+          inferServerClassDept(String(clsData.name || ''), String(schRow?.school_type || ''))
+        : '';
+      const slotDept = normServerDept(String(slotData.department || ''));
+      const resolvedDepartment = classDept || slotDept;
 
       const authCheck = await canManageDepartmentTimetable({
         adminClient: ctx.adminClient,
@@ -15168,8 +15293,24 @@ export function registerSupabaseRoutes(
 
       if (!authCheck.allowed) {
         return res.status(403).json({
-          error: `Only Administrators or the Departmental Head for ${resolvedDepartment} can remove periods in this department.`,
+          error: `Only Administrators or the Departmental Head for ${resolvedDepartment || 'this department'} can remove periods in this department.`,
         });
+      }
+
+      if (slotDept && classDept && slotDept.toLowerCase() !== classDept.toLowerCase()) {
+        const slotDeptAuth = await canManageDepartmentTimetable({
+          adminClient: ctx.adminClient,
+          schoolId,
+          uid: ctx.user.id,
+          userEmail: ctx.user.email || '',
+          isPlatformAdmin: ctx.isPlatformAdmin,
+          targetDepartment: slotDept,
+        });
+        if (!slotDeptAuth.allowed) {
+          return res.status(403).json({
+            error: 'Departmental Heads cannot remove periods belonging to another department.',
+          });
+        }
       }
 
       const { error: delErr } = await ctx.adminClient

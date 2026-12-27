@@ -38,8 +38,10 @@ interface DepartmentTimetableWorkspaceProps {
   classes: ClassRoom[];
   subjects: Subject[];
   timetables: TimetableSlot[];
+  /** Optional school-wide slots used strictly for teacher double-booking checks (never displayed). */
+  conflictTimetables?: TimetableSlot[];
   employees: Employee[];
-  /** When provided, only these departments can be edited (Departmental Head scope). */
+  /** When provided, only these departments can be viewed and edited (Departmental Head scope). */
   editableDepartmentNames?: string[];
   /** Admins & Exam Officers can prepare timetables across all departments. */
   canEditAllDepartments?: boolean;
@@ -54,6 +56,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   classes,
   subjects,
   timetables,
+  conflictTimetables,
   employees,
   editableDepartmentNames,
   canEditAllDepartments = false,
@@ -67,20 +70,27 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
 
   const editableDeptSet = useMemo(() => {
     if (canEditAllDepartments) {
-      return new Set(departments.map((d) => d.name.toLowerCase()));
+      return new Set(departments.map((d) => normalizeDepartmentName(d.name).toLowerCase()));
     }
-    return new Set((editableDepartmentNames || []).map((n) => normalizeDepartmentName(n).toLowerCase()));
+    return new Set(
+      (editableDepartmentNames || [])
+        .map((n) => normalizeDepartmentName(n).toLowerCase())
+        .filter(Boolean)
+    );
   }, [canEditAllDepartments, departments, editableDepartmentNames]);
 
+  // STRICT ISOLATION: Departmental Heads may ONLY see their assigned department(s).
+  // Under no circumstances are other departments rendered or selectable.
+  const visibleDepartments = useMemo(() => {
+    if (canEditAllDepartments) return departments;
+    return departments.filter((d) =>
+      editableDeptSet.has(normalizeDepartmentName(d.name).toLowerCase())
+    );
+  }, [canEditAllDepartments, departments, editableDeptSet]);
+
   const initialDeptName = useMemo(() => {
-    if (!canEditAllDepartments && editableDepartmentNames && editableDepartmentNames.length > 0) {
-      const firstEditable = normalizeDepartmentName(editableDepartmentNames[0]);
-      if (departments.some((d) => d.name.toLowerCase() === firstEditable.toLowerCase())) {
-        return firstEditable;
-      }
-    }
-    return departments[0]?.name || 'Pre School';
-  }, [canEditAllDepartments, editableDepartmentNames, departments]);
+    return visibleDepartments[0]?.name || '';
+  }, [visibleDepartments]);
 
   const [selectedDeptName, setSelectedDeptName] = useState<string>(initialDeptName);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
@@ -92,41 +102,54 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    if (!departments.some((d) => d.name.toLowerCase() === selectedDeptName.toLowerCase())) {
+    if (
+      visibleDepartments.length === 0 ||
+      !visibleDepartments.some((d) => d.name.toLowerCase() === selectedDeptName.toLowerCase())
+    ) {
       setSelectedDeptName(initialDeptName);
+      setShowSlotForm(false);
+      setEditingSlotId(null);
     }
-  }, [departments, selectedDeptName, initialDeptName]);
+  }, [visibleDepartments, selectedDeptName, initialDeptName]);
 
   const activeDepartment = useMemo(
     () =>
-      departments.find((d) => d.name.toLowerCase() === selectedDeptName.toLowerCase()) ||
-      departments[0],
-    [departments, selectedDeptName]
+      visibleDepartments.find((d) => d.name.toLowerCase() === selectedDeptName.toLowerCase()) ||
+      visibleDepartments[0],
+    [visibleDepartments, selectedDeptName]
   );
 
   const canEditActiveDepartment = useMemo(() => {
+    if (!activeDepartment) return false;
     if (canEditAllDepartments) return true;
-    return activeDepartment ? editableDeptSet.has(activeDepartment.name.toLowerCase()) : false;
+    return editableDeptSet.has(normalizeDepartmentName(activeDepartment.name).toLowerCase());
   }, [canEditAllDepartments, activeDepartment, editableDeptSet]);
 
   const deptClasses = useMemo(() => {
     if (!activeDepartment) return [];
-    const targetLower = activeDepartment.name.toLowerCase();
+    const targetLower = normalizeDepartmentName(activeDepartment.name).toLowerCase();
     return classes
-      .filter((c) => getClassDepartment(c, school, departments).toLowerCase() === targetLower)
+      .filter((c) => normalizeDepartmentName(getClassDepartment(c, school, departments)).toLowerCase() === targetLower)
       .sort((a, b) => (a.levelOrder || 0) - (b.levelOrder || 0) || a.name.localeCompare(b.name));
   }, [classes, activeDepartment, school, departments]);
 
   const deptClassIdSet = useMemo(() => new Set(deptClasses.map((c) => c.id)), [deptClasses]);
 
+  const classById = useMemo(() => {
+    const map = new Map<string, ClassRoom>();
+    classes.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [classes]);
+
   const deptSlots = useMemo(() => {
     if (!activeDepartment) return [];
-    const targetLower = activeDepartment.name.toLowerCase();
+    const targetLower = normalizeDepartmentName(activeDepartment.name).toLowerCase();
     return timetables
       .filter((slot) => {
+        if (deptClassIdSet.has(slot.classId)) return true;
+        if (classById.has(slot.classId)) return false;
         const slotDept = normalizeDepartmentName(slot.department).toLowerCase();
-        if (slotDept && slotDept === targetLower) return true;
-        return deptClassIdSet.has(slot.classId);
+        return Boolean(slotDept && slotDept === targetLower);
       })
       .filter((slot) => selectedClassFilter === 'all' || slot.classId === selectedClassFilter)
       .sort((a, b) => {
@@ -134,7 +157,19 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
         if (dayDiff !== 0) return dayDiff;
         return a.startTime.localeCompare(b.startTime);
       });
-  }, [activeDepartment, timetables, deptClassIdSet, selectedClassFilter]);
+  }, [activeDepartment, timetables, deptClassIdSet, classById, selectedClassFilter]);
+
+  const deptSubjects = useMemo(() => {
+    if (canEditAllDepartments) return subjects;
+    if (!activeDepartment) return [];
+    const targetLower = normalizeDepartmentName(activeDepartment.name).toLowerCase();
+    return subjects.filter((s) => {
+      const subDept = normalizeDepartmentName(s.department).toLowerCase();
+      if (subDept && subDept === targetLower) return true;
+      if (Array.isArray(s.classIds) && s.classIds.some((cid) => deptClassIdSet.has(cid))) return true;
+      return !subDept && (!s.classIds || s.classIds.length === 0);
+    });
+  }, [canEditAllDepartments, subjects, activeDepartment, deptClassIdSet]);
 
   const teachingStaff = useMemo(
     () =>
@@ -168,16 +203,18 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   }, [activeDepartment?.name]);
 
   const availableSubjectsForFormClass = useMemo(() => {
-    if (!slotForm.classId) return subjects;
-    const matched = subjects.filter((s) => !s.classIds || s.classIds.length === 0 || s.classIds.includes(slotForm.classId));
-    return matched.length > 0 ? matched : subjects;
-  }, [subjects, slotForm.classId]);
+    const pool = canEditAllDepartments ? subjects : deptSubjects;
+    if (!slotForm.classId) return pool;
+    const matched = pool.filter((s) => !s.classIds || s.classIds.length === 0 || s.classIds.includes(slotForm.classId));
+    return matched.length > 0 ? matched : pool;
+  }, [canEditAllDepartments, subjects, deptSubjects, slotForm.classId]);
 
   const conflictCheck = useMemo(() => {
     if (!showSlotForm || !slotForm.classId || !slotForm.startTime || !slotForm.endTime) {
       return {};
     }
-    return findTimetableConflicts(timetables, {
+    const pool = conflictTimetables && conflictTimetables.length > 0 ? conflictTimetables : timetables;
+    return findTimetableConflicts(pool, {
       id: editingSlotId || undefined,
       classId: slotForm.classId,
       arm: slotForm.arm,
@@ -186,16 +223,18 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
       endTime: slotForm.endTime,
       teacherId: slotForm.teacherId || undefined,
     });
-  }, [showSlotForm, timetables, editingSlotId, slotForm]);
+  }, [showSlotForm, conflictTimetables, timetables, editingSlotId, slotForm]);
 
   const openCreateForm = () => {
+    if (!canEditActiveDepartment || !activeDepartment) return;
     const defaultCls =
       (selectedClassFilter !== 'all' ? deptClasses.find((c) => c.id === selectedClassFilter) : undefined) ||
       deptClasses[0];
+    const pool = canEditAllDepartments ? subjects : deptSubjects;
     const clsSubjects = defaultCls
-      ? subjects.filter((s) => !s.classIds || s.classIds.length === 0 || s.classIds.includes(defaultCls.id))
-      : subjects;
-    const defaultSub = clsSubjects[0] || subjects[0];
+      ? pool.filter((s) => !s.classIds || s.classIds.length === 0 || s.classIds.includes(defaultCls.id))
+      : pool;
+    const defaultSub = clsSubjects[0] || pool[0];
     setEditingSlotId(null);
     setSlotForm({
       classId: defaultCls?.id || '',
@@ -212,6 +251,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   };
 
   const openEditForm = (slot: TimetableSlot) => {
+    if (!canEditActiveDepartment || !deptClassIdSet.has(slot.classId)) return;
     setEditingSlotId(slot.id);
     setSlotForm({
       classId: slot.classId,
@@ -229,7 +269,15 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
 
   const handleSaveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slotForm.classId || !slotForm.subjectId) return;
+    if (!canEditActiveDepartment || !activeDepartment) {
+      setFeedback({ type: 'err', text: 'You can only prepare timetables for your assigned department.' });
+      return;
+    }
+    if (!slotForm.classId || !deptClassIdSet.has(slotForm.classId)) {
+      setFeedback({ type: 'err', text: `Selected class does not belong to ${activeDepartment.name}.` });
+      return;
+    }
+    if (!slotForm.subjectId) return;
     if (slotForm.startTime >= slotForm.endTime) {
       setFeedback({ type: 'err', text: 'End time must be later than start time.' });
       return;
@@ -239,7 +287,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
     try {
       const saved = await saveDepartmentTimetableSlot(school.id, {
         ...(editingSlotId ? { id: editingSlotId } : {}),
-        department: activeDepartment?.name,
+        department: activeDepartment.name,
         classId: slotForm.classId,
         arm: slotForm.arm || 'A',
         day: slotForm.day,
@@ -254,7 +302,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
       setEditingSlotId(null);
       setFeedback({
         type: 'ok',
-        text: `Saved period for ${activeDepartment?.name} (${saved.day} ${saved.startTime}–${saved.endTime}).`,
+        text: `Saved period for ${activeDepartment.name} (${saved.day} ${saved.startTime}–${saved.endTime}).`,
       });
     } catch (err) {
       setFeedback({
@@ -267,6 +315,10 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   };
 
   const handleDeleteSlot = async (slot: TimetableSlot) => {
+    if (!canEditActiveDepartment || !deptClassIdSet.has(slot.classId)) {
+      setFeedback({ type: 'err', text: 'You can only remove periods from your assigned department.' });
+      return;
+    }
     setDeletingId(slot.id);
     setFeedback(null);
     try {
@@ -305,72 +357,112 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   const selectedFormClass = deptClasses.find((c) => c.id === slotForm.classId);
   const selectedFormArms = selectedFormClass?.arms?.length ? selectedFormClass.arms : ['A'];
 
+  if (visibleDepartments.length === 0 || !activeDepartment) {
+    return (
+      <Card className="p-6 text-center space-y-2">
+        <Building2 className="h-8 w-8 text-slate-400 mx-auto" />
+        <h3 className="font-semibold text-sm">No Department Assigned</h3>
+        <p className="text-xs text-slate-500">
+          Your School Administrator has not assigned you as Departmental Head for any department yet.
+        </p>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-5">
-      {/* Department Tabs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {departments.map((dept) => {
-          const isActive = activeDepartment?.name.toLowerCase() === dept.name.toLowerCase();
-          const dClasses = classes.filter(
-            (c) => getClassDepartment(c, school, departments).toLowerCase() === dept.name.toLowerCase()
-          );
-          const dClassIds = new Set(dClasses.map((c) => c.id));
-          const dPeriodsCount = timetables.filter(
-            (t) =>
-              normalizeDepartmentName(t.department).toLowerCase() === dept.name.toLowerCase() ||
-              dClassIds.has(t.classId)
-          ).length;
-          const isEditable = canEditAllDepartments || editableDeptSet.has(dept.name.toLowerCase());
-          const headName =
-            employees.find((e) => e.id === dept.headEmployeeId)?.fullName || dept.headName;
+      {/* Department Tabs (Admins / Exam Officers or multi-department assignment only) */}
+      {visibleDepartments.length > 1 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {visibleDepartments.map((dept) => {
+            const isActive = activeDepartment?.name.toLowerCase() === dept.name.toLowerCase();
+            const dClasses = classes.filter(
+              (c) => getClassDepartment(c, school, departments).toLowerCase() === dept.name.toLowerCase()
+            );
+            const dClassIds = new Set(dClasses.map((c) => c.id));
+            const dPeriodsCount = timetables.filter(
+              (t) =>
+                dClassIds.has(t.classId) ||
+                (!classById.has(t.classId) &&
+                  normalizeDepartmentName(t.department).toLowerCase() === dept.name.toLowerCase())
+            ).length;
+            const isEditable = canEditAllDepartments || editableDeptSet.has(dept.name.toLowerCase());
+            const headName =
+              employees.find((e) => e.id === dept.headEmployeeId)?.fullName || dept.headName;
 
-          return (
-            <button
-              key={dept.id}
-              type="button"
-              onClick={() => {
-                setSelectedDeptName(dept.name);
-                setShowSlotForm(false);
-              }}
-              className={`rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                isActive
-                  ? 'border-emerald-700 bg-emerald-50/80 ring-2 ring-emerald-700/15 dark:border-emerald-500 dark:bg-emerald-950/35'
-                  : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ${
-                      isActive
-                        ? 'bg-emerald-800 text-white dark:bg-emerald-600'
-                        : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    {dept.shortCode || dept.name.slice(0, 3).toUpperCase()}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {dept.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {dClasses.length} class{dClasses.length === 1 ? '' : 'es'} · {dPeriodsCount} periods
+            return (
+              <button
+                key={dept.id}
+                type="button"
+                onClick={() => {
+                  if (
+                    !canEditAllDepartments &&
+                    !editableDeptSet.has(normalizeDepartmentName(dept.name).toLowerCase())
+                  ) {
+                    return;
+                  }
+                  setSelectedDeptName(dept.name);
+                  setShowSlotForm(false);
+                }}
+                className={`rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                  isActive
+                    ? 'border-emerald-700 bg-emerald-50/80 ring-2 ring-emerald-700/15 dark:border-emerald-500 dark:bg-emerald-950/35'
+                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ${
+                        isActive
+                          ? 'bg-emerald-800 text-white dark:bg-emerald-600'
+                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {dept.shortCode || dept.name.slice(0, 3).toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {dept.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {dClasses.length} class{dClasses.length === 1 ? '' : 'es'} · {dPeriodsCount} periods
+                      </div>
                     </div>
                   </div>
+                  {isEditable && (
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 shrink-0">
+                      Can Edit
+                    </span>
+                  )}
                 </div>
-                {isEditable && (
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 shrink-0">
-                    Can Edit
-                  </span>
-                )}
+                <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                  Head: <strong className="text-slate-900 dark:text-slate-200">{headName || 'Unassigned'}</strong>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-emerald-700/30 bg-emerald-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 dark:border-emerald-700/50 dark:bg-emerald-950/30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-800 text-white text-[10px] font-bold dark:bg-emerald-600">
+              {activeDepartment.shortCode || activeDepartment.name.slice(0, 3).toUpperCase()}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                {activeDepartment.name} Department
               </div>
-              <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                Head: <strong className="text-slate-900 dark:text-slate-200">{headName || 'Unassigned'}</strong>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                {deptClasses.length} class{deptClasses.length === 1 ? '' : 'es'} · {deptSlots.length} periods scheduled
               </div>
-            </button>
-          );
-        })}
-      </div>
+            </div>
+          </div>
+          <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200">
+            Assigned Department Only
+          </span>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -643,7 +735,11 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
                   )}
                   {conflictCheck.teacherConflict && (
                     <div>
-                      <strong>Teacher Overlap:</strong> Selected teacher is already assigned to {classes.find((c) => c.id === conflictCheck.teacherConflict?.classId)?.name || 'another class'} from {conflictCheck.teacherConflict.startTime} to {conflictCheck.teacherConflict.endTime} on {slotForm.day}.
+                      <strong>Teacher Overlap:</strong> Selected teacher is already assigned to{' '}
+                      {canEditAllDepartments || deptClassIdSet.has(conflictCheck.teacherConflict.classId)
+                        ? classes.find((c) => c.id === conflictCheck.teacherConflict?.classId)?.name || 'another class'
+                        : 'another class'}{' '}
+                      from {conflictCheck.teacherConflict.startTime} to {conflictCheck.teacherConflict.endTime} on {slotForm.day}.
                     </div>
                   )}
                 </div>

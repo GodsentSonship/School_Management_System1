@@ -93,6 +93,7 @@ import { DepartmentTeacherAssignmentsPanel } from '../academics/DepartmentTeache
 import {
   getClassDepartment,
   getHeadedDepartmentsForEmployee,
+  normalizeDepartmentName,
 } from '../../lib/departmentUtils';
 import { CalendarDays } from 'lucide-react';
 
@@ -274,18 +275,61 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
   const effectiveTimetablesForDepts =
     allSchoolTimetables && allSchoolTimetables.length > 0 ? allSchoolTimetables : timetables;
 
+  const headedDeptNameSet = useMemo(
+    () => new Set(headedDepartments.map((d) => normalizeDepartmentName(d.name).toLowerCase()).filter(Boolean)),
+    [headedDepartments]
+  );
+
+  const hodScopedClasses = useMemo(() => {
+    if (allowTeacherSwitch) return effectiveClassesForDepts;
+    if (headedDeptNameSet.size === 0) return [];
+    return effectiveClassesForDepts.filter((cls) =>
+      headedDeptNameSet.has(normalizeDepartmentName(getClassDepartment(cls, school)).toLowerCase())
+    );
+  }, [allowTeacherSwitch, effectiveClassesForDepts, headedDeptNameSet, school]);
+
+  const hodScopedClassIdSet = useMemo(
+    () => new Set(hodScopedClasses.map((c) => c.id)),
+    [hodScopedClasses]
+  );
+
+  const hodScopedSubjects = useMemo(() => {
+    if (allowTeacherSwitch) return subjects;
+    if (headedDeptNameSet.size === 0) return [];
+    return subjects.filter((sub) => {
+      const subDept = normalizeDepartmentName(sub.department).toLowerCase();
+      if (subDept && headedDeptNameSet.has(subDept)) return true;
+      if (Array.isArray(sub.classIds) && sub.classIds.some((cid) => hodScopedClassIdSet.has(cid))) {
+        return true;
+      }
+      return !subDept && (!sub.classIds || sub.classIds.length === 0);
+    });
+  }, [allowTeacherSwitch, subjects, headedDeptNameSet, hodScopedClassIdSet]);
+
+  const hodScopedTimetables = useMemo(() => {
+    if (allowTeacherSwitch) return effectiveTimetablesForDepts;
+    if (headedDeptNameSet.size === 0) return [];
+    const knownClassIds = new Set(effectiveClassesForDepts.map((c) => c.id));
+    return effectiveTimetablesForDepts.filter((slot) => {
+      if (hodScopedClassIdSet.has(slot.classId)) return true;
+      if (knownClassIds.has(slot.classId)) return false;
+      const slotDept = normalizeDepartmentName(slot.department).toLowerCase();
+      return Boolean(slotDept && headedDeptNameSet.has(slotDept));
+    });
+  }, [allowTeacherSwitch, effectiveTimetablesForDepts, effectiveClassesForDepts, headedDeptNameSet, hodScopedClassIdSet]);
+
   const departmentsNeedingTimetable = useMemo(() => {
     if (headedDepartments.length === 0) return [];
     const scheduledClassIds = new Set(effectiveTimetablesForDepts.map((slot) => slot.classId));
     return headedDepartments.filter((dept) => {
-      const deptNameLower = dept.name.trim().toLowerCase();
-      const deptClasses = effectiveClassesForDepts.filter(
-        (cls) => getClassDepartment(cls, school).trim().toLowerCase() === deptNameLower
+      const deptNameLower = normalizeDepartmentName(dept.name).toLowerCase();
+      const deptClasses = hodScopedClasses.filter(
+        (cls) => normalizeDepartmentName(getClassDepartment(cls, school)).toLowerCase() === deptNameLower
       );
       if (deptClasses.length === 0) return true;
       return !deptClasses.some((cls) => scheduledClassIds.has(cls.id));
     });
-  }, [headedDepartments, effectiveClassesForDepts, effectiveTimetablesForDepts, school]);
+  }, [headedDepartments, hodScopedClasses, effectiveTimetablesForDepts, school]);
 
   const [hodTimetablePromptOpen, setHodTimetablePromptOpen] = useState(false);
 
@@ -1246,18 +1290,19 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
               </h3>
               <p className="text-xs text-slate-500">
                 {headedDepartments.length > 0
-                  ? `You are assigned as Departmental Head for ${headedDepartments.map((d) => d.name).join(', ')}. Prepare and manage teaching schedules for classes in your department.`
+                  ? `You are assigned as Departmental Head for ${headedDepartments.map((d) => d.name).join(', ')}. Access is strictly limited to your assigned department.`
                   : allowTeacherSwitch
                     ? 'Administrator preview: manage departmental timetables across all school departments.'
-                    : 'View departmental timetables. Assigned Departmental Heads can schedule and edit periods for their department.'}
+                    : 'No department is currently assigned to your account. Contact your School Administrator.'}
               </p>
             </div>
           </Card>
           <DepartmentTimetableWorkspace
             school={school}
-            classes={effectiveClassesForDepts}
-            subjects={subjects}
-            timetables={allSchoolTimetables && allSchoolTimetables.length > 0 ? allSchoolTimetables : timetables}
+            classes={allowTeacherSwitch ? effectiveClassesForDepts : hodScopedClasses}
+            subjects={allowTeacherSwitch ? subjects : hodScopedSubjects}
+            timetables={allowTeacherSwitch ? effectiveTimetablesForDepts : hodScopedTimetables}
+            conflictTimetables={effectiveTimetablesForDepts}
             employees={employees}
             editableDepartmentNames={headedDepartments.map((d) => d.name)}
             canEditAllDepartments={allowTeacherSwitch}
@@ -1269,8 +1314,8 @@ export const TeacherPortalModule: React.FC<TeacherPortalModuleProps> = ({
         <DepartmentTeacherAssignmentsPanel
           mode="hod"
           school={school}
-          classes={effectiveClassesForDepts}
-          subjects={subjects}
+          classes={allowTeacherSwitch ? effectiveClassesForDepts : hodScopedClasses}
+          subjects={allowTeacherSwitch ? subjects : hodScopedSubjects}
           employees={employees}
           headedDepartmentNames={headedDepartments.map((d) => d.name)}
           canManageAllDepartments={allowTeacherSwitch}
