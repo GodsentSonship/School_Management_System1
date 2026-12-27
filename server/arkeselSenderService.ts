@@ -21,12 +21,131 @@ export interface ArkeselSenderSyncResult {
   message: string;
 }
 
+export const ALLOWED_SENDER_REPRESENTS = [
+  'School / Educational Institution',
+  'Business / Organization',
+  'Personal',
+  'Church / Religious Organization',
+  'NGO / Non-Profit',
+  'Other',
+] as const;
+
+export const ALLOWED_SENDER_DOC_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+export const MAX_SENDER_DOC_BYTES = 2 * 1024 * 1024; // 2 MB
+
+export interface SenderAuthDocumentInput {
+  name?: string;
+  mimeType?: string;
+  dataUrl?: string;
+  size?: number;
+}
+
+export interface ValidatedSenderAuthDocument {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  size: number;
+}
+
 export function sanitizeSenderId(raw?: string | null): string {
   return String(raw || '')
-    .replace(/[^a-zA-Z0-9 ]/g, '')
+    .replace(/[^a-zA-Z0-9 _.-]/g, '')
+    .replace(/\s{2,}/g, ' ')
     .trim()
     .slice(0, 11)
     .toUpperCase();
+}
+
+export function validateArkeselSenderId(raw?: string | null): {
+  valid: boolean;
+  senderId: string;
+  error?: string;
+} {
+  const rawStr = String(raw || '').trim();
+  if (!rawStr) {
+    return { valid: false, senderId: '', error: 'Sender ID is required.' };
+  }
+  if (/[^a-zA-Z0-9 _.-]/.test(rawStr)) {
+    return {
+      valid: false,
+      senderId: sanitizeSenderId(rawStr),
+      error: 'Sender ID can only contain letters, digits, spaces, underscores (_), dots (.), and hyphens (-).',
+    };
+  }
+  const clean = sanitizeSenderId(rawStr);
+  if (clean.length < 3 || clean.length > 11) {
+    return {
+      valid: false,
+      senderId: clean,
+      error: 'Sender ID must be between 3 and 11 characters.',
+    };
+  }
+  const coreChars = clean.replace(/[\s_.-]+/g, '');
+  if (!coreChars) {
+    return {
+      valid: false,
+      senderId: clean,
+      error: 'Sender ID must contain letters or digits.',
+    };
+  }
+  if (/^\d+$/.test(coreChars)) {
+    return {
+      valid: false,
+      senderId: clean,
+      error: 'Sender ID cannot be digits only.',
+    };
+  }
+  return { valid: true, senderId: clean };
+}
+
+export function validateSenderAuthDocument(
+  input?: SenderAuthDocumentInput | null
+): { ok: true; doc?: ValidatedSenderAuthDocument } | { ok: false; error: string } {
+  if (!input || !input.dataUrl) return { ok: true };
+  const rawName = String(input.name || 'authorization-letter').trim();
+  const safeName = rawName.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120) || 'authorization-letter';
+  const dataUrl = String(input.dataUrl).trim();
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+  if (!match) {
+    return { ok: false, error: 'Invalid Letter of Authorization file format.' };
+  }
+  const mimeType = match[1].trim().toLowerCase();
+  if (!ALLOWED_SENDER_DOC_MIME_TYPES.has(mimeType)) {
+    return {
+      ok: false,
+      error: 'Letter of Authorization must be a PDF, DOC, DOCX, PNG, or JPG file.',
+    };
+  }
+  const b64 = match[2].replace(/\s+/g, '');
+  const estimatedBytes = Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
+  if (estimatedBytes <= 0 || estimatedBytes > MAX_SENDER_DOC_BYTES) {
+    return {
+      ok: false,
+      error: 'Letter of Authorization must be 2 MB or smaller.',
+    };
+  }
+  return {
+    ok: true,
+    doc: {
+      name: safeName,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${b64}`,
+      size: estimatedBytes,
+    },
+  };
+}
+
+export function sanitizeSenderRepresents(raw?: string | null): string {
+  const val = String(raw || '').trim();
+  const match = ALLOWED_SENDER_REPRESENTS.find((opt) => opt.toLowerCase() === val.toLowerCase());
+  return match || 'School / Educational Institution';
 }
 
 function parseJsonSafe(rawText: string): Record<string, unknown> {
@@ -106,6 +225,7 @@ export async function registerArkeselSenderId(params: {
   apiKey: string;
   senderId: string;
   companyName?: string;
+  represents?: string;
   description?: string;
   callbackUrl?: string;
 }): Promise<{
@@ -117,9 +237,10 @@ export async function registerArkeselSenderId(params: {
   details: Record<string, unknown>;
 }> {
   const cleanSender = sanitizeSenderId(params.senderId);
+  const representsLabel = sanitizeSenderRepresents(params.represents);
   const purposeText =
     String(params.description || '').trim() ||
-    `Official school SMS notifications, fee receipts, attendance alerts, and exam notices for ${
+    `Official ${representsLabel.toLowerCase()} SMS notifications, fee receipts, attendance alerts, and exam notices for ${
       params.companyName || 'partner school'
     }.`;
 
@@ -127,6 +248,7 @@ export async function registerArkeselSenderId(params: {
     sender_id: cleanSender,
     company_name: String(params.companyName || 'EDUGAP Partner School').trim().slice(0, 120),
     use_case: 'Transactional',
+    represents: representsLabel,
     purpose: purposeText,
     description: purposeText,
   };
@@ -234,6 +356,10 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
   schoolName?: string;
   baseOrigin?: string;
   autoRegister?: boolean;
+  represents?: string;
+  authDoc?: ValidatedSenderAuthDocument;
+  requestedByEmail?: string;
+  isExplicitRequest?: boolean;
 }): Promise<ArkeselSenderSyncResult> {
   const { data: sch } = await params.adminClient
     .from('schools')
@@ -243,11 +369,15 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
 
   const prevData = (sch?.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
   const schoolName = params.schoolName || String(sch?.name || 'EDUGAP School');
-  const cleanSender = sanitizeSenderId(params.senderId || String(prevData.smsSenderId || ''));
+  const validation = validateArkeselSenderId(params.senderId || String(prevData.smsSenderId || ''));
+  const cleanSender = validation.senderId;
   const smsCreds = await resolvePlatformSmsCredentials(params.adminClient);
   const defaultSender = sanitizeSenderId(smsCreds.defaultSenderId);
+  const representsLabel = params.represents
+    ? sanitizeSenderRepresents(params.represents)
+    : String(prevData.smsSenderRepresents || 'School / Educational Institution');
 
-  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
+  if (!validation.valid) {
     return {
       configured: Boolean(smsCreds.apiKey),
       senderId: cleanSender,
@@ -257,8 +387,60 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
       autoSubmitted: false,
       newlyApproved: false,
       defaultSenderId: smsCreds.defaultSenderId,
-      message: 'Sender ID must be 3 to 11 alphanumeric characters.',
+      message: validation.error || 'Sender ID must be 3 to 11 valid characters.',
     };
+  }
+
+  // Persist explicit application metadata (represents & optional Letter of Authorization) right away
+  // so the CEO of EduGap can review it even if Arkesel requires portal-side whitelisting or is unconfigured.
+  const requestMetaPatch: Record<string, unknown> = params.isExplicitRequest
+    ? {
+        smsSenderId: cleanSender,
+        smsSenderRepresents: representsLabel,
+        smsSenderSubmittedAt: new Date().toISOString(),
+        smsSenderRequestedByEmail: params.requestedByEmail || String(prevData.smsSenderRequestedByEmail || ''),
+        smsSenderRejectedReason: '',
+        ...(params.authDoc
+          ? {
+              smsSenderAuthDocName: params.authDoc.name,
+              smsSenderAuthDocMime: params.authDoc.mimeType,
+              smsSenderAuthDocSize: params.authDoc.size,
+              smsSenderAuthDocDataUrl: params.authDoc.dataUrl,
+              smsSenderHasAuthDoc: true,
+            }
+          : {}),
+      }
+    : {};
+
+  if (params.isExplicitRequest && sch) {
+    const reqNowIso = new Date().toISOString();
+    await params.adminClient
+      .from('schools')
+      .update({
+        data: {
+          ...prevData,
+          ...requestMetaPatch,
+          updatedAt: reqNowIso,
+        },
+        updated_at: reqNowIso,
+      })
+      .eq('id', params.schoolId);
+    Object.assign(prevData, requestMetaPatch);
+
+    await params.adminClient
+      .from('platform_activities')
+      .insert({
+        id: `act_${crypto.randomBytes(6).toString('hex')}`,
+        actor_uid: 'school_admin',
+        actor_email: params.requestedByEmail || '',
+        action: 'SENDER_ID_REQUESTED',
+        target_type: 'school',
+        target_id: params.schoolId,
+        summary: `${schoolName} requested SMS Sender ID "${cleanSender}" (${representsLabel})${
+          params.authDoc ? ` with Letter of Authorization (${params.authDoc.name})` : ''
+        }.`,
+      })
+      .then(() => null, () => null);
   }
 
   // If the school explicitly chose the already-approved platform default Sender ID
@@ -296,16 +478,36 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
   }
 
   if (!smsCreds.apiKey) {
+    const queuedStatus: SchoolSenderApprovalStatus = params.isExplicitRequest
+      ? 'manual_required'
+      : ((prevData.smsSenderStatus as SchoolSenderApprovalStatus) || 'not_registered');
+    const queuedMsg = params.isExplicitRequest
+      ? `Sender ID request "${cleanSender}" has been queued for the CEO of EduGap to add on Arkesel.`
+      : 'Platform Arkesel SMS API Key is not configured yet.';
+    if (params.isExplicitRequest && sch) {
+      await params.adminClient
+        .from('schools')
+        .update({
+          data: {
+            ...prevData,
+            smsSenderStatus: queuedStatus,
+            smsSenderMessage: queuedMsg,
+            updatedAt: new Date().toISOString(),
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', params.schoolId);
+    }
     return {
       configured: false,
       senderId: cleanSender,
-      status: 'not_registered',
+      status: queuedStatus,
       approved: false,
       registered: false,
       autoSubmitted: false,
       newlyApproved: false,
       defaultSenderId: smsCreds.defaultSenderId,
-      message: 'Platform Arkesel SMS API Key is not configured yet.',
+      message: queuedMsg,
     };
   }
 
@@ -446,12 +648,13 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
       apiKey: smsCreds.apiKey,
       senderId: cleanSender,
       companyName: schoolName,
+      represents: representsLabel,
       callbackUrl,
     });
 
     const nextStatus: SchoolSenderApprovalStatus = regRes.ok
       ? 'pending'
-      : regRes.manualRequired
+      : regRes.manualRequired || params.isExplicitRequest
         ? 'manual_required'
         : 'not_registered';
 
@@ -459,8 +662,8 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
       ? ` Meanwhile, all school SMS automatically deliver using approved platform Sender ID "${smsCreds.defaultSenderId}".`
       : '';
     const finalMsg = regRes.ok
-      ? `Automatically submitted "${cleanSender}" to Arkesel for approval.${fallbackNote}`
-      : `${regRes.message}${fallbackNote}`;
+      ? `Submitted "${cleanSender}" to Arkesel and queued on the CEO of EduGap dashboard for tracking.${fallbackNote}`
+      : `${regRes.message} Your request is now queued on the CEO of EduGap dashboard to add on Arkesel.${fallbackNote}`;
 
     if (sch) {
       await params.adminClient
@@ -470,7 +673,7 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
             ...prevData,
             smsSenderId: cleanSender,
             smsSenderStatus: nextStatus,
-            ...(regRes.ok ? { smsSenderSubmittedAt: nowIso } : {}),
+            smsSenderSubmittedAt: prevData.smsSenderSubmittedAt || nowIso,
             smsSenderMessage: finalMsg,
             updatedAt: nowIso,
           },
@@ -478,12 +681,12 @@ export async function syncAndAutoRegisterSchoolSenderId(params: {
         })
         .eq('id', params.schoolId);
 
-      if (regRes.ok && prevStatus !== 'pending') {
+      if ((regRes.ok || params.isExplicitRequest) && prevStatus !== nextStatus) {
         await createSchoolNotification(
           params.adminClient,
           params.schoolId,
           `SMS Sender ID Submitted: ${cleanSender}`,
-          `Your school Sender ID "${cleanSender}" was automatically created in Arkesel and is pending review.${fallbackNote}`
+          `Your school Sender ID request "${cleanSender}" (${representsLabel}) has been submitted to the CEO of EduGap & Arkesel for approval.${fallbackNote}`
         );
       }
     }

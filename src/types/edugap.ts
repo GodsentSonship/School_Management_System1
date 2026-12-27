@@ -400,6 +400,14 @@ export interface School {
   smsSenderId?: string;
   smsSenderStatus?: 'not_registered' | 'pending' | 'approved' | 'rejected' | 'manual_required';
   smsSenderMessage?: string;
+  smsSenderRepresents?: string;
+  smsSenderAuthDocName?: string;
+  smsSenderAuthDocMime?: string;
+  smsSenderAuthDocSize?: number;
+  smsSenderHasAuthDoc?: boolean;
+  smsSenderRejectedReason?: string;
+  smsSenderDecidedBy?: string;
+  smsSenderDecidedAt?: string;
   smsSenderSubmittedAt?: string;
   smsSenderApprovedAt?: string;
   smsSenderApprovalAck?: boolean;
@@ -407,7 +415,11 @@ export interface School {
   smsCredits: number;
   smsLimit?: number;
   smsTotalUsed?: number;
+  smsTotalPurchased?: number;
   smsEnabled?: boolean;
+  smsArkeselActive?: boolean;
+  smsDeactivatedAt?: string;
+  smsDeactivatedReason?: string;
   smsNotificationTargets?: string[];
   estimatedStudentCount?: number;
   customSubscriptionPriceGhs?: number;
@@ -1602,4 +1614,32 @@ export interface PlatformTeamMember {
   updatedAt: string;
   lastLoginAt?: string;
 }
+
+export interface AdminSenderIdRequest {
+  schoolId: string;
+  schoolName: string;
+  schoolCode: string;
+  schoolEmail?: string;
+  schoolPhone?: string;
+  senderId: string;
+  status: 'not_registered' | 'pending' | 'approved' | 'rejected' | 'manual_required';
+  represents: string;
+  message?: string;
+  rejectedReason?: string;
+  submittedAt?: string;
+  approvedAt?: string;
+  approvedName?: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  requestedByEmail?: string;
+  hasAuthDoc: boolean;
+  authDocName?: string;
+  authDocMime?: string;
+  authDocSize?: number;
+  smsCredits: number;
+  smsLimit: number;
+  smsEnabled: boolean;
+  smsArkeselActive: boolean;
+}
+
 

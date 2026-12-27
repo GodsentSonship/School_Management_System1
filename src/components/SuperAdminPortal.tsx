@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type {
+  AdminSenderIdRequest,
   ModuleKey,
   PatronageLead,
   PlatformActivity,
@@ -81,6 +82,7 @@ import {
   fetchPlatformWorkspaceData,
   getPlatformGatewaySettings,
   importMigratedSnapshot,
+  listAdminSenderIdRequests,
   listSchoolInvitesViaAdminApi,
   resendPortalInviteSms,
   revokePortalInvite,
@@ -112,6 +114,7 @@ import { Button, Card, Input, Modal, Select, Textarea } from './ui/Primitives';
 import { PlatformTeamManager } from './superadmin/PlatformTeamManager';
 import { LandingPageEditor } from './superadmin/LandingPageEditor';
 import { RecruitmentPanel } from './superadmin/RecruitmentPanel';
+import { SenderIdRequestsPanel } from './superadmin/SenderIdRequestsPanel';
 
 interface SuperAdminPortalProps {
   plans: SubscriptionPlanConfig[];
@@ -161,6 +164,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     | 'website'
     | 'activities'
     | 'recruitment'
+    | 'senderIds'
     | 'team'
     | 'gateways'
     | 'migration'
@@ -168,6 +172,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [schools, setSchools] = useState<School[]>([]);
   const [applications, setApplications] = useState<SchoolApplication[]>([]);
   const [activities, setActivities] = useState<PlatformActivity[]>([]);
+  const [senderIdRequests, setSenderIdRequests] = useState<AdminSenderIdRequest[]>([]);
+  const [loadingSenderIds, setLoadingSenderIds] = useState(false);
   const [aggregates, setAggregates] = useState({
     totalAdmins: 0,
     totalStaff: 0,
@@ -342,11 +348,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
   const [loadWarning, setLoadWarning] = useState('');
 
+  const loadSenderIdRequests = async () => {
+    if (!can('manage_schools')) return;
+    setLoadingSenderIds(true);
+    try {
+      const list = await listAdminSenderIdRequests();
+      setSenderIdRequests(list);
+    } catch {
+      // keep existing state on transient error
+    } finally {
+      setLoadingSenderIds(false);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
     setLoadWarning('');
     try {
-      const [workspaceRes, gwRes, platGw, sbStatus] = await Promise.all([
+      const [workspaceRes, gwRes, platGw, sbStatus, senderReqRes] = await Promise.all([
         fetchPlatformWorkspaceData().catch((err) => {
           setLoadWarning(
             err instanceof Error
@@ -365,6 +384,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         fetch(buildApiUrl('/api/supabase/status'))
           .then((r) => (r.ok ? safeReadJsonOrNull<{ serverConfigured?: boolean }>(r) : null))
           .catch(() => null),
+        can('manage_schools') ? listAdminSenderIdRequests().catch(() => null) : Promise.resolve(null),
       ]);
       if (sbStatus?.serverConfigured && onClearSetupWarning) {
         onClearSetupWarning();
@@ -377,6 +397,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         setUsers(workspaceRes.users);
         setLeads(workspaceRes.leads);
         setAggregates(workspaceRes.aggregates);
+      }
+      if (senderReqRes) {
+        setSenderIdRequests(senderReqRes);
       }
       setGatewayStatus(gwRes as typeof gatewayStatus);
       if (platGw) {
@@ -787,7 +810,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         smsCredits: parsedCredits,
       });
       setStatusMessage(
-        `Updated SMS quota for ${smsQuotaModalSchool.name}: Limit ${res.smsLimit.toLocaleString()} SMS, Available ${res.smsCredits.toLocaleString()} credits.`
+        `Updated SMS quota for ${smsQuotaModalSchool.name}: Limit ${res.smsLimit.toLocaleString()} SMS, Available ${res.smsCredits.toLocaleString()} credits (${res.smsArkeselActive ? 'Arkesel Active' : 'Arkesel Deactivated'}).`
       );
       setSmsQuotaModalSchool(null);
       await loadData();
@@ -1355,6 +1378,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           icon: Activity,
           accentClass: 'text-sky-600 dark:text-sky-400',
           activeClass: 'bg-sky-700 text-white shadow-sm',
+        }]
+      : []),
+    ...(can('manage_schools')
+      ? [{
+          key: 'senderIds' as const,
+          label: 'Sender IDs',
+          count: (() => {
+            const pendingCount = senderIdRequests.filter(
+              (r) => r.status === 'pending' || r.status === 'manual_required' || r.status === 'not_registered'
+            ).length;
+            return pendingCount > 0 ? `${pendingCount}` : undefined;
+          })(),
+          icon: Send,
+          accentClass: 'text-orange-600 dark:text-orange-400',
+          activeClass: 'bg-orange-600 text-white shadow-sm',
         }]
       : []),
     ...(can('manage_recruitment')
@@ -2005,6 +2043,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <div className="font-semibold text-slate-950 dark:text-white">{s.name}</div>
                           <div className="text-xs font-mono text-slate-500">
                             {s.schoolCode} · Sender ID: {s.smsSenderId || 'EDUGAP'}
+                            {s.smsSenderStatus === 'approved' ? (
+                              <span className="ml-1 text-emerald-700 dark:text-emerald-400 font-sans font-semibold">
+                                (Approved)
+                              </span>
+                            ) : s.smsSenderStatus === 'manual_required' || s.smsSenderStatus === 'pending' ? (
+                              <button
+                                type="button"
+                                onClick={() => setTab('senderIds')}
+                                className="ml-1 text-amber-700 dark:text-amber-400 font-sans font-semibold underline cursor-pointer"
+                              >
+                                (Pending)
+                              </button>
+                            ) : null}
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {s.town}, {s.country} · {s.schoolType}
@@ -2032,6 +2083,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           </div>
                           <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                             SMS: {s.smsCredits} / {s.smsLimit ?? 100} cr
+                            {(s.smsCredits <= 0 ||
+                              (s.smsLimit !== undefined && s.smsLimit <= 0) ||
+                              s.smsEnabled === false ||
+                              s.smsArkeselActive === false) && (
+                              <span className="ml-1 font-sans font-semibold text-red-600 dark:text-red-400">
+                                · Arkesel Off
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {quote.isOverridden
@@ -3639,6 +3698,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
+      {tab === 'senderIds' && can('manage_schools') && (
+        <SenderIdRequestsPanel
+          requests={senderIdRequests}
+          loading={loadingSenderIds}
+          onRefresh={async () => {
+            await Promise.all([loadSenderIdRequests(), loadData()]);
+          }}
+          onNotice={(msg) => setStatusMessage(msg)}
+        />
+      )}
+
       {tab === 'recruitment' && can('manage_recruitment') && (
         <RecruitmentPanel
           actorEmail={actorEmail}
@@ -4292,9 +4362,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         {smsQuotaModalSchool && (
           <form onSubmit={handleSaveSchoolSmsQuota} className="space-y-4 text-xs">
             <div className="rounded-lg bg-slate-100 p-3 dark:bg-slate-800 space-y-1">
-              <div>Current Available Credits: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsCredits}</strong></div>
-              <div>Current Assigned Limit: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsLimit ?? 100}</strong></div>
+              <div>Current Remaining Credits: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsCredits}</strong></div>
+              <div>Current Remaining Limit: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsLimit ?? 100}</strong></div>
               <div>Lifetime SMS Sent: <strong className="font-mono tabular-nums">{smsQuotaModalSchool.smsTotalUsed ?? 0}</strong></div>
+              <div className="text-[11px] text-slate-500 pt-1">
+                Setting both limit and credits to <strong>&gt; 0</strong> automatically activates the school&apos;s Arkesel link. Setting either to <strong>0</strong> deactivates it.
+              </div>
             </div>
             <div>
               <label className="block font-medium mb-1">SMS Quota Limit (Max Credits)</label>

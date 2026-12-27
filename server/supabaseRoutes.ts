@@ -16,6 +16,7 @@ import {
 import {
   sanitizeSenderId,
   syncAndAutoRegisterSchoolSenderId,
+  validateArkeselSenderId,
 } from './arkeselSenderService';
 import {
   applyClassroomAction,
@@ -7210,6 +7211,14 @@ export function registerSupabaseRoutes(
         ...prevData,
         smsLimit: cleanLimit,
         smsCredits: nextCredits,
+        smsEnabled: nextCredits > 0 && cleanLimit > 0,
+        smsArkeselActive: nextCredits > 0 && cleanLimit > 0,
+        ...(nextCredits > 0 && cleanLimit > 0
+          ? { smsDeactivatedReason: '', smsDeactivatedAt: '' }
+          : {
+              smsDeactivatedAt: new Date().toISOString(),
+              smsDeactivatedReason: 'SMS limit set to 0. Buy SMS credits to reactivate Arkesel.',
+            }),
         updatedAt: new Date().toISOString(),
       };
 
@@ -7226,12 +7235,281 @@ export function registerSupabaseRoutes(
         action: 'SCHOOL_SMS_QUOTA_UPDATED',
         target_type: 'school',
         target_id: schoolId,
-        summary: `Set SMS quota for ${String(sch.name)} — Limit: ${cleanLimit}, Available: ${nextCredits} credits.`,
+        summary: `Set SMS quota for ${String(sch.name)} — Limit: ${cleanLimit}, Available: ${nextCredits} credits (${nextCredits > 0 && cleanLimit > 0 ? 'Arkesel Active' : 'Arkesel Deactivated'}).`,
       });
 
-      return res.json({ ok: true, smsLimit: cleanLimit, smsCredits: nextCredits });
+      return res.json({
+        ok: true,
+        smsLimit: cleanLimit,
+        smsCredits: nextCredits,
+        smsEnabled: nextCredits > 0 && cleanLimit > 0,
+        smsArkeselActive: nextCredits > 0 && cleanLimit > 0,
+      });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update school SMS quota.' });
+    }
+  });
+
+  // CEO / Platform Admin: List all school Sender ID requests for review & Arkesel whitelisting
+  app.get('/api/admin/sender-id-requests', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
+
+    try {
+      const { data: rows, error } = await ctx.adminClient
+        .from('schools')
+        .select('id, name, school_code, data, updated_at')
+        .order('updated_at', { ascending: false });
+      if (error) throw error;
+
+      const requests = (rows || [])
+        .map((row) => {
+          const d = (row.data && typeof row.data === 'object' ? row.data : {}) as Record<string, unknown>;
+          const senderId = String(d.smsSenderId || '').trim();
+          const status = String(d.smsSenderStatus || 'not_registered');
+          const hasSubmitted =
+            Boolean(d.smsSenderSubmittedAt) ||
+            Boolean(d.smsSenderHasAuthDoc) ||
+            status === 'pending' ||
+            status === 'manual_required' ||
+            status === 'approved' ||
+            status === 'rejected' ||
+            (Boolean(senderId) && senderId.toUpperCase() !== 'EDUGAP');
+          if (!hasSubmitted) return null;
+
+          const smsCredits = Math.max(0, Number(d.smsCredits ?? 0));
+          const smsLimit = Math.max(0, Number(d.smsLimit ?? 100));
+          const activeFlag =
+            smsCredits > 0 &&
+            smsLimit > 0 &&
+            d.smsEnabled !== false &&
+            d.smsArkeselActive !== false;
+
+          return {
+            schoolId: String(row.id),
+            schoolName: String(row.name || d.name || 'School'),
+            schoolCode: String(row.school_code || d.schoolCode || ''),
+            schoolEmail: String(d.email || ''),
+            schoolPhone: String(d.phone || ''),
+            senderId: senderId || 'EDUGAP',
+            status: (['not_registered', 'pending', 'approved', 'rejected', 'manual_required'].includes(status)
+              ? status
+              : 'not_registered') as 'not_registered' | 'pending' | 'approved' | 'rejected' | 'manual_required',
+            represents: String(d.smsSenderRepresents || 'School / Educational Institution'),
+            message: String(d.smsSenderMessage || ''),
+            rejectedReason: String(d.smsSenderRejectedReason || ''),
+            submittedAt: d.smsSenderSubmittedAt ? String(d.smsSenderSubmittedAt) : undefined,
+            approvedAt: d.smsSenderApprovedAt ? String(d.smsSenderApprovedAt) : undefined,
+            approvedName: d.smsSenderApprovedName ? String(d.smsSenderApprovedName) : undefined,
+            decidedBy: d.smsSenderDecidedBy ? String(d.smsSenderDecidedBy) : undefined,
+            decidedAt: d.smsSenderDecidedAt ? String(d.smsSenderDecidedAt) : undefined,
+            requestedByEmail: d.smsSenderRequestedByEmail ? String(d.smsSenderRequestedByEmail) : undefined,
+            hasAuthDoc: Boolean(d.smsSenderHasAuthDoc || d.smsSenderAuthDocDataUrl),
+            authDocName: d.smsSenderAuthDocName ? String(d.smsSenderAuthDocName) : undefined,
+            authDocMime: d.smsSenderAuthDocMime ? String(d.smsSenderAuthDocMime) : undefined,
+            authDocSize: d.smsSenderAuthDocSize ? Number(d.smsSenderAuthDocSize) : undefined,
+            smsCredits,
+            smsLimit,
+            smsEnabled: d.smsEnabled !== false && smsCredits > 0 && smsLimit > 0,
+            smsArkeselActive: activeFlag,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .sort((a, b) => {
+          const priority = (st: string) =>
+            st === 'manual_required' ? 0 : st === 'pending' ? 1 : st === 'not_registered' ? 2 : st === 'rejected' ? 3 : 4;
+          const pDiff = priority(a.status) - priority(b.status);
+          if (pDiff !== 0) return pDiff;
+          return String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+        });
+
+      return res.json({ ok: true, requests });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Sender ID requests.' });
+    }
+  });
+
+  // CEO / Platform Admin: Safely retrieve uploaded Letter of Authorization document for a school Sender ID request
+  app.get('/api/admin/sender-id-requests/:schoolId/auth-doc', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
+    const schoolId = String(req.params.schoolId || '').trim();
+    if (!schoolId) return res.status(400).json({ error: 'schoolId is required.' });
+
+    try {
+      const { data: sch } = await ctx.adminClient
+        .from('schools')
+        .select('id, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (!sch) return res.status(404).json({ error: 'School not found.' });
+      const d = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+      const dataUrl = String(d.smsSenderAuthDocDataUrl || '').trim();
+      if (!dataUrl || !/^data:(application\/pdf|image\/png|image\/jpeg|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,/i.test(dataUrl)) {
+        return res.status(404).json({ error: 'No Letter of Authorization uploaded for this request.' });
+      }
+      return res.json({
+        ok: true,
+        name: String(d.smsSenderAuthDocName || 'authorization-letter'),
+        mimeType: String(d.smsSenderAuthDocMime || 'application/octet-stream'),
+        size: Number(d.smsSenderAuthDocSize || 0),
+        dataUrl,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load authorization letter.' });
+    }
+  });
+
+  // CEO / Platform Admin: Approve, Reject, or Sync with Arkesel for a school Sender ID request
+  app.post('/api/admin/sender-id-requests/:schoolId/decision', async (req, res) => {
+    const ctx = await authenticateBearer(req, res);
+    if (!ctx) return;
+    if (!hasPlatformPermission(ctx, 'manage_schools')) {
+      return res.status(403).json({ error: 'Permission required: Manage Schools.' });
+    }
+
+    const schoolId = String(req.params.schoolId || '').trim();
+    const { action, reason, senderId } = (req.body || {}) as {
+      action?: 'approve' | 'reject' | 'sync_arkesel';
+      reason?: string;
+      senderId?: string;
+    };
+    if (!schoolId || (action !== 'approve' && action !== 'reject' && action !== 'sync_arkesel')) {
+      return res.status(400).json({ error: 'schoolId and valid action (approve | reject | sync_arkesel) are required.' });
+    }
+
+    try {
+      const { data: sch } = await ctx.adminClient
+        .from('schools')
+        .select('id, name, data')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (!sch) return res.status(404).json({ error: 'School not found.' });
+
+      const prevData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
+      const targetSender = sanitizeSenderId(senderId || String(prevData.smsSenderId || ''));
+      if (!targetSender || targetSender.length < 3) {
+        return res.status(400).json({ error: 'School does not have a valid Sender ID to review.' });
+      }
+
+      if (action === 'sync_arkesel') {
+        const syncRes = await syncAndAutoRegisterSchoolSenderId({
+          adminClient: ctx.adminClient,
+          schoolId,
+          senderId: targetSender,
+          schoolName: String(sch.name || 'School'),
+          baseOrigin: getSafeOrigin(req),
+          autoRegister: true,
+        });
+        return res.json({ ok: true, senderSync: syncRes });
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorEmail = ctx.user.email || getPlatformOwnerEmail();
+      const cleanReason = String(reason || '').trim().slice(0, 400);
+
+      if (action === 'approve') {
+        const msg = `"${targetSender}" has been approved by the CEO of EduGap and Arkesel. All school SMS messages can now be sent using "${targetSender}".`;
+        const nextData = {
+          ...prevData,
+          smsSenderId: targetSender,
+          smsSenderStatus: 'approved',
+          smsSenderApprovedName: targetSender,
+          smsSenderApprovedAt: nowIso,
+          smsSenderApprovalAck: false,
+          smsSenderRejectedReason: '',
+          smsSenderDecidedBy: actorEmail,
+          smsSenderDecidedAt: nowIso,
+          smsSenderMessage: msg,
+          updatedAt: nowIso,
+        };
+        const { error: updErr } = await ctx.adminClient
+          .from('schools')
+          .update({ data: nextData, updated_at: nowIso })
+          .eq('id', schoolId);
+        if (updErr) throw updErr;
+
+        await Promise.all([
+          ctx.adminClient.from('notifications').insert({
+            id: genId('not'),
+            school_id: schoolId,
+            data: {
+              id: genId('not'),
+              schoolId,
+              category: 'System',
+              title: `SMS Sender ID Approved: ${targetSender}`,
+              body: `Your Sender ID "${targetSender}" has been approved and is now active on your administrator platform. You can now send school SMS using "${targetSender}".`,
+              read: false,
+              createdAt: nowIso,
+            },
+          }).then(() => null, () => null),
+          ctx.adminClient.from('platform_activities').insert({
+            id: genId('act'),
+            actor_uid: ctx.user.id,
+            actor_email: actorEmail,
+            action: 'SENDER_ID_APPROVED',
+            target_type: 'school',
+            target_id: schoolId,
+            summary: `Approved SMS Sender ID "${targetSender}" for ${String(sch.name)}.`,
+          }).then(() => null, () => null),
+        ]);
+
+        return res.json({ ok: true, status: 'approved', senderId: targetSender, message: msg });
+      }
+
+      const rejectMsg = cleanReason
+        ? `Sender ID "${targetSender}" was rejected: ${cleanReason}`
+        : `Sender ID "${targetSender}" was rejected. Please review Arkesel Sender ID rules and submit a new request.`;
+      const nextData = {
+        ...prevData,
+        smsSenderId: targetSender,
+        smsSenderStatus: 'rejected',
+        smsSenderRejectedReason: cleanReason || 'Did not meet Arkesel Sender ID guidelines.',
+        smsSenderDecidedBy: actorEmail,
+        smsSenderDecidedAt: nowIso,
+        smsSenderMessage: rejectMsg,
+        updatedAt: nowIso,
+      };
+      const { error: updErr } = await ctx.adminClient
+        .from('schools')
+        .update({ data: nextData, updated_at: nowIso })
+        .eq('id', schoolId);
+      if (updErr) throw updErr;
+
+      await Promise.all([
+        ctx.adminClient.from('notifications').insert({
+          id: genId('not'),
+          school_id: schoolId,
+          data: {
+            id: genId('not'),
+            schoolId,
+            category: 'System',
+            title: `SMS Sender ID Rejected: ${targetSender}`,
+            body: rejectMsg,
+            read: false,
+            createdAt: nowIso,
+          },
+        }).then(() => null, () => null),
+        ctx.adminClient.from('platform_activities').insert({
+          id: genId('act'),
+          actor_uid: ctx.user.id,
+          actor_email: actorEmail,
+          action: 'SENDER_ID_REJECTED',
+          target_type: 'school',
+          target_id: schoolId,
+          summary: `Rejected SMS Sender ID "${targetSender}" for ${String(sch.name)}${cleanReason ? ` (${cleanReason})` : ''}.`,
+        }).then(() => null, () => null),
+      ]);
+
+      return res.json({ ok: true, status: 'rejected', senderId: targetSender, message: rejectMsg });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Sender ID decision.' });
     }
   });
 
@@ -7429,10 +7707,11 @@ export function registerSupabaseRoutes(
       smsNotificationTargets?: string[];
     };
 
-    const cleanSender = sanitizeSenderId(smsSenderId);
-    if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
-      return res.status(400).json({ error: 'Sender ID must be 3 to 11 alphanumeric characters.' });
+    const validation = validateArkeselSenderId(smsSenderId);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error || 'Sender ID must be 3 to 11 valid characters.' });
     }
+    const cleanSender = validation.senderId;
 
     try {
       const { data: sch } = await ctx.adminClient.from('schools').select('id, name, data').eq('id', schoolId).maybeSingle();
@@ -7441,11 +7720,14 @@ export function registerSupabaseRoutes(
       const prevData = (sch.data && typeof sch.data === 'object' ? sch.data : {}) as Record<string, unknown>;
       const senderChanged = sanitizeSenderId(String(prevData.smsSenderId || '')) !== cleanSender;
       const nowIso = new Date().toISOString();
+      const remaining = Math.min(Math.max(0, Number(prevData.smsCredits ?? 0)), Math.max(0, Number(prevData.smsLimit ?? 100)));
+      const effectiveSmsEnabled =
+        typeof smsEnabled === 'boolean' ? (remaining > 0 ? smsEnabled : false) : prevData.smsEnabled;
 
       const updatedData: Record<string, unknown> = {
         ...prevData,
         smsSenderId: cleanSender,
-        ...(typeof smsEnabled === 'boolean' ? { smsEnabled } : {}),
+        ...(effectiveSmsEnabled !== undefined ? { smsEnabled: effectiveSmsEnabled } : {}),
         ...(Array.isArray(smsNotificationTargets) ? { smsNotificationTargets } : {}),
         ...(senderChanged ? { smsSenderStatus: 'not_registered', smsSenderApprovalAck: false } : {}),
         updatedAt: nowIso,
@@ -7464,6 +7746,8 @@ export function registerSupabaseRoutes(
         schoolName: String(sch.name),
         baseOrigin: getSafeOrigin(req),
         autoRegister: true,
+        isExplicitRequest: senderChanged,
+        requestedByEmail: ctx.user.email || '',
       });
 
       const { data: freshRow } = await ctx.adminClient.from('schools').select('*').eq('id', schoolId).maybeSingle();
@@ -11653,12 +11937,52 @@ export function registerSupabaseRoutes(
           sms = { status: 'failed', detail: 'No phone number saved for this staff member.' };
         } else {
           const monthText = monthLabel ? ` for ${monthLabel}` : '';
-          sms = await sendServerSms({
-            adminClient: ctx.adminClient,
-            senderId,
-            recipient: phone,
-            message: `EDUGAP (${schoolName}): Hello ${empName}, your payslip${monthText} is ready. Open this link to view and download your PDF payslip (no login needed): ${payslipUrl}`,
-          });
+          const msgText = `EDUGAP (${schoolName}): Hello ${empName}, your payslip${monthText} is ready. Open this link to view and download your PDF payslip (no login needed): ${payslipUrl}`;
+          const segs = Math.max(1, Math.ceil(msgText.length / 160));
+          const curCred = Math.max(0, Number(schoolExtra.smsCredits ?? 0));
+          const curLim = Math.max(0, Number(schoolExtra.smsLimit ?? 100));
+          const linkOff = schoolExtra.smsEnabled === false || schoolExtra.smsArkeselActive === false;
+          if (linkOff || Math.min(curCred, curLim) < segs) {
+            sms = {
+              status: 'failed',
+              detail: 'SMS limit finished and Arkesel link is deactivated. Buy SMS credit to send payslip SMS.',
+            };
+          } else {
+            sms = await sendServerSms({
+              adminClient: ctx.adminClient,
+              senderId,
+              recipient: phone,
+              message: msgText,
+            });
+            if (sms.status === 'delivered') {
+              const nextCred = Math.max(0, curCred - segs);
+              const nextLim = Math.max(0, curLim - segs);
+              const depleted = nextCred <= 0 || nextLim <= 0;
+              const nowIso = new Date().toISOString();
+              await ctx.adminClient
+                .from('schools')
+                .update({
+                  data: {
+                    ...schoolExtra,
+                    smsCredits: nextCred,
+                    smsLimit: nextLim,
+                    smsTotalUsed: Math.max(0, Number(schoolExtra.smsTotalUsed ?? 0)) + segs,
+                    smsEnabled: !depleted,
+                    smsArkeselActive: !depleted,
+                    ...(depleted
+                      ? {
+                          smsDeactivatedAt: nowIso,
+                          smsDeactivatedReason: 'SMS limit exhausted. Buy SMS credits to reactivate Arkesel.',
+                        }
+                      : {}),
+                    updatedAt: nowIso,
+                  },
+                  updated_at: nowIso,
+                })
+                .eq('id', schoolId)
+                .then(() => null, () => null);
+            }
+          }
         }
       }
 
@@ -11730,6 +12054,11 @@ export function registerSupabaseRoutes(
       let sentCount = 0;
       let skippedCount = 0;
       let failedCount = 0;
+      let curCred = Math.max(0, Number(schoolExtra.smsCredits ?? 0));
+      let curLim = Math.max(0, Number(schoolExtra.smsLimit ?? 100));
+      let totalUsedNow = Math.max(0, Number(schoolExtra.smsTotalUsed ?? 0));
+      let arkeselActiveNow = schoolExtra.smsEnabled !== false && schoolExtra.smsArkeselActive !== false && curCred > 0 && curLim > 0;
+      let deductedAny = false;
 
       for (const item of items) {
         const empId = String(item.employeeId || '').trim();
@@ -11760,14 +12089,27 @@ export function registerSupabaseRoutes(
           const { token } = await ensureEmployeePayslipToken(ctx.adminClient, schoolId, empId, false);
           const payslipUrl = `${origin}/payslip/${encodeURIComponent(token)}`;
           const empName = String(emp.fullName || item.employeeName || 'Staff Member');
+          const msgText = `EDUGAP (${schoolName}): Hello ${empName}, your ${monthLabel || 'monthly'} payslip is ready. Open this link to view and download your PDF payslip: ${payslipUrl}`;
+          const segs = Math.max(1, Math.ceil(msgText.length / 160));
+          if (!arkeselActiveNow || Math.min(curCred, curLim) < segs) {
+            failedCount += 1;
+            continue;
+          }
           const smsRes = await sendServerSms({
             adminClient: ctx.adminClient,
             senderId,
             recipient: phone,
-            message: `EDUGAP (${schoolName}): Hello ${empName}, your ${monthLabel || 'monthly'} payslip is ready. Open this link to view and download your PDF payslip: ${payslipUrl}`,
+            message: msgText,
           });
           if (smsRes.status === 'delivered') {
             sentCount += 1;
+            curCred = Math.max(0, curCred - segs);
+            curLim = Math.max(0, curLim - segs);
+            totalUsedNow += segs;
+            deductedAny = true;
+            if (curCred <= 0 || curLim <= 0) {
+              arkeselActiveNow = false;
+            }
           } else {
             failedCount += 1;
           }
@@ -11776,12 +12118,41 @@ export function registerSupabaseRoutes(
         }
       }
 
+      if (deductedAny) {
+        const nowIso = new Date().toISOString();
+        await ctx.adminClient
+          .from('schools')
+          .update({
+            data: {
+              ...schoolExtra,
+              smsCredits: curCred,
+              smsLimit: curLim,
+              smsTotalUsed: totalUsedNow,
+              smsEnabled: arkeselActiveNow,
+              smsArkeselActive: arkeselActiveNow,
+              ...(!arkeselActiveNow
+                ? {
+                    smsDeactivatedAt: nowIso,
+                    smsDeactivatedReason: 'SMS limit exhausted. Buy SMS credits to reactivate Arkesel.',
+                  }
+                : {}),
+              updatedAt: nowIso,
+            },
+            updated_at: nowIso,
+          })
+          .eq('id', schoolId)
+          .then(() => null, () => null);
+      }
+
       return res.json({
         ok: true,
         month: monthLabel,
         sentCount,
         skippedCount,
         failedCount,
+        remainingCredits: curCred,
+        smsLimit: curLim,
+        arkeselActive: arkeselActiveNow,
       });
     } catch (err) {
       return res.status(500).json({
@@ -17297,6 +17668,9 @@ export function registerSupabaseRoutes(
       'smsSenderApprovedAt',
       'smsSenderApprovalAck',
       'smsSenderApprovedName',
+      'smsSenderRejectedReason',
+      'smsSenderDecidedBy',
+      'smsSenderDecidedAt',
     ]);
     const sanitized: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(updates)) {

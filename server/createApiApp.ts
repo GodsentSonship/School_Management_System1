@@ -21,7 +21,11 @@ import {
   checkArkeselSenderStatus,
   handleArkeselSenderWebhook,
   sanitizeSenderId,
+  sanitizeSenderRepresents,
   syncAndAutoRegisterSchoolSenderId,
+  validateArkeselSenderId,
+  validateSenderAuthDocument,
+  type SenderAuthDocumentInput,
 } from './arkeselSenderService';
 
 interface RawBodyRequest extends express.Request {
@@ -691,7 +695,8 @@ app.post('/api/sms/topup/verify', async (req, res) => {
 
     const creditsAdded = breakdown.creditsCredited;
     const newCredits = currentCredits + creditsAdded;
-    const newLimit = Math.max(currentLimit, newCredits);
+    const newLimit = currentLimit + creditsAdded;
+    const totalPurchased = Math.max(0, Number(prevData.smsTotalPurchased ?? 0)) + breakdown.creditsPurchased;
     const nowIso = new Date().toISOString();
 
     await ctx.adminClient
@@ -701,6 +706,11 @@ app.post('/api/sms/topup/verify', async (req, res) => {
           ...prevData,
           smsCredits: newCredits,
           smsLimit: newLimit,
+          smsTotalPurchased: totalPurchased,
+          smsEnabled: true,
+          smsArkeselActive: true,
+          smsDeactivatedReason: '',
+          smsDeactivatedAt: '',
           updatedAt: nowIso,
         },
         updated_at: nowIso,
@@ -718,7 +728,7 @@ app.post('/api/sms/topup/verify', async (req, res) => {
           schoolId,
           category: 'System',
           title: `SMS Top-Up Verified: +${creditsAdded.toLocaleString()} Credits Added`,
-          body: `Your ${String(topup.package_name)} top-up (${breakdown.creditsPurchased.toLocaleString()} units, GHS ${topup.amount_ghs}) is verified. Under the ${SMS_TOPUP_CREDIT_RATE_PERCENT}% crediting policy, ${creditsAdded.toLocaleString()} SMS credits were added (${breakdown.platformRetainedUnits.toLocaleString()} units retained). New available balance: ${newCredits.toLocaleString()} credits.`,
+          body: `Your ${String(topup.package_name)} top-up (${breakdown.creditsPurchased.toLocaleString()} units, GHS ${topup.amount_ghs}) is verified. Under the ${SMS_TOPUP_CREDIT_RATE_PERCENT}% crediting policy, ${creditsAdded.toLocaleString()} SMS credits were added (${breakdown.platformRetainedUnits.toLocaleString()} units retained). Your Arkesel SMS link is active. New remaining SMS balance: ${newCredits.toLocaleString()} (limit: ${newLimit.toLocaleString()}).`,
           read: false,
           createdAt: nowIso,
         },
@@ -732,7 +742,7 @@ app.post('/api/sms/topup/verify', async (req, res) => {
       action: 'SCHOOL_SMS_TOPUP_VERIFIED',
       target_type: 'school',
       target_id: schoolId,
-      summary: `${String(sch?.name || schoolId)} topped up ${breakdown.creditsPurchased} SMS units (${topup.package_name}, GHS ${topup.amount_ghs}); credited ${creditsAdded} units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%) and retained ${breakdown.platformRetainedUnits} units (${100 - SMS_TOPUP_CREDIT_RATE_PERCENT}%).`,
+      summary: `${String(sch?.name || schoolId)} topped up ${breakdown.creditsPurchased} SMS units (${topup.package_name}, GHS ${topup.amount_ghs}); credited ${creditsAdded} units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%) and retained ${breakdown.platformRetainedUnits} units (${100 - SMS_TOPUP_CREDIT_RATE_PERCENT}%). Arkesel link reactivated.`,
     });
 
     return res.json({
@@ -744,7 +754,9 @@ app.post('/api/sms/topup/verify', async (req, res) => {
       creditRatePercent: SMS_TOPUP_CREDIT_RATE_PERCENT,
       smsCredits: newCredits,
       smsLimit: newLimit,
-      gatewayMessage: `Verified! Credited ${creditsAdded.toLocaleString()} of ${breakdown.creditsPurchased.toLocaleString()} purchased SMS units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%).`,
+      smsEnabled: true,
+      smsArkeselActive: true,
+      gatewayMessage: `Verified! Credited ${creditsAdded.toLocaleString()} of ${breakdown.creditsPurchased.toLocaleString()} purchased SMS units (${SMS_TOPUP_CREDIT_RATE_PERCENT}%). Arkesel link is now active.`,
     });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to verify SMS top-up.' });
@@ -927,15 +939,17 @@ app.post('/api/sms/sender-sync', async (req, res) => {
   return res.json(syncRes);
 });
 
-// Submit a school's custom Sender ID to Arkesel for approval (with callback_url & school status persistence)
+// Submit a school's custom Sender ID to Arkesel and queue on the CEO of EduGap Dashboard
 app.post('/api/sms/sender-register', async (req, res) => {
   const ctx = await authenticateBearer(req, res);
   if (!ctx) return;
 
-  const { schoolId, senderId } = (req.body || {}) as {
+  const { schoolId, senderId, represents, authDocument } = (req.body || {}) as {
     schoolId?: string;
     senderId?: string;
+    represents?: string;
     description?: string;
+    authDocument?: SenderAuthDocumentInput;
   };
   if (!schoolId) {
     return res.status(400).json({ error: 'schoolId is required.' });
@@ -946,24 +960,36 @@ app.post('/api/sms/sender-register', async (req, res) => {
     return res.status(403).json({ error: 'Only School Administrators or the CEO of EduGap can register Sender IDs.' });
   }
 
-  const cleanSender = sanitizeSenderId(senderId);
-  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
-    return res.status(400).json({ error: 'Sender ID must be 3 to 11 alphanumeric characters.' });
+  const validation = validateArkeselSenderId(senderId);
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.error || 'Sender ID must be 3 to 11 valid characters.' });
   }
+
+  const docRes = validateSenderAuthDocument(authDocument);
+  if (!docRes.ok) {
+    return res.status(400).json({ error: docRes.error });
+  }
+
+  const representsLabel = sanitizeSenderRepresents(represents);
 
   const syncRes = await syncAndAutoRegisterSchoolSenderId({
     adminClient: ctx.adminClient,
     schoolId,
-    senderId: cleanSender,
+    senderId: validation.senderId,
+    represents: representsLabel,
+    authDoc: docRes.doc,
+    requestedByEmail: ctx.user.email || '',
+    isExplicitRequest: true,
     baseOrigin: getSafeBaseOrigin(req),
     autoRegister: true,
   });
-  if (!syncRes.configured) {
-    return res.status(412).json({ ok: false, configured: false, error: syncRes.message });
-  }
 
-  return res.status(syncRes.registered || syncRes.approved ? 200 : 422).json({
-    ok: syncRes.registered || syncRes.approved,
+  const queuedForCeo =
+    syncRes.status === 'manual_required' || syncRes.status === 'pending' || syncRes.approved;
+
+  return res.status(queuedForCeo ? 200 : 422).json({
+    ok: queuedForCeo,
+    queuedForCeo,
     ...syncRes,
   });
 });
@@ -1054,9 +1080,9 @@ app.post('/api/sms/send', async (req, res) => {
     !effectiveSenderRaw || (effectiveSenderRaw.trim().toUpperCase() === 'EDUGAP' && defaultEnvSender)
       ? defaultEnvSender || effectiveSenderRaw || 'EDUGAP'
       : effectiveSenderRaw;
-  const cleanSender = String(requestedSender).replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11);
-  if (!cleanSender || cleanSender.replace(/\s+/g, '').length < 3) {
-    return res.status(400).json({ error: 'Valid senderId is required (3 to 11 alphanumeric characters).' });
+  const cleanSender = sanitizeSenderId(requestedSender);
+  if (!cleanSender || cleanSender.length < 3) {
+    return res.status(400).json({ error: 'Valid senderId is required (3 to 11 characters).' });
   }
 
   const dedupeKey = (phone: string) => {
@@ -1098,21 +1124,75 @@ app.post('/api/sms/send', async (req, res) => {
     0
   );
 
-  // Enforce per-school SMS credit limit before hitting Arkesel
-  if (schoolId && schoolRowData) {
+  // Enforce per-school SMS credit limit & Arkesel link activation before hitting Arkesel
+  if (schoolId && schoolRowData && schoolAdminCtx) {
     const currentCredits = Math.max(0, Number(schoolRowData.smsCredits ?? 0));
-    const smsLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
-    if (currentCredits <= 0 || currentCredits < neededCredits) {
+    const currentLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
+    const effectiveRemaining = Math.min(currentCredits, currentLimit);
+    const linkDeactivated =
+      schoolRowData.smsEnabled === false || schoolRowData.smsArkeselActive === false;
+
+    if (effectiveRemaining <= 0) {
+      if (!linkDeactivated) {
+        const nowIso = new Date().toISOString();
+        await schoolAdminCtx.adminClient
+          .from('schools')
+          .update({
+            data: {
+              ...schoolRowData,
+              smsCredits: currentCredits,
+              smsLimit: currentLimit,
+              smsEnabled: false,
+              smsArkeselActive: false,
+              smsDeactivatedAt: nowIso,
+              smsDeactivatedReason: 'SMS limit exhausted. Buy SMS credits to reactivate Arkesel.',
+              updatedAt: nowIso,
+            },
+            updated_at: nowIso,
+          })
+          .eq('id', schoolId)
+          .then(() => null, () => null);
+      }
       return res.status(402).json({
         configured: Boolean(smsCreds.apiKey),
         code: 'SMS_LIMIT_REACHED',
+        arkeselDeactivated: true,
+        arkeselActive: false,
+        smsEnabled: false,
         error:
-          currentCredits <= 0
-            ? 'Your school has reached its SMS limit (0 credits remaining). Top up an SMS package to continue sending.'
-            : `Insufficient SMS credits (${currentCredits} remaining, ${neededCredits} needed). Top up an SMS package to send.`,
+          'Your SMS package limit is finished and your link to Arkesel has been deactivated. Please buy SMS credit to reactivate Arkesel and continue sending SMS.',
+        remainingCredits: 0,
+        neededCredits,
+        smsLimit: currentLimit,
+      });
+    }
+
+    if (linkDeactivated) {
+      return res.status(402).json({
+        configured: Boolean(smsCreds.apiKey),
+        code: 'SMS_LIMIT_REACHED',
+        arkeselDeactivated: true,
+        arkeselActive: false,
+        smsEnabled: false,
+        error:
+          'Your school link to Arkesel is currently deactivated. Please buy SMS credit or contact the CEO of EduGap to reactivate SMS sending.',
         remainingCredits: currentCredits,
         neededCredits,
-        smsLimit,
+        smsLimit: currentLimit,
+      });
+    }
+
+    if (effectiveRemaining < neededCredits) {
+      return res.status(402).json({
+        configured: Boolean(smsCreds.apiKey),
+        code: 'SMS_LIMIT_REACHED',
+        arkeselDeactivated: false,
+        arkeselActive: true,
+        smsEnabled: true,
+        error: `Insufficient SMS credits (${effectiveRemaining} remaining in your SMS limit, ${neededCredits} needed). Buy SMS credit before sending this campaign.`,
+        remainingCredits: currentCredits,
+        neededCredits,
+        smsLimit: currentLimit,
       });
     }
   }
@@ -1216,11 +1296,15 @@ app.post('/api/sms/send', async (req, res) => {
 
     let remainingCredits: number | undefined;
     let smsLimit: number | undefined;
+    let arkeselActive: boolean | undefined;
 
     if (schoolId && schoolRowData && schoolAdminCtx) {
       const currentCredits = Math.max(0, Number(schoolRowData.smsCredits ?? 0));
-      smsLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
+      const currentLimit = Math.max(0, Number(schoolRowData.smsLimit ?? 100));
       remainingCredits = Math.max(0, currentCredits - neededCredits);
+      smsLimit = Math.max(0, currentLimit - neededCredits);
+      const depleted = remainingCredits <= 0 || smsLimit <= 0;
+      arkeselActive = !depleted;
       const nextUsed = Math.max(0, Number(schoolRowData.smsTotalUsed ?? 0)) + neededCredits;
       const nowIso = new Date().toISOString();
       const customApprovedNow =
@@ -1237,6 +1321,14 @@ app.post('/api/sms/send', async (req, res) => {
             smsCredits: remainingCredits,
             smsLimit,
             smsTotalUsed: nextUsed,
+            smsEnabled: !depleted,
+            smsArkeselActive: !depleted,
+            ...(depleted
+              ? {
+                  smsDeactivatedAt: nowIso,
+                  smsDeactivatedReason: 'SMS limit exhausted. Buy SMS credits to reactivate Arkesel.',
+                }
+              : {}),
             ...(customApprovedNow && schoolRowData.smsSenderStatus !== 'approved'
               ? {
                   smsSenderStatus: 'approved',
@@ -1272,7 +1364,7 @@ app.post('/api/sms/send', async (req, res) => {
           .then(() => null, () => null);
       }
 
-      if (currentCredits > 0 && remainingCredits === 0) {
+      if (depleted) {
         const emptyNotifId = `not_${crypto.randomBytes(6).toString('hex')}`;
         await schoolAdminCtx.adminClient
           .from('notifications')
@@ -1283,8 +1375,8 @@ app.post('/api/sms/send', async (req, res) => {
               id: emptyNotifId,
               schoolId,
               category: 'System',
-              title: 'SMS Credits Exhausted — Top Up Required',
-              body: `Your school has used all assigned SMS credits (0 remaining). Top up an SMS package from the Bulk SMS or Settings page to resume notifications. Note: ${SMS_TOPUP_CREDIT_RATE_PERCENT}% of purchased units are credited to your account.`,
+              title: 'SMS Limit Finished — Arkesel Link Deactivated',
+              body: `Your school has used all SMS credits and limit (0 remaining). Your link to Arkesel has been deactivated. Please buy SMS credit from the Bulk SMS or Settings page to reactivate SMS sending. Note: ${SMS_TOPUP_CREDIT_RATE_PERCENT}% of purchased units are credited to your account.`,
               read: false,
               createdAt: nowIso,
             },
@@ -1301,12 +1393,16 @@ app.post('/api/sms/send', async (req, res) => {
       creditsUsed: neededCredits,
       remainingCredits,
       smsLimit,
+      arkeselActive,
+      smsEnabled: arkeselActive,
       requestedSenderId: cleanSender,
       senderIdUsed: activeSender,
       fallbackApplied,
       notice: fallbackApplied
         ? `Custom Sender ID "${cleanSender}" is not yet approved on Arkesel, so SMS was delivered using the platform's approved Sender ID "${activeSender}".`
-        : undefined,
+        : arkeselActive === false
+          ? 'This send used your remaining SMS balance. Your Arkesel link is now deactivated — buy SMS credit to send again.'
+          : undefined,
       gatewayResponse: gatewayResponses,
     });
   } catch (err) {

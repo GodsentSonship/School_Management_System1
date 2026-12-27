@@ -3104,14 +3104,12 @@ export const HrPayrollOperationsModule: React.FC<HrPayrollOperationsModuleProps>
                     variant="outline"
                     disabled={senderRegisterBusy}
                     onClick={async () => {
-                      const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 11).toUpperCase();
+                      const cleaned = smsSenderId.replace(/[^a-zA-Z0-9 _.-]/g, '').trim().slice(0, 11).toUpperCase();
                       setSenderRegisterBusy(true);
                       try {
-                        const res = await registerSchoolSenderId(
-                          school.id,
-                          cleaned,
-                          `Official SMS notifications, fee receipts, and exam notices for ${school.name}.`
-                        );
+                        const res = await registerSchoolSenderId(school.id, cleaned, {
+                          description: `Official SMS notifications, fee receipts, and exam notices for ${school.name}.`,
+                        });
                         setSenderStatusInfo((prev) => ({
                           approved: Boolean(res.approved),
                           registered: res.ok,

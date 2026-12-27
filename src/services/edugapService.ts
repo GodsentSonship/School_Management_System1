@@ -9,6 +9,7 @@ import {
 } from '../lib/supabase';
 import { generateId, normalizePhoneKey, toIsoString } from '../lib/utils';
 import type {
+  AdminSenderIdRequest,
   ApplicationPublicStatus,
   AssessmentComponent,
   AssignmentSubmission,
@@ -938,15 +939,35 @@ export async function syncSchoolSenderStatus(
 export async function registerSchoolSenderId(
   schoolId: string,
   senderId: string,
-  description?: string
-): Promise<{ ok: boolean; senderId: string; approved?: boolean; defaultSenderId?: string; message: string }> {
+  options?: {
+    represents?: string;
+    description?: string;
+    authDocument?: { name: string; mimeType: string; dataUrl: string; size: number };
+  }
+): Promise<{
+  ok: boolean;
+  queuedForCeo?: boolean;
+  senderId: string;
+  status?: School['smsSenderStatus'];
+  approved?: boolean;
+  defaultSenderId?: string;
+  message: string;
+}> {
   const res = await authenticatedFetch('/api/sms/sender-register', {
     method: 'POST',
-    body: JSON.stringify({ schoolId, senderId, description }),
+    body: JSON.stringify({
+      schoolId,
+      senderId,
+      represents: options?.represents,
+      description: options?.description,
+      authDocument: options?.authDocument,
+    }),
   });
   const data = await parseJsonResponse(res) as {
     ok?: boolean;
+    queuedForCeo?: boolean;
     senderId?: string;
+    status?: School['smsSenderStatus'];
     approved?: boolean;
     defaultSenderId?: string;
     message?: string;
@@ -954,7 +975,9 @@ export async function registerSchoolSenderId(
   };
   return {
     ok: Boolean(data.ok),
+    queuedForCeo: Boolean(data.queuedForCeo),
     senderId: data.senderId || senderId,
+    status: data.status,
     approved: data.approved,
     defaultSenderId: data.defaultSenderId,
     message: data.message || data.error || `Registration returned HTTP ${res.status}`,
@@ -1010,6 +1033,9 @@ export async function sendSchoolSmsDispatch(params: {
   error?: string;
   creditsUsed: number;
   limitReached?: boolean;
+  arkeselDeactivated?: boolean;
+  arkeselActive?: boolean;
+  smsEnabled?: boolean;
   remainingCredits?: number;
   neededCredits?: number;
   smsLimit?: number;
@@ -1019,7 +1045,7 @@ export async function sendSchoolSmsDispatch(params: {
 }> {
   const cleanedSenderId =
     (params.senderId || params.school.smsSenderId || 'EDUGAP')
-      .replace(/[^a-zA-Z0-9 ]/g, '')
+      .replace(/[^a-zA-Z0-9 _.-]/g, '')
       .trim()
       .slice(0, 11)
       .toUpperCase() || 'EDUGAP';
@@ -1030,6 +1056,9 @@ export async function sendSchoolSmsDispatch(params: {
   let logStatus: SmsLog['status'] = 'failed';
   let errorMsg: string | undefined;
   let limitReached = false;
+  let arkeselDeactivated: boolean | undefined;
+  let arkeselActive: boolean | undefined;
+  let smsEnabled: boolean | undefined;
   let remainingCredits: number | undefined;
   let neededCredits: number | undefined;
   let smsLimit: number | undefined;
@@ -1054,6 +1083,9 @@ export async function sendSchoolSmsDispatch(params: {
       code?: string;
       error?: string;
       creditsUsed?: number;
+      arkeselDeactivated?: boolean;
+      arkeselActive?: boolean;
+      smsEnabled?: boolean;
       remainingCredits?: number;
       neededCredits?: number;
       smsLimit?: number;
@@ -1065,17 +1097,23 @@ export async function sendSchoolSmsDispatch(params: {
     if (res.status === 402 || payload.code === 'SMS_LIMIT_REACHED') {
       limitReached = true;
       logStatus = 'failed';
+      arkeselDeactivated = Boolean(payload.arkeselDeactivated);
+      arkeselActive = payload.arkeselActive ?? false;
+      smsEnabled = payload.smsEnabled ?? false;
       remainingCredits = payload.remainingCredits ?? params.school.smsCredits;
       neededCredits = payload.neededCredits ?? estimatedCredits;
       smsLimit = payload.smsLimit ?? (params.school.smsLimit ?? 100);
       errorMsg =
         payload.error ||
-        'Your school has reached its SMS limit. Top up an SMS package to continue sending.';
+        'Your school SMS limit is finished and Arkesel has been deactivated. Buy SMS credit to continue sending.';
     } else if (res.ok) {
       logStatus = 'delivered';
       creditsUsed = typeof payload.creditsUsed === 'number' ? payload.creditsUsed : estimatedCredits;
       remainingCredits = payload.remainingCredits;
       smsLimit = payload.smsLimit;
+      arkeselActive = payload.arkeselActive;
+      smsEnabled = payload.smsEnabled;
+      arkeselDeactivated = payload.arkeselActive === false;
       senderIdUsed = payload.senderIdUsed || cleanedSenderId;
       fallbackApplied = Boolean(payload.fallbackApplied);
       dispatchNotice = payload.notice;
@@ -1106,6 +1144,7 @@ export async function sendSchoolSmsDispatch(params: {
     if (creditsUsed > 0 && remainingCredits === undefined) {
       await updateSchoolProfile(params.school.id, {
         smsCredits: Math.max(0, (params.school.smsCredits || 0) - creditsUsed),
+        smsLimit: Math.max(0, (params.school.smsLimit ?? 100) - creditsUsed),
       });
     }
   } catch (err) {
@@ -1117,6 +1156,9 @@ export async function sendSchoolSmsDispatch(params: {
     error: errorMsg,
     creditsUsed,
     limitReached,
+    arkeselDeactivated,
+    arkeselActive,
+    smsEnabled,
     remainingCredits,
     neededCredits,
     smsLimit,
@@ -3985,18 +4027,107 @@ export async function savePlatformGatewaySettings(payload: {
 export async function updateSchoolSmsQuota(
   schoolId: string,
   params: { smsLimit: number; smsCredits?: number }
-): Promise<{ smsLimit: number; smsCredits: number }> {
+): Promise<{ smsLimit: number; smsCredits: number; smsEnabled: boolean; smsArkeselActive: boolean }> {
   const res = await authenticatedFetch(`/api/admin/schools/${encodeURIComponent(schoolId)}/sms-quota`, {
     method: 'POST',
     body: JSON.stringify(params),
   });
-  const data = await parseJsonResponse(res) as { ok?: boolean; smsLimit?: number; smsCredits?: number; error?: string };
+  const data = await parseJsonResponse(res) as {
+    ok?: boolean;
+    smsLimit?: number;
+    smsCredits?: number;
+    smsEnabled?: boolean;
+    smsArkeselActive?: boolean;
+    error?: string;
+  };
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to update school SMS quota.');
   }
+  const lim = Number(data.smsLimit ?? params.smsLimit);
+  const cred = Number(data.smsCredits ?? params.smsCredits ?? 0);
   return {
-    smsLimit: Number(data.smsLimit ?? params.smsLimit),
-    smsCredits: Number(data.smsCredits ?? params.smsCredits ?? 0),
+    smsLimit: lim,
+    smsCredits: cred,
+    smsEnabled: data.smsEnabled ?? (lim > 0 && cred > 0),
+    smsArkeselActive: data.smsArkeselActive ?? (lim > 0 && cred > 0),
+  };
+}
+
+export async function listAdminSenderIdRequests(): Promise<AdminSenderIdRequest[]> {
+  const res = await authenticatedFetch('/api/admin/sender-id-requests');
+  const data = await parseJsonResponse(res) as {
+    ok?: boolean;
+    requests?: AdminSenderIdRequest[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to load Sender ID requests.');
+  }
+  return Array.isArray(data.requests) ? data.requests : [];
+}
+
+export async function fetchAdminSenderIdAuthDoc(schoolId: string): Promise<{
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+}> {
+  const res = await authenticatedFetch(
+    `/api/admin/sender-id-requests/${encodeURIComponent(schoolId)}/auth-doc`
+  );
+  const data = await parseJsonResponse(res) as {
+    ok?: boolean;
+    name?: string;
+    mimeType?: string;
+    size?: number;
+    dataUrl?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.dataUrl) {
+    throw new Error(data.error || 'Unable to load Letter of Authorization.');
+  }
+  return {
+    name: data.name || 'authorization-letter',
+    mimeType: data.mimeType || 'application/octet-stream',
+    size: Number(data.size || 0),
+    dataUrl: data.dataUrl,
+  };
+}
+
+export async function decideAdminSenderIdRequest(
+  schoolId: string,
+  params: { action: 'approve' | 'reject' | 'sync_arkesel'; reason?: string; senderId?: string }
+): Promise<{
+  ok: boolean;
+  status?: string;
+  senderId?: string;
+  message?: string;
+  senderSync?: SenderSyncResponse;
+}> {
+  const res = await authenticatedFetch(
+    `/api/admin/sender-id-requests/${encodeURIComponent(schoolId)}/decision`,
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+  const data = await parseJsonResponse(res) as {
+    ok?: boolean;
+    status?: string;
+    senderId?: string;
+    message?: string;
+    senderSync?: SenderSyncResponse;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update Sender ID decision.');
+  }
+  return {
+    ok: true,
+    status: data.status,
+    senderId: data.senderId,
+    message: data.message,
+    senderSync: data.senderSync,
   };
 }
 
@@ -4148,6 +4279,8 @@ export async function verifySmsTopUp(params: {
   creditRatePercent?: number;
   smsCredits?: number;
   smsLimit?: number;
+  smsEnabled?: boolean;
+  smsArkeselActive?: boolean;
   gatewayMessage?: string;
 }> {
   const res = await authenticatedFetch('/api/sms/topup/verify', {
@@ -4163,6 +4296,8 @@ export async function verifySmsTopUp(params: {
     creditRatePercent?: number;
     smsCredits?: number;
     smsLimit?: number;
+    smsEnabled?: boolean;
+    smsArkeselActive?: boolean;
     gatewayMessage?: string;
     error?: string;
   };
@@ -4178,6 +4313,8 @@ export async function verifySmsTopUp(params: {
     creditRatePercent: data.creditRatePercent,
     smsCredits: data.smsCredits,
     smsLimit: data.smsLimit,
+    smsEnabled: data.smsEnabled,
+    smsArkeselActive: data.smsArkeselActive,
     gatewayMessage: data.gatewayMessage,
   };
 }
