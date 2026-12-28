@@ -20,6 +20,7 @@ import type {
   TimetableSlot,
 } from '../../types/edugap';
 import {
+  downloadDepartmentWordTemplate,
   downloadTimetableTemplate,
   parseTimetableDocumentFile,
   revalidateDraftRows,
@@ -90,7 +91,8 @@ export const TimetableBulkImportModal: React.FC<TimetableBulkImportModalProps> =
   const [parseError, setParseError] = useState('');
   const [fileName, setFileName] = useState('');
   const [fileType, setFileType] = useState<'excel' | 'csv' | 'word' | null>(null);
-  const [detectedLayout, setDetectedLayout] = useState<'list' | 'grid' | 'mixed' | null>(null);
+  const [detectedLayout, setDetectedLayout] = useState<'list' | 'grid' | 'department_matrix' | 'mixed' | null>(null);
+  const [downloadingWord, setDownloadingWord] = useState(false);
   const [rows, setRows] = useState<ParsedTimetableDraftRow[]>([]);
 
   const activeFallbackClass = useMemo(
@@ -318,12 +320,45 @@ export const TimetableBulkImportModal: React.FC<TimetableBulkImportModalProps> =
             </Select>
           </div>
 
-          <div className="md:col-span-3 flex items-end">
+          <div className="md:col-span-3 flex items-end gap-1.5">
             <Button
               type="button"
               size="sm"
               variant="outline"
-              className="w-full h-8 text-xs"
+              className="flex-1 h-8 text-xs px-2"
+              disabled={downloadingWord}
+              title="Download editable Word (.docx) departmental sheet template"
+              onClick={async () => {
+                setDownloadingWord(true);
+                try {
+                  const deptIdSet = new Set(deptClasses.map((c) => c.id));
+                  await downloadDepartmentWordTemplate({
+                    schoolName: school.name,
+                    schoolCode: school.schoolCode,
+                    departmentName,
+                    deptClasses,
+                    subjects,
+                    existingSlots: existingConflictSlots.filter((s) => deptIdSet.has(s.classId)),
+                    periods,
+                  });
+                } finally {
+                  setDownloadingWord(false);
+                }
+              }}
+            >
+              {downloadingWord ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              ) : (
+                <FileText className="h-3.5 w-3.5 shrink-0" />
+              )}
+              Word
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="flex-1 h-8 text-xs px-2"
+              title="Download Excel (.xlsx) template"
               onClick={() =>
                 downloadTimetableTemplate({
                   schoolCode: school.schoolCode,
@@ -335,7 +370,7 @@ export const TimetableBulkImportModal: React.FC<TimetableBulkImportModalProps> =
                 })
               }
             >
-              <Download className="h-3.5 w-3.5" /> Download Template
+              <Download className="h-3.5 w-3.5 shrink-0" /> Excel
             </Button>
           </div>
         </div>
@@ -387,6 +422,10 @@ export const TimetableBulkImportModal: React.FC<TimetableBulkImportModalProps> =
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-4 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   <span className="inline-flex items-center gap-1">
+                    <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                    Departmental Word sheet (DAYS · FORM/BASIC · Periods)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
                     <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
                     List format (Day, Time, Subject, Teacher)
                   </span>
@@ -422,7 +461,15 @@ export const TimetableBulkImportModal: React.FC<TimetableBulkImportModalProps> =
                 </span>
                 {detectedLayout && (
                   <span className="text-[11px] text-slate-500">
-                    ({detectedLayout === 'grid' ? 'Weekly Grid detected' : detectedLayout === 'mixed' ? 'Mixed tables detected' : 'List format detected'})
+                    (
+                    {detectedLayout === 'department_matrix'
+                      ? 'Departmental Sheet detected'
+                      : detectedLayout === 'grid'
+                      ? 'Weekly Grid detected'
+                      : detectedLayout === 'mixed'
+                      ? 'Mixed tables detected'
+                      : 'List format detected'}
+                    )
                   </span>
                 )}
               </div>

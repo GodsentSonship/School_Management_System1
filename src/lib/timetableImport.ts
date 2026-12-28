@@ -42,7 +42,7 @@ export interface ParsedTimetableDraftRow {
 export interface ParsedTimetableDocumentResult {
   fileName: string;
   fileType: 'excel' | 'csv' | 'word';
-  detectedLayout: 'list' | 'grid' | 'mixed';
+  detectedLayout: 'list' | 'grid' | 'department_matrix' | 'mixed';
   rows: ParsedTimetableDraftRow[];
   notes: string[];
 }
@@ -67,7 +67,13 @@ const WEEKDAY_MAP: Record<string, string> = {
 };
 
 const NON_LESSON_KEYWORDS =
-  /^(break|short break|long break|first break|second break|lunch|lunch break|recess|assembly|worship|devotion|closing|dismissal|free|free period|none|nil|n\/a|-+|—+|_+|\.+)$/i;
+  /^(break|short break|long break|first break|second break|lunch|lunch break|recess|morning\s*assembly|assembly|worship|devotion|classes|plc|p\s*l\s*c|closing|dismissal|free|free period|none|nil|n\/a|-+|—+|_+|\.+|b\s*r\s*e\s*a\s*k|c\s*l\s*a\s*s\s*s\s*e\s*s|m\s*o\s*r\s*n\s*i\s*n\s*g\s*a\s*s\s*s\s*e\s*m\s*b\s*l\s*y)$/i;
+
+function isVerticalNonLessonWord(raw: string): boolean {
+  const collapsed = cleanText(raw).replace(/\s+/g, '').toLowerCase();
+  if (!collapsed) return true;
+  return /^(break|morningassembly|assembly|classes|plc|worship|devotion|lunch|recess|closing)$/.test(collapsed);
+}
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -154,13 +160,22 @@ export function parseSingleTime(raw: string): string {
 
 export function parseTimeRange(raw: string): { startTime: string; endTime: string } | null {
   const s = cleanText(raw)
+    .replace(/\n/g, '-')
     .replace(/[–—~]|(?:\bto\b)/gi, '-')
     .replace(/\s*-\s*/g, '-');
-  const m = s.match(/(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*-\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)/i);
+  let m = s.match(/(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\s*-\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)/i);
+  if (!m) {
+    // Handle header cells like "7:20AM 8:20AM" with no hyphen
+    m = s.match(/(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm))\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm))/i);
+  }
   if (!m) return null;
   let start = parseSingleTime(m[1]);
   let end = parseSingleTime(m[2]);
   if (!start || !end) return null;
+  // Handle common Ghanaian timetable typo "11:00AM - 12:00AM" meaning 12:00 noon
+  if (start >= '07:00' && start < '12:00' && end === '00:00') {
+    end = '12:00';
+  }
   // Handle "12:15 - 1:00" where end becomes 13:00
   if (start >= end) {
     const endH = Number(end.slice(0, 2));
@@ -252,6 +267,31 @@ export function matchClassAndArm(
   }
 
   if (!matched) {
+    // Handle compact departmental row numbers like "1", "2", "3" or "4", "5", "6"
+    const numOnly = clsInput.match(/^(?:form|basic|class|grade|level|year|b|p|f|jhs|kg)?\s*(\d{1,2})$/i);
+    if (numOnly) {
+      const targetNum = numOnly[1];
+      // Match class name ending in or containing that exact number (e.g., "4" -> "Basic 4", "1" -> "JHS 1" or "Basic 1")
+      matched = deptClasses.find((c) => {
+        const cn = normalizeLookup(c.name);
+        return cn.endsWith(` ${targetNum}`) || cn === targetNum || new RegExp(`\\b${targetNum}\\b`).test(cn);
+      });
+      // Fallback for JHS where "1","2","3" maps to "Basic 7","Basic 8","Basic 9"
+      if (!matched && Number(targetNum) >= 1 && Number(targetNum) <= 3) {
+        const mappedBasic = String(Number(targetNum) + 6);
+        matched = deptClasses.find((c) => new RegExp(`\\bbasic\\s*${mappedBasic}\\b`).test(normalizeLookup(c.name)));
+      }
+      // Fallback by positional index within sorted deptClasses (e.g., 1->0, 2->1, 3->2)
+      if (!matched) {
+        const idx = Number(targetNum) - 1;
+        if (deptClasses.length > 0 && idx >= 0 && idx < deptClasses.length) {
+          matched = deptClasses[idx];
+        }
+      }
+    }
+  }
+
+  if (!matched) {
     return { classId: '', arm: resolvedArm || 'A' };
   }
 
@@ -295,20 +335,23 @@ export function matchSubject(
   // 2. Common subject aliases
   const aliasPairs: Array<[RegExp, string[]]> = [
     [/^(maths?|mathematics)$/, ['mathematics', 'maths']],
-    [/^(eng|english|english lang|english language)$/, ['english language', 'english']],
+    [/^(eng|english|english lang|english language|learning english|difference learning english|differentiated learning english)$/, ['english language', 'english']],
     [/^(sci|science|int sci|integrated science)$/, ['integrated science', 'science']],
     [/^(soc|social|social studies)$/, ['social studies']],
-    [/^(gh\s*lang|ghanaian|ghanaian lang|ghanaian language|twi|ga|ewe|fante|dagbani)$/, ['ghanaian language']],
+    [/^(gh\s*lang|ghanaian|ghanaian lang|ghanaian language|twi|ga|ewe|fante|mfantse|dagbani|nzema|akuapem|asante)$/, ['ghanaian language', 'fante', 'twi', 'ga', 'ewe']],
     [/^(rme|r m e|religious|religious and moral|religious moral education)$/, ['religious and moral education', 'rme']],
     [/^(ict|computing|computer|it)$/, ['computing', 'ict', 'information']],
-    [/^(ca|creative|creative arts|creative arts and design|cad)$/, ['creative arts']],
+    [/^(ca|creative|creative arts|creative arts and design|cad|c a d)$/, ['creative arts', 'cad']],
     [/^(owop|o w o p|our world|our world our people)$/, ['our world our people', 'owop']],
-    [/^(pe|p e|physical education|sports)$/, ['physical education']],
-    [/^(career|career tech|career technology|bdt)$/, ['career technology', 'bdt']],
+    [/^(pe|p e|physical education|physical education p e|sports)$/, ['physical education', 'p e']],
+    [/^(c\s*tech|career|career tech|career technology|bdt)$/, ['career technology', 'c tech', 'bdt']],
     [/^(fr|french)$/, ['french']],
     [/^(lit|literature)$/, ['literature']],
     [/^(hist|history)$/, ['history']],
     [/^(geo|geography)$/, ['geography']],
+    [/^(lib|library)$/, ['library']],
+    [/^(shep|shep activities)$/, ['shep']],
+    [/^(sba|s b a)$/, ['sba']],
   ];
 
   for (const [pattern, targets] of aliasPairs) {
@@ -466,10 +509,26 @@ interface RawExtractedEntry {
   rawRoom: string;
 }
 
-function findHeaderRowIndex(rows: string[][]): { idx: number; kind: 'list' | 'grid_days_top' | 'grid_days_left' } | null {
+function findHeaderRowIndex(
+  rows: string[][]
+): { idx: number; kind: 'list' | 'department_matrix' | 'grid_days_top' | 'grid_days_left'; levelCol?: number } | null {
   const maxScan = Math.min(12, rows.length);
 
-  // Check List Layout first
+  // 1. Check Departmental Matrix Layout (DAYS | Morning Assembly? | FORM/BASIC | Period time columns...)
+  // Matches the Ghanaian school timetable format (JHS / Upper Primary / Lower Primary)
+  for (let r = 0; r < maxScan; r++) {
+    const cells = rows[r].map((c) => normalizeLookup(c));
+    const hasDayCol = cells.some((c) => c === 'day' || c === 'days' || c === 'weekday');
+    const levelCol = cells.findIndex((c) =>
+      ['form', 'basic', 'class', 'level', 'year', 'stage', 'grade', 'kg', 'nursery'].includes(c)
+    );
+    const timeRangeHits = rows[r].filter((c) => Boolean(parseTimeRange(c))).length;
+    if (hasDayCol && levelCol >= 0 && timeRangeHits >= 3) {
+      return { idx: r, kind: 'department_matrix', levelCol };
+    }
+  }
+
+  // 2. Check List Layout
   for (let r = 0; r < maxScan; r++) {
     const cells = rows[r].map((c) => normalizeLookup(c));
     const hasDay = cells.some((c) => c === 'day' || c === 'weekday' || c === 'day of week');
@@ -482,7 +541,7 @@ function findHeaderRowIndex(rows: string[][]): { idx: number; kind: 'list' | 'gr
     }
   }
 
-  // Check Matrix Grid: days across top header row
+  // 3. Check Matrix Grid: days across top header row
   for (let r = 0; r < maxScan; r++) {
     const dayHits = rows[r].filter((c) => Boolean(normalizeWeekday(c))).length;
     if (dayHits >= 3) {
@@ -490,13 +549,12 @@ function findHeaderRowIndex(rows: string[][]): { idx: number; kind: 'list' | 'gr
     }
   }
 
-  // Check Matrix Grid: days down first column
+  // 4. Check Matrix Grid: days down first column
   let leftDayHits = 0;
   for (let r = 0; r < Math.min(10, rows.length); r++) {
     if (normalizeWeekday(rows[r][0] || '')) leftDayHits += 1;
   }
   if (leftDayHits >= 3) {
-    // Header row is the row right above the first day row (or row 0)
     const firstDayIdx = rows.findIndex((row) => Boolean(normalizeWeekday(row[0] || '')));
     return { idx: Math.max(0, firstDayIdx - 1), kind: 'grid_days_left' };
   }
@@ -510,7 +568,7 @@ function extractEntriesFromTable(
   hintClass: string,
   hintArm: string,
   periods: TimetablePeriodTemplate[]
-): { entries: RawExtractedEntry[]; layout: 'list' | 'grid' | null } {
+): { entries: RawExtractedEntry[]; layout: 'list' | 'grid' | 'department_matrix' | null } {
   const nonEmptyRows = rows.filter((r) => r.some((cell) => cleanText(cell).length > 0));
   if (nonEmptyRows.length < 2) return { entries: [], layout: null };
 
@@ -518,6 +576,81 @@ function extractEntriesFromTable(
   if (!headerInfo) return { entries: [], layout: null };
 
   const entries: RawExtractedEntry[] = [];
+
+  if (headerInfo.kind === 'department_matrix' && typeof headerInfo.levelCol === 'number') {
+    const hdr = nonEmptyRows[headerInfo.idx];
+    const dayCol = Math.max(
+      0,
+      hdr.findIndex((c) => ['day', 'days', 'weekday'].includes(normalizeLookup(c)))
+    );
+    const levelCol = headerInfo.levelCol;
+    const periodCols: Array<{ col: number; startTime: string; endTime: string; label: string }> = [];
+
+    // Identify columns that have valid time ranges and aren't vertical Assembly/Break/Classes columns
+    for (let c = 0; c < hdr.length; c++) {
+      if (c === dayCol || c === levelCol) continue;
+      const rawHdr = cleanText(hdr[c] || '');
+      const range = parseTimeRange(rawHdr);
+      if (!range) continue;
+
+      // Sample cells below to skip full-height BREAK / MORNING ASSEMBLY columns
+      let nonEmptySample = 0;
+      let nonLessonSample = 0;
+      for (let r = headerInfo.idx + 1; r < nonEmptyRows.length; r++) {
+        const txt = cleanText(nonEmptyRows[r][c] || '');
+        if (!txt) continue;
+        nonEmptySample += 1;
+        if (isVerticalNonLessonWord(txt) || NON_LESSON_KEYWORDS.test(txt)) {
+          nonLessonSample += 1;
+        }
+      }
+      if (nonEmptySample > 0 && nonLessonSample === nonEmptySample) continue;
+
+      periodCols.push({
+        col: c,
+        startTime: range.startTime,
+        endTime: range.endTime,
+        label: `${range.startTime}-${range.endTime}`,
+      });
+    }
+
+    let currentDay = '';
+    for (let r = headerInfo.idx + 1; r < nonEmptyRows.length; r++) {
+      const row = nonEmptyRows[r];
+      const maybeDay = normalizeWeekday(row[dayCol] || '');
+      if (maybeDay) currentDay = maybeDay;
+      if (!currentDay) continue;
+
+      const rawLevel = cleanText(row[levelCol] || '');
+      if (!rawLevel) continue;
+
+      for (const pc of periodCols) {
+        const cellText = cleanMultiline(row[pc.col] || '');
+        if (!cellText) continue;
+        const singleCheck = cleanText(cellText);
+        if (NON_LESSON_KEYWORDS.test(singleCheck) || isVerticalNonLessonWord(singleCheck)) {
+          continue;
+        }
+        const parsed = parseCellContent(cellText);
+        if (!parsed.subject || NON_LESSON_KEYWORDS.test(parsed.subject) || isVerticalNonLessonWord(parsed.subject)) {
+          continue;
+        }
+
+        entries.push({
+          sourceLabel: `${sourceLabel} · ${currentDay.slice(0, 3)} ${rawLevel} ${pc.label}`,
+          rawClass: rawLevel,
+          rawArm: hintArm,
+          rawDay: currentDay,
+          rawStartTime: pc.startTime,
+          rawEndTime: pc.endTime,
+          rawSubject: parsed.subject,
+          rawTeacher: parsed.teacher,
+          rawRoom: parsed.room,
+        });
+      }
+    }
+    return { entries, layout: 'department_matrix' };
+  }
 
   if (headerInfo.kind === 'list') {
     const hdr = nonEmptyRows[headerInfo.idx].map((c) => normalizeLookup(c));
@@ -734,6 +867,23 @@ function extractDocxCellText(tcEl: Element): string {
   return paragraphs.join('\n').trim();
 }
 
+function findChildByLocalName(el: Element, localName: string): Element | null {
+  for (let i = 0; i < el.children.length; i += 1) {
+    if (el.children[i].localName === localName) return el.children[i];
+  }
+  return null;
+}
+
+function getWordAttr(el: Element | null, attrName: string): string | null {
+  if (!el) return null;
+  return el.getAttribute(`w:${attrName}`) ?? el.getAttribute(attrName);
+}
+
+/**
+ * Extracts Word (.docx) tables into true 2D matrices, expanding both horizontal merges
+ * (`w:gridSpan`) and vertical merges (`w:vMerge` restart/continue) so departmental sheets
+ * with merged DAYS, MORNING ASSEMBLY, BREAK, and Form/Basic subject blocks align accurately.
+ */
 function extractDocxTables(xmlDoc: Document): Array<{ heading: string; rows: string[][] }> {
   const bodyNodes = xmlDoc.getElementsByTagName('*');
   let bodyEl: Element | null = null;
@@ -752,24 +902,68 @@ function extractDocxTables(xmlDoc: Document): Array<{ heading: string; rows: str
     const child = bodyEl.children[i];
     if (child.localName === 'p') {
       const txt = cleanText(getParagraphText(child));
-      if (txt && txt.length <= 80) {
+      if (txt && txt.length <= 100) {
         lastHeading = txt;
       }
     } else if (child.localName === 'tbl') {
-      const rows: string[][] = [];
+      const matrix: string[][] = [];
+      // Track active vMerge text per expanded column index
+      const activeVMergeText = new Map<number, string>();
+
       for (let r = 0; r < child.children.length; r += 1) {
         const tr = child.children[r];
         if (tr.localName !== 'tr') continue;
-        const cells: string[] = [];
+        const expandedRow: string[] = [];
+        let colCursor = 0;
+
         for (let c = 0; c < tr.children.length; c += 1) {
           const tc = tr.children[c];
           if (tc.localName !== 'tc') continue;
-          cells.push(extractDocxCellText(tc));
+
+          const tcPr = findChildByLocalName(tc, 'tcPr');
+          const gridSpanEl = tcPr ? findChildByLocalName(tcPr, 'gridSpan') : null;
+          const spanRaw = Number(getWordAttr(gridSpanEl, 'val') || '1');
+          const gridSpan = Number.isFinite(spanRaw) && spanRaw >= 1 ? Math.min(spanRaw, 20) : 1;
+
+          const vMergeEl = tcPr ? findChildByLocalName(tcPr, 'vMerge') : null;
+          const vMergeVal = vMergeEl ? getWordAttr(vMergeEl, 'val') : null;
+          const isVMergeContinue = Boolean(vMergeEl) && vMergeVal !== 'restart';
+          const isVMergeRestart = Boolean(vMergeEl) && vMergeVal === 'restart';
+
+          const rawText = extractDocxCellText(tc);
+          let resolvedText = rawText;
+
+          if (isVMergeContinue) {
+            resolvedText = activeVMergeText.get(colCursor) ?? rawText;
+          } else if (isVMergeRestart) {
+            for (let s = 0; s < gridSpan; s += 1) {
+              activeVMergeText.set(colCursor + s, rawText);
+            }
+          } else {
+            for (let s = 0; s < gridSpan; s += 1) {
+              activeVMergeText.delete(colCursor + s);
+            }
+          }
+
+          for (let s = 0; s < gridSpan; s += 1) {
+            expandedRow[colCursor + s] = resolvedText;
+          }
+          colCursor += gridSpan;
         }
-        if (cells.length > 0) rows.push(cells);
+
+        if (expandedRow.some((cell) => cleanText(cell).length > 0)) {
+          matrix.push(expandedRow);
+        }
       }
-      if (rows.length > 0) {
-        tables.push({ heading: lastHeading, rows });
+
+      if (matrix.length > 0) {
+        const maxCols = matrix.reduce((m, row) => Math.max(m, row.length), 0);
+        const normalized = matrix.map((row) => {
+          const out = [...row];
+          while (out.length < maxCols) out.push('');
+          return out;
+        });
+        tables.push({ heading: lastHeading, rows: normalized });
       }
     }
   }
@@ -924,7 +1118,7 @@ export async function parseTimetableDocumentFile(params: {
   const fallbackClass = deptClasses.find((c) => c.id === fallbackClassId);
   const rawEntries: RawExtractedEntry[] = [];
   const notes: string[] = [];
-  const seenLayouts = new Set<'list' | 'grid'>();
+  const seenLayouts = new Set<'list' | 'grid' | 'department_matrix'>();
 
   if (ext === 'docx') {
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
@@ -1054,8 +1248,14 @@ export async function parseTimetableDocumentFile(params: {
     canEditAllDepartments
   );
 
-  const detectedLayout: 'list' | 'grid' | 'mixed' =
-    seenLayouts.size > 1 ? 'mixed' : seenLayouts.has('grid') ? 'grid' : 'list';
+  const detectedLayout: 'list' | 'grid' | 'department_matrix' | 'mixed' =
+    seenLayouts.size > 1
+      ? 'mixed'
+      : seenLayouts.has('department_matrix')
+        ? 'department_matrix'
+        : seenLayouts.has('grid')
+          ? 'grid'
+          : 'list';
 
   return {
     fileName: file.name,
@@ -1161,4 +1361,356 @@ export function downloadTimetableTemplate(params: {
   const safeCode = (schoolCode || 'EDUGAP').replace(/[^a-zA-Z0-9_-]/g, '');
   const safeDept = departmentName.replace(/\s+/g, '_');
   XLSX.writeFile(wb, `${safeCode}_${safeDept}_Timetable_Template.xlsx`);
+}
+
+function escapeXml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function formatTime12h(hhmm: string): string {
+  const [hStr, mStr] = String(hhmm || '08:00').split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')}${suffix}`;
+}
+
+function getLevelRowMeta(deptName: string, cls: ClassRoom | undefined, idx: number): {
+  headerLabel: string;
+  badgeText: string;
+  fillHex: string;
+  textHex: string;
+} {
+  const isJhs = /junior|jhs/i.test(deptName);
+  const headerLabel = isJhs ? 'FORM' : 'BASIC';
+  const numMatch = cls?.name.match(/(\d+)/);
+  const badgeText = numMatch ? (isJhs && Number(numMatch[1]) >= 7 ? String(Number(numMatch[1]) - 6) : numMatch[1]) : cls?.name || String(idx + 1);
+  const palette = [
+    { fillHex: 'E60000', textHex: 'CC0000' }, // Red (Form/Basic 1 or 4)
+    { fillHex: '0070C0', textHex: '0070C0' }, // Blue (Form/Basic 2 or 5)
+    { fillHex: '7030A0', textHex: '7030A0' }, // Purple (Form/Basic 3 or 6)
+    { fillHex: '008055', textHex: '008055' }, // Green
+    { fillHex: 'D97706', textHex: 'B45309' }, // Amber
+  ];
+  const color = palette[idx % palette.length];
+  return { headerLabel, badgeText, ...color };
+}
+
+/**
+ * Generates an editable landscape Microsoft Word (.docx) departmental timetable template
+ * matching the exact layout of the school's departmental sheet (DAYS | MORNING ASSEMBLY |
+ * FORM/BASIC | Periods | BREAK | Closing CLASSES/PLC). Pre-fills existing scheduled lessons
+ * so Departmental Heads can edit directly in Word and upload right back.
+ */
+export async function downloadDepartmentWordTemplate(params: {
+  schoolName: string;
+  schoolCode: string;
+  departmentName: string;
+  deptClasses: ClassRoom[];
+  subjects: Subject[];
+  existingSlots: TimetableSlot[];
+  periods: TimetablePeriodTemplate[];
+}): Promise<void> {
+  const { schoolName, schoolCode, departmentName, deptClasses, subjects, existingSlots, periods } = params;
+  const activeClasses =
+    deptClasses.length > 0
+      ? deptClasses
+      : [
+          { id: 'c1', name: /junior|jhs/i.test(departmentName) ? 'JHS 1' : /upper/i.test(departmentName) ? 'Basic 4' : 'Basic 1' } as ClassRoom,
+          { id: 'c2', name: /junior|jhs/i.test(departmentName) ? 'JHS 2' : /upper/i.test(departmentName) ? 'Basic 5' : 'Basic 2' } as ClassRoom,
+          { id: 'c3', name: /junior|jhs/i.test(departmentName) ? 'JHS 3' : /upper/i.test(departmentName) ? 'Basic 6' : 'Basic 3' } as ClassRoom,
+        ];
+  const subjectById = new Map(subjects.map((s) => [s.id, s]));
+  const isJhs = /junior|jhs/i.test(departmentName);
+  const levelHeaderLabel = isJhs ? 'FORM' : 'BASIC';
+  const days: Array<{ key: string; short: string }> = [
+    { key: 'Monday', short: 'MON' },
+    { key: 'Tuesday', short: 'TUES' },
+    { key: 'Wednesday', short: 'WED' },
+    { key: 'Thursday', short: 'THURS' },
+    { key: 'Friday', short: 'FRI' },
+  ];
+
+  const sortedPeriods = [...periods].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const lessonPeriods = sortedPeriods.filter((p) => !p.isBreak);
+  const firstLessonId = lessonPeriods[0]?.id;
+
+  // Build Word cell XML helper
+  const makeCell = (opts: {
+    lines: string[];
+    widthTwips: number;
+    fill?: string;
+    color?: string;
+    bold?: boolean;
+    sizeHalfPt?: number;
+    vMerge?: 'restart' | 'continue';
+    verticalText?: boolean;
+    align?: 'center' | 'left';
+  }) => {
+    const tcPr: string[] = [`<w:tcW w:w="${opts.widthTwips}" w:type="dxa"/>`];
+    if (opts.vMerge === 'restart') tcPr.push('<w:vMerge w:val="restart"/>');
+    else if (opts.vMerge === 'continue') tcPr.push('<w:vMerge/>');
+    if (opts.fill) tcPr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${opts.fill}"/>`);
+    if (opts.verticalText) tcPr.push('<w:textDirection w:val="btLr"/>');
+    tcPr.push('<w:vAlign w:val="center"/>');
+    const align = opts.align || 'center';
+    const sz = opts.sizeHalfPt ?? 17;
+    const col = opts.color || '111827';
+    const bTag = opts.bold ? '<w:b/><w:bCs/>' : '';
+    const rPr = `<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${bTag}<w:color w:val="${col}"/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr>`;
+    const paras = (opts.lines.length > 0 ? opts.lines : ['']).map(
+      (line) =>
+        `<w:p><w:pPr><w:spacing w:before="10" w:after="10"/><w:jc w:val="${align}"/></w:pPr><w:r>${rPr}<w:t xml:space="preserve">${escapeXml(
+          line
+        )}</w:t></w:r></w:p>`
+    );
+    return `<w:tc><w:tcPr>${tcPr.join('')}</w:tcPr>${paras.join('')}</w:tc>`;
+  };
+
+  // Column widths in twips (Landscape A4 usable ~15300 twips)
+  const dayW = 860;
+  const assemblyW = 680;
+  const levelW = 720;
+  const closingW = 700;
+  const remainingW = 15300 - (dayW + assemblyW + levelW + closingW);
+  const breakCount = sortedPeriods.filter((p) => p.isBreak).length;
+  const lessonCount = Math.max(1, sortedPeriods.length - breakCount);
+  const breakW = 620;
+  const lessonW = Math.max(1100, Math.floor((remainingW - breakCount * breakW) / lessonCount));
+
+  // Header Row
+  const headerCells: string[] = [
+    makeCell({ lines: ['DAYS'], widthTwips: dayW, bold: true, sizeHalfPt: 16 }),
+    makeCell({ lines: ['7:00AM', '7:20AM'], widthTwips: assemblyW, bold: true, sizeHalfPt: 13 }),
+    makeCell({ lines: [levelHeaderLabel], widthTwips: levelW, bold: true, sizeHalfPt: 15 }),
+    ...sortedPeriods.map((p) =>
+      makeCell({
+        lines: [formatTime12h(p.startTime), formatTime12h(p.endTime)],
+        widthTwips: p.isBreak ? breakW : lessonW,
+        bold: true,
+        sizeHalfPt: p.isBreak ? 12 : 14,
+      })
+    ),
+    makeCell({ lines: ['CLOSING', 'PLC'], widthTwips: closingW, bold: true, sizeHalfPt: 12 }),
+  ];
+
+  const rowsXml: string[] = [`<w:tr><w:trPr><w:tblHeader/><w:trHeight w:val="520"/></w:trPr>${headerCells.join('')}</w:tr>`];
+
+  let totalRowIndex = 0;
+  const lastDayIdx = days.length - 1;
+  days.forEach((day, dIdx) => {
+    activeClasses.forEach((cls, cIdx) => {
+      const levelMeta = getLevelRowMeta(departmentName, cls, cIdx);
+      const isFirstDayRow = cIdx === 0;
+      const isVeryFirstRow = totalRowIndex === 0;
+
+      const cells: string[] = [];
+      // 1. DAYS column (vMerge per day)
+      cells.push(
+        makeCell({
+          lines: isFirstDayRow ? [day.short] : [''],
+          widthTwips: dayW,
+          bold: true,
+          sizeHalfPt: 16,
+          vMerge: isFirstDayRow ? 'restart' : 'continue',
+        })
+      );
+      // 2. MORNING ASSEMBLY column (single green vertical block across whole week)
+      cells.push(
+        makeCell({
+          lines: isVeryFirstRow ? ['MORNING ASSEMBLY'] : [''],
+          widthTwips: assemblyW,
+          fill: '00B050',
+          color: '111827',
+          bold: true,
+          sizeHalfPt: 18,
+          vMerge: isVeryFirstRow ? 'restart' : 'continue',
+          verticalText: true,
+        })
+      );
+      // 3. FORM / BASIC badge column (Red / Blue / Purple)
+      cells.push(
+        makeCell({
+          lines: [levelMeta.badgeText],
+          widthTwips: levelW,
+          fill: levelMeta.fillHex,
+          color: 'FFFFFF',
+          bold: true,
+          sizeHalfPt: 20,
+        })
+      );
+
+      // 4. Period columns
+      sortedPeriods.forEach((p) => {
+        if (p.isBreak) {
+          cells.push(
+            makeCell({
+              lines: isVeryFirstRow ? ['BREAK'] : [''],
+              widthTwips: breakW,
+              fill: '00B050',
+              color: '111827',
+              bold: true,
+              sizeHalfPt: 18,
+              vMerge: isVeryFirstRow ? 'restart' : 'continue',
+              verticalText: true,
+            })
+          );
+          return;
+        }
+        const slot = existingSlots.find(
+          (s) =>
+            s.classId === cls.id &&
+            s.day === day.key &&
+            s.startTime === p.startTime &&
+            s.endTime === p.endTime
+        );
+        const subName = slot ? (subjectById.get(slot.subjectId)?.name || '').toUpperCase() : '';
+        const isWedClasses = !slot && day.key === 'Wednesday' && p.id === firstLessonId;
+        const isFriWorship = !slot && day.key === 'Friday' && p.id === firstLessonId;
+
+        if (isWedClasses) {
+          cells.push(
+            makeCell({
+              lines: isFirstDayRow ? ['CLASSES'] : [''],
+              widthTwips: lessonW,
+              fill: 'FFFF00',
+              color: '111827',
+              bold: true,
+              sizeHalfPt: 17,
+              vMerge: isFirstDayRow ? 'restart' : 'continue',
+            })
+          );
+        } else if (isFriWorship) {
+          cells.push(
+            makeCell({
+              lines: isFirstDayRow ? ['WORSHIP'] : [''],
+              widthTwips: lessonW,
+              color: '111827',
+              bold: true,
+              sizeHalfPt: 17,
+              vMerge: isFirstDayRow ? 'restart' : 'continue',
+            })
+          );
+        } else {
+          cells.push(
+            makeCell({
+              lines: [subName],
+              widthTwips: lessonW,
+              color: levelMeta.textHex,
+              bold: true,
+              sizeHalfPt: 15,
+            })
+          );
+        }
+      });
+
+      // 5. Right-hand closing CLASSES / PLC column
+      const isWed = day.key === 'Wednesday';
+      cells.push(
+        makeCell({
+          lines: isFirstDayRow ? [isWed ? 'PLC' : 'CLASSES'] : [''],
+          widthTwips: closingW,
+          fill: isWed ? 'FFFF00' : '00B050',
+          color: '111827',
+          bold: true,
+          sizeHalfPt: 16,
+          vMerge: isFirstDayRow ? 'restart' : 'continue',
+          verticalText: true,
+        })
+      );
+
+      rowsXml.push(
+        `<w:tr><w:trPr><w:trHeight w:val="${isJhs ? 460 : 480}"/><w:cantSplit/></w:trPr>${cells.join('')}</w:tr>`
+      );
+      totalRowIndex += 1;
+    });
+    if (dIdx === lastDayIdx) {
+      // noop placeholder for symmetry
+    }
+  });
+
+  const gridColsXml = [
+    dayW,
+    assemblyW,
+    levelW,
+    ...sortedPeriods.map((p) => (p.isBreak ? breakW : lessonW)),
+    closingW,
+  ]
+    .map((w) => `<w:gridCol w:w="${w}"/>`)
+    .join('');
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="40"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t>${escapeXml(
+      (schoolName || 'SCHOOL NAME').toUpperCase()
+    )}</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="120"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${escapeXml(
+      `ACADEMIC YEAR TIME TABLE (${departmentName.toUpperCase()})`
+    )}</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="15300" w:type="dxa"/>
+        <w:jc w:val="center"/>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="8" w:space="0" w:color="111827"/>
+          <w:left w:val="single" w:sz="8" w:space="0" w:color="111827"/>
+          <w:bottom w:val="single" w:sz="8" w:space="0" w:color="111827"/>
+          <w:right w:val="single" w:sz="8" w:space="0" w:color="111827"/>
+          <w:insideH w:val="single" w:sz="6" w:space="0" w:color="111827"/>
+          <w:insideV w:val="single" w:sz="6" w:space="0" w:color="111827"/>
+        </w:tblBorders>
+        <w:tblLayout w:type="fixed"/>
+      </w:tblPr>
+      <w:tblGrid>${gridColsXml}</w:tblGrid>
+      ${rowsXml.join('')}
+    </w:tbl>
+    <w:p><w:pPr><w:spacing w:before="100"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="4B5563"/><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr><w:t>${escapeXml(
+      `Tip: Edit the subjects in each row above (for Upper/Lower Primary, you may merge rows 1–3 for shared subjects) and save as .docx. Upload back into EDUGAP under ${departmentName} → Import Excel / Word.`
+    )}</w:t></w:r></w:p>
+    <w:sectPr>
+      <w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>
+      <w:pgMar w:top="520" w:right="680" w:bottom="520" w:left="680" w:header="200" w:footer="200" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`;
+
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', contentTypesXml);
+  zip.file('_rels/.rels', relsXml);
+  zip.file('word/document.xml', documentXml);
+
+  const blob = await zip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeCode = (schoolCode || 'EDUGAP').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeDept = departmentName.replace(/[^a-zA-Z0-9]+/g, '_');
+  a.href = url;
+  a.download = `${safeCode}_${safeDept}_Timetable_Template.docx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }

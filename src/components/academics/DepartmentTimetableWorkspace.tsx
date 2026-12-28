@@ -9,6 +9,7 @@ import {
   Columns3,
   Edit3,
   FileSpreadsheet,
+  FileText,
   LayoutGrid,
   List,
   Loader2,
@@ -52,7 +53,9 @@ import {
   saveDepartmentTimetableSlot,
 } from '../../services/edugapService';
 import { exportToExcel } from '../../lib/utils';
+import { downloadDepartmentWordTemplate } from '../../lib/timetableImport';
 import { Button, Card, Input, Select } from '../ui/Primitives';
+import { DepartmentTimetableSheet } from './DepartmentTimetableSheet';
 import { TimetableBulkImportModal } from './TimetableBulkImportModal';
 
 interface DepartmentTimetableWorkspaceProps {
@@ -75,7 +78,7 @@ interface DepartmentTimetableWorkspaceProps {
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const ALL_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-type ViewMode = 'class_grid' | 'teacher_grid' | 'day_master' | 'list';
+type ViewMode = 'dept_sheet' | 'class_grid' | 'teacher_grid' | 'day_master' | 'list';
 type ColorMode = 'both' | 'subject' | 'teacher';
 
 function timeMatchesPeriod(
@@ -137,8 +140,9 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [selectedMasterDay, setSelectedMasterDay] = useState<string>('Monday');
   const [showSaturday, setShowSaturday] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('class_grid');
+  const [viewMode, setViewMode] = useState<ViewMode>('dept_sheet');
   const [colorMode, setColorMode] = useState<ColorMode>('both');
+  const [downloadingWord, setDownloadingWord] = useState(false);
 
   // Quick-Paint brush state
   const [paintSubjectId, setPaintSubjectId] = useState<string>('');
@@ -475,6 +479,34 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
       });
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleDownloadWordTemplate = async () => {
+    if (!activeDepartment) return;
+    setDownloadingWord(true);
+    setFeedback(null);
+    try {
+      await downloadDepartmentWordTemplate({
+        schoolName: school.name,
+        schoolCode: school.schoolCode,
+        departmentName: activeDepartment.name,
+        deptClasses,
+        subjects: canEditAllDepartments && deptSubjects.length === 0 ? subjects : deptSubjects,
+        existingSlots: deptSlots,
+        periods: periodTemplates,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Downloaded editable Word (.docx) template for ${activeDepartment.name}. Edit in Microsoft Word and upload back via Import Excel / Word.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to generate Word template.',
+      });
+    } finally {
+      setDownloadingWord(false);
     }
   };
 
@@ -1003,6 +1035,22 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
                 <Settings2 className="h-3.5 w-3.5" /> Period Times
               </Button>
             )}
+            {deptClasses.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={downloadingWord}
+                onClick={() => void handleDownloadWordTemplate()}
+              >
+                {downloadingWord ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}{' '}
+                Word Template
+              </Button>
+            )}
             {canEditActiveDepartment && deptClasses.length > 0 && (
               <Button
                 type="button"
@@ -1082,6 +1130,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80">
               {[
+                { key: 'dept_sheet' as ViewMode, label: 'Dept Sheet', icon: FileText },
                 { key: 'class_grid' as ViewMode, label: 'Class Grid', icon: LayoutGrid },
                 { key: 'teacher_grid' as ViewMode, label: 'Teacher Grid', icon: Users },
                 { key: 'day_master' as ViewMode, label: 'Day Master', icon: Columns3 },
@@ -1243,7 +1292,7 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
         )}
 
         {/* Contextual Controls Row */}
-        {deptClasses.length > 0 && (
+        {deptClasses.length > 0 && viewMode !== 'dept_sheet' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2.5 dark:bg-slate-800/40">
             {viewMode === 'class_grid' && (
               <div className="flex flex-wrap items-center gap-2">
@@ -1695,6 +1744,36 @@ export const DepartmentTimetableWorkspace: React.FC<DepartmentTimetableWorkspace
           <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500 dark:border-slate-700">
             No classes assigned to <strong>{activeDepartment.name}</strong> yet. Add classes in <strong>Classes &amp; Subjects</strong> first.
           </div>
+        ) : viewMode === 'dept_sheet' ? (
+          /* ======================== 0. PDF-STYLE DEPARTMENTAL SHEET ======================== */
+          <DepartmentTimetableSheet
+            school={school}
+            departmentName={activeDepartment.name}
+            deptClasses={deptClasses}
+            subjects={canEditAllDepartments && deptSubjects.length === 0 ? subjects : deptSubjects}
+            employees={teachingStaff}
+            slots={deptSlots}
+            periods={periodTemplates}
+            selectedArm={selectedArm}
+            onArmChange={setSelectedArm}
+            canEdit={canEditActiveDepartment}
+            onCellClick={(cls, arm, day, period, existingSlot) => {
+              if (!canEditActiveDepartment) return;
+              if (existingSlot) {
+                openEditForm(existingSlot);
+              } else {
+                openCreateForm({
+                  classId: cls.id,
+                  arm,
+                  day,
+                  startTime: period.startTime,
+                  endTime: period.endTime,
+                });
+              }
+            }}
+            onDownloadWord={() => void handleDownloadWordTemplate()}
+            downloadingWord={downloadingWord}
+          />
         ) : viewMode === 'class_grid' && activeClass ? (
           /* ======================== 1. CLASS WEEKLY PERIOD GRID ======================== */
           <div className="space-y-3">
